@@ -20,6 +20,7 @@ import {
   liveQuoteKey,
   livePriceOf,
   ridesByDate,
+  roundEstimate,
   ticketColour,
 } from "./tickets";
 
@@ -176,6 +177,35 @@ describe("pending live prices", () => {
   });
 });
 
+describe("roundEstimate", () => {
+  it("returns the whole euro nearest to the median inside a narrow range", () => {
+    expect(roundEstimate({ low: 983, median: 1000, high: 1022 })).toBe(1000);
+  });
+
+  it("returns the median rounded to 10 cents when no whole euro lies inside the range", () => {
+    expect(roundEstimate({ low: 238, median: 244, high: 251 })).toBe(240);
+    expect(roundEstimate({ low: 1234, median: 1234, high: 1234 })).toBe(1230);
+  });
+
+  it("keeps the whole euro inside the range when the median rounds outside it", () => {
+    expect(roundEstimate({ low: 10010, median: 10040, high: 10240 })).toBe(10100);
+  });
+
+  it("returns null for a range that is too wide or has no positive low end", () => {
+    expect(roundEstimate({ low: 1000, median: 1050, high: 1100 })).toBeNull();
+    expect(roundEstimate({ low: 0, median: 0, high: 0 })).toBeNull();
+  });
+
+  it("allows a width of 20 cents for a small fare", () => {
+    expect(roundEstimate({ low: 230, median: 239, high: 248 })).toBe(240);
+  });
+
+  it("allows a width of at most 4 euros for a large fare", () => {
+    expect(roundEstimate({ low: 10000, median: 10250, high: 10500 })).toBeNull();
+    expect(roundEstimate({ low: 10000, median: 10200, high: 10400 })).toBe(10200);
+  });
+});
+
 describe("formatEstimate", () => {
   it("shows a range as its two ends", () => {
     expect(formatEstimate({ low: 3900, median: 4800, high: 6100 })).toBe("€39 to €61");
@@ -183,6 +213,15 @@ describe("formatEstimate", () => {
 
   it("marks a single estimated amount with a tilde and never shows it as exact", () => {
     expect(formatEstimate({ low: 4800, median: 4800, high: 4800 })).toBe("~€48");
+  });
+
+  it("shows a narrow range as one rounded amount with a tilde", () => {
+    expect(formatEstimate({ low: 983, median: 1000, high: 1022 })).toBe("~€10");
+    expect(formatEstimate({ low: 238, median: 244, high: 251 })).toBe("~€2.40");
+  });
+
+  it("keeps the two ends of a wide range", () => {
+    expect(formatEstimate({ low: 1000, median: 1050, high: 1100 })).toBe("€10 to €11");
   });
 });
 
