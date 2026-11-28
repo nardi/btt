@@ -24,11 +24,18 @@ pub struct RideFacts<'a> {
     pub train: &'a str,
     /// The day the train leaves, if known.
     pub date: Option<NaiveDate>,
+    /// Name of the boarding station. Empty when not known.
+    pub from_station: &'a str,
+    /// Name of the alighting station. Empty when not known.
+    pub to_station: &'a str,
+    /// The NUTS code of the region of the boarding station, as `region_at` returns it. Empty
+    /// when not known.
+    pub from_region: &'a str,
 }
 
 impl<'a> RideFacts<'a> {
-    /// Returns the facts of a ride as a live price request describes it. The day is not known
-    /// from the ride alone.
+    /// Returns the facts of a ride as a live price request describes it. The day and the
+    /// stations are not known from the ride alone.
     pub fn of_description(ride: &'a RideDescription) -> Self {
         Self {
             from_country: ride.from_country.as_deref(),
@@ -39,16 +46,24 @@ impl<'a> RideFacts<'a> {
             offers_berths: ride.offers_berths,
             train: &ride.train,
             date: None,
+            from_station: "",
+            to_station: "",
+            from_region: &ride.from_region,
         }
     }
 
     /// Returns the facts of the rides of a run as a live price request describes it, with the
-    /// day of the first departure on every ride.
+    /// day of the first departure on every ride. The run names only its end stations, so the
+    /// first ride has its boarding station and the last ride its alighting station.
     pub fn of_run(run: &'a RunDescription) -> Vec<Self> {
+        let last = run.rides.len().saturating_sub(1);
         run.rides
             .iter()
-            .map(|ride| Self {
+            .enumerate()
+            .map(|(index, ride)| Self {
                 date: Some(run.local_departure.date()),
+                from_station: if index == 0 { &run.from_station } else { "" },
+                to_station: if index == last { &run.to_station } else { "" },
                 ..Self::of_description(ride)
             })
             .collect()
@@ -153,6 +168,9 @@ mod tests {
             offers_berths: false,
             train: "",
             date: None,
+            from_station: "",
+            to_station: "",
+            from_region: "",
         }
     }
 

@@ -330,6 +330,43 @@ pub struct RideDescription {
     /// kept it.
     #[serde(default)]
     pub train: SmolStr,
+    /// The NUTS code of the region of the boarding station, in the countries where regions set
+    /// the fares of regional trains. Empty in other countries and when not known.
+    #[serde(default)]
+    pub from_region: SmolStr,
+}
+
+/// Whether a live price is a fare that is the same on every train, or a saver fare that ties the
+/// ticket to one train and changes with the demand.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
+pub enum FareKind {
+    /// A fare that is the same on every train of the day, such as a full fare.
+    Fixed,
+    /// A saver fare.
+    Saver,
+    /// The booking site does not say which kind of fare it shows.
+    #[default]
+    Unknown,
+}
+
+impl FareKind {
+    /// Returns the name of the kind as the database stores it.
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::Fixed => "fixed",
+            Self::Saver => "saver",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    /// Returns the kind with a name from `text`, and `Unknown` for any other name.
+    pub fn from_text(text: &str) -> Self {
+        match text {
+            "fixed" => Self::Fixed,
+            "saver" => Self::Saver,
+            _ => Self::Unknown,
+        }
+    }
 }
 
 /// A live price of a ticket, kept so the price model can learn from it.
@@ -345,6 +382,9 @@ pub struct PriceObservation {
     pub looked_up_on: NaiveDate,
     /// Name of the source, such as "DB booking site".
     pub source: SmolStr,
+    /// The kind of fare of the price. `Unknown` in prices saved before the app kept it.
+    #[serde(default)]
+    pub fare_kind: FareKind,
 }
 
 /// A search on a booking site whose booking link opens its start page.

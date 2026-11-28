@@ -23,11 +23,16 @@ default_shift_kilometres = 14.0
 # The distance at which the intercepts hold, in kilometres.
 reference_kilometres = 100.0
 
+# The countries where each region has a price level of its own, by the region of the boarding
+# station. In Germany the seed showed no gain from the regions.
+region_countries = ["ES", "FR", "IT"]
+
 # The noise of a single fare around the model, as a standard deviation of the log price. The
 # noise of a kind of train in every country starts from it, and the prior weight is the number of
 # observations it counts as. The noise of that kind in one country starts from the kind's noise
 # with the kind weight, and the noise of an operator starts from its country's with the operator
 # weight.
+
 [noise]
 standard_deviation = 0.3
 prior_weight = 20.0
@@ -41,6 +46,29 @@ operator_weight = 10.0
 [shared_trains]
 common_share = 0.9
 kept_runs = 64
+
+# How the earlier live prices of the same route, by its operator and the names of its two end
+# stations, inform the estimate of a run. Two lookups of a route with a fixed fare differ by the
+# lookup noise of the operator on the log price. That noise starts from the fixed lookup standard
+# deviation, which counts as the lookup prior weight in repeated lookups, and learns from the
+# repeated lookups of the operator. For a dynamic fare, the common share is the share of the noise
+# variance that all lookups of the route have in common.
+[route]
+fixed_lookup_standard_deviation = 0.02
+lookup_prior_weight = 2.0
+dynamic_common_share = 0.3
+
+# The noise of a fixed fare, a mixture of a narrow and a wide normal distribution of the log
+# price. The narrow part holds the fares that the model hits, and the wide part the fares it
+# misses, such as promotions or a fare of a regional network. The noise of all fixed fares starts
+# from this prior with the prior weight, and the noise of an operator starts from it with the
+# operator weight.
+[fixed_noise]
+narrow_standard_deviation = 0.15
+wide_standard_deviation = 0.4
+narrow_share = 0.7
+prior_weight = 20.0
+operator_weight = 10.0
 
 # The level that every country starts from: the price per kilometre of a slope of 1, so
 # `euro_per_kilometre × (km + shift)`. This is a lowest fare between a saver fare and a regional
@@ -75,6 +103,11 @@ base = 0.05
 border = 0.0
 border_base = 1.0
 border_operator = 0.42
+# A band tariff of `tariffs.toml` replaces the distance curve for the runs it covers. The offset
+# from its prices has a tight spread, because the published price is the fare.
+band_tariff = 0.05
+# Regional fares in some countries follow the region, such as the regional tariffs of Italy.
+region_kind = 0.15
 
 # Prior means of the kind offsets, as a share on the log price. They are rough and the seed run
 # replaces them.
@@ -268,3 +301,76 @@ categories = ["NJ", "EN", "Nightjet", "EuroNight", "INTERCITÉS de nuit"]
 [[kind_rule]]
 kind = "bus"
 categories = ["Bus", "EV", "SEV", "Drempelvrije bus"]
+
+# The pricing class of a train from its operator and category, compared without regard to case.
+# A fixed fare comes from a tariff and is the same on every lookup of the same route. A dynamic
+# fare changes with the day and the demand. The first rule that matches counts, a rule without
+# categories matches every category of its operators, and a train no rule matches is dynamic.
+# A category that sells a saver fare beside the full fare on the same train is dynamic.
+[[pricing_rule]]
+pricing = "dynamic"
+operators = ["ns"]
+categories = ["Eurocity Direct", "ICE", "EC", "IC"]
+
+[[pricing_rule]]
+pricing = "dynamic"
+operators = ["sncb"]
+categories = ["EC", "ICE"]
+
+[[pricing_rule]]
+pricing = "dynamic"
+operators = ["mav", "gysev"]
+categories = ["EC", "RJX"]
+
+[[pricing_rule]]
+pricing = "fixed"
+operators = [
+    "ns", "arriva", "blauwnet-arriva", "blauwnet-keolis", "rrreis-arriva", "rrreis-keolis",
+    "r-net-qbuzz", "sncb", "koleje-mazowieckie", "koleje-wielkopolskie", "polregio", "mav",
+    "gysev", "zssk", "db-regio", "laenderbahn",
+]
+
+[[pricing_rule]]
+pricing = "fixed"
+operators = ["sbb", "bls", "sob", "rhb", "thurbo"]
+categories = ["S", "R", "RE", "PE"]
+
+[[pricing_rule]]
+pricing = "fixed"
+operators = ["pkp-intercity"]
+categories = ["TLK", "IC"]
+
+[[pricing_rule]]
+pricing = "fixed"
+operators = ["cd"]
+categories = ["Os", "Sp", "R"]
+
+[[pricing_rule]]
+pricing = "fixed"
+operators = ["db-fernverkehr"]
+categories = ["RE"]
+
+[[pricing_rule]]
+pricing = "fixed"
+operators = ["oebb"]
+categories = ["S", "R", "REX", "CJX"]
+
+[[pricing_rule]]
+pricing = "fixed"
+operators = ["trenitalia"]
+categories = ["REG", "RV"]
+
+[[pricing_rule]]
+pricing = "fixed"
+operators = ["sncf"]
+categories = ["TER"]
+
+[[pricing_rule]]
+pricing = "fixed"
+operators = ["renfe"]
+categories = ["Cercanías", "MD", "REGIONAL", "REG.EXP."]
+
+[[pricing_rule]]
+pricing = "fixed"
+operators = ["dsb"]
+categories = ["DSB S-tog"]

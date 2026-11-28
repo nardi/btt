@@ -58,6 +58,9 @@ fn general_model_error(text: &str) -> Option<f64> {
             offers_berths: true,
             train: "",
             date: None,
+            from_station: "",
+            to_station: "",
+            from_region: "",
         };
         let estimate = model.estimate(&[ride])?;
         errors.push((seat.ln() - estimate.median.ln()).abs());

@@ -44,6 +44,7 @@ fn ride(
         from_name: "From".into(),
         to_name: "To".into(),
         from_coordinates: btt_model::GeoCoordinates::from_degrees(0.0, 0.0).unwrap(),
+        from_region: smol_str::SmolStr::default(),
         to_coordinates: btt_model::GeoCoordinates::from_degrees(0.0, 0.0).unwrap(),
         departure_time: UnixTimeMinutes(day * 1440),
         arrival_time: UnixTimeMinutes(day * 1440 + 300),
@@ -258,6 +259,9 @@ impl Brute<'_> {
                 offers_berths: ride.offers_berths,
                 train: "",
                 date: None,
+                from_station: "",
+                to_station: "",
+                from_region: "",
             })
             .collect();
         u64::from(self.book.price_run(&facts).middle().0)
@@ -838,6 +842,9 @@ fn a_night_ride_costs_the_accommodation_on_a_pass_and_the_extra_over_the_seat_wi
         offers_berths: true,
         train: "",
         date: None,
+        from_station: "",
+        to_station: "",
+        from_region: "",
     }]);
     assert_eq!(ticket.source.name, "ÖBB night train offers");
     assert!(ticket.high.0 < 20_000, "{ticket:?}");

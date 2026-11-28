@@ -3,15 +3,21 @@
 //! Every fifth observation of a seed file is held out. The model learns from the others and
 //! predicts the held-out ones. The report shows, per country and per kind of train, the median
 //! error of the prediction as a factor and how often the live price falls inside the range,
-//! next to the same numbers for the model at its prior.
+//! next to the same numbers for the model at its prior. For the model, it also shows the mean
+//! width of the range on the log scale and the share of ranges that are narrow enough to show as
+//! one amount. The groups are the countries, the operators, the kinds of train and the pricing
+//! classes of the model.
 //!
 //! Run `cargo run -p btt-fares --example price_seed_report -- [seed.jsonl]`. Without a path it
 //! reads `data/fares/price_seed.jsonl`.
 
 use std::collections::BTreeMap;
 
-use btt_fares::{PriceModel, RideFacts, seed_observations};
+use btt_fares::{PriceModel, seed_observations};
 use btt_model::PriceObservation;
+
+#[path = "shared/evaluation.rs"]
+mod evaluation;
 
 /// How the predictions for one group of held-out prices did.
 #[derive(Default)]
@@ -20,6 +26,10 @@ struct GroupScore {
     errors: Vec<f64>,
     /// How many live prices fell inside the range.
     inside: usize,
+    /// Widths of the ranges on the log scale.
+    widths: Vec<f64>,
+    /// How many ranges were narrow enough to show as one amount.
+    narrow: usize,
 }
 
 impl GroupScore {
@@ -37,6 +47,22 @@ impl GroupScore {
         let share = self.inside as f64 / self.errors.len().max(1) as f64;
         share
     }
+
+    /// Returns the mean width of the ranges on the log scale.
+    fn mean_width(&self) -> f64 {
+        // Counts of held-out prices are small.
+        #[expect(clippy::cast_precision_loss)]
+        let count = self.widths.len().max(1) as f64;
+        self.widths.iter().sum::<f64>() / count
+    }
+
+    /// Returns the share of ranges that are narrow enough to show as one amount.
+    fn narrow_share(&self) -> f64 {
+        // Counts of held-out prices are small.
+        #[expect(clippy::cast_precision_loss)]
+        let share = self.narrow as f64 / self.widths.len().max(1) as f64;
+        share
+    }
 }
 
 /// Scores a model on held-out prices, grouped by country and by kind.
@@ -46,12 +72,7 @@ fn held_out_scores(
 ) -> BTreeMap<String, GroupScore> {
     let mut groups: BTreeMap<String, GroupScore> = BTreeMap::new();
     for observation in held_out {
-        let rides: Vec<RideFacts<'_>> = observation
-            .run
-            .rides
-            .iter()
-            .map(RideFacts::of_description)
-            .collect();
+        let rides = evaluation::route_facts(&observation.run);
         let Some(estimate) = model.estimate(&rides) else {
             continue;
         };
@@ -61,15 +82,26 @@ fn held_out_scores(
         }
         let error = (euro.ln() - estimate.median.ln()).abs();
         let inside = euro >= estimate.low && euro <= estimate.high;
+        let width = estimate.high.ln() - estimate.low.ln();
         let country = estimate.country.as_deref().unwrap_or("??");
+        let Some(longest) = rides
+            .iter()
+            .max_by(|a, b| a.distance_kilometres.total_cmp(&b.distance_kilometres))
+        else {
+            continue;
+        };
         for key in [
             "all".to_owned(),
             format!("country {country}"),
+            format!("operator {}", longest.operator),
             format!("kind {:?}", estimate.kind),
+            format!("pricing {}", estimate.pricing.text()),
         ] {
             let group = groups.entry(key).or_default();
             group.errors.push(error);
             group.inside += usize::from(inside);
+            group.widths.push(width);
+            group.narrow += usize::from(evaluation::is_narrow(estimate.low, estimate.high));
         }
     }
     groups
@@ -111,20 +143,22 @@ fn main() {
         held_out.len()
     );
     println!(
-        "{:<24} {:>5}  {:>12} {:>9}  {:>12} {:>9}",
-        "group", "count", "prior error", "inside", "model error", "inside"
+        "{:<32} {:>5}  {:>12} {:>9}  {:>12} {:>9} {:>7} {:>7}",
+        "group", "count", "prior error", "inside", "model error", "inside", "width", "narrow"
     );
     let prior_scores = held_out_scores(&prior, &held_out);
     let model_scores = predictions;
     for (key, scored) in &model_scores {
         let before = &prior_scores[key];
         println!(
-            "{key:<24} {:>5}  {:>11.2}x {:>8.0}%  {:>11.2}x {:>8.0}%",
+            "{key:<32} {:>5}  {:>11.2}x {:>8.0}%  {:>11.2}x {:>8.0}% {:>7.3} {:>6.0}%",
             scored.errors.len(),
             before.median_factor(),
             before.coverage() * 100.0,
             scored.median_factor(),
             scored.coverage() * 100.0,
+            scored.mean_width(),
+            scored.narrow_share() * 100.0,
         );
     }
 }

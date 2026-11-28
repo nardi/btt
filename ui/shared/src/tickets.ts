@@ -25,20 +25,72 @@ export function formatPriceRange(low: EuroCents, high: EuroCents): string {
   return low === high ? formatEuro(low) : `${formatEuro(low)} to ${formatEuro(high)}`;
 }
 
+/** The largest ratio of the high end to the low end of an estimate that shows as one amount. */
+export const NARROW_RANGE_RATIO = 1.06;
+
+/** The width of an estimate that always shows as one amount, which rounding to 10 cents hides. */
+export const NARROW_RANGE_MINIMUM_CENTS = 20;
+
+/** The largest width of an estimate that shows as one amount, so `~€X` is never far from X. */
+export const NARROW_RANGE_MAXIMUM_CENTS = 400;
+
 /**
- * Formats a price of a ticket as a range. An estimate with one amount gets a tilde, so an
- * estimate never reads as exact. A live price and a published price are exact and stay plain.
+ * Returns the one amount that an estimate with a narrow range shows, or `null` when the range is
+ * too wide or its low end is not positive. A range is narrow when its width is at most 6 percent
+ * of its low end, bounded below by `NARROW_RANGE_MINIMUM_CENTS` and above by
+ * `NARROW_RANGE_MAXIMUM_CENTS`. The amount is the whole euro inside the range that is nearest to
+ * the median. When no whole euro lies inside the range, the amount is the median rounded to the
+ * nearest 10 cents.
+ */
+export function roundEstimate(range: EuroRange): EuroCents | null {
+  const largestWidth = Math.min(
+    Math.max((NARROW_RANGE_RATIO - 1) * range.low, NARROW_RANGE_MINIMUM_CENTS),
+    NARROW_RANGE_MAXIMUM_CENTS,
+  );
+  if (range.low <= 0 || range.high - range.low > largestWidth) {
+    return null;
+  }
+  // Whole euros are the multiples of 100 cents, so the first and the last one inside the range
+  // are the rounded-up low end and the rounded-down high end.
+  const lowestWholeEuro = Math.ceil(range.low / 100) * 100;
+  const highestWholeEuro = Math.floor(range.high / 100) * 100;
+  if (lowestWholeEuro <= highestWholeEuro) {
+    const nearestWholeEuro = Math.round(range.median / 100) * 100;
+    // The median can round to a whole euro outside the range, so the result is clamped to the range.
+    return Math.min(Math.max(nearestWholeEuro, lowestWholeEuro), highestWholeEuro);
+  }
+  return Math.round(range.median / 10) * 10;
+}
+
+/**
+ * Formats a price of a ticket as a range. An estimate with a narrow range shows as one rounded
+ * amount with a tilde, as `roundEstimate` gives it, so an estimate never reads as exact. A live
+ * price and a published price are exact and stay plain.
  */
 function formatKnownPrice(low: EuroCents, high: EuroCents, kind: PriceKind): string {
-  return kind === "Range" && low === high ? `~${formatEuro(low)}` : formatPriceRange(low, high);
+  if (kind === "Range") {
+    const roundedAmount = roundEstimate({ low, median: Math.round((low + high) / 2), high });
+    if (roundedAmount !== null) {
+      return `~${formatEuro(roundedAmount)}`;
+    }
+    if (low === high) {
+      return `~${formatEuro(low)}`;
+    }
+  }
+  return formatPriceRange(low, high);
 }
 
 /**
  * Formats a planned journey's estimated price as its median with its range, such as
- * `about €48 (€39 to €61)`, and with a tilde, as `~€48`, when both ends are the same. An
- * estimate is never written as an exact amount.
+ * `about €48 (€39 to €61)`. An estimate with a narrow range shows as one rounded amount with a
+ * tilde, such as `~€48`, as `roundEstimate` gives it. An estimate is never written as an exact
+ * amount.
  */
 export function formatEuroRange(range: EuroRange): string {
+  const roundedAmount = roundEstimate(range);
+  if (roundedAmount !== null) {
+    return `~${formatEuro(roundedAmount)}`;
+  }
   if (range.low === range.high) {
     return `~${formatEuro(range.median)}`;
   }
@@ -46,11 +98,15 @@ export function formatEuroRange(range: EuroRange): string {
 }
 
 /**
- * Formats a planned journey's estimated price for a small slot, as its range such as
- * `€39 to €61`, and with a tilde, as `~€48`, when both ends are the same. The median belongs
- * in a tooltip.
+ * Formats a planned journey's estimated price for a small slot, as its range such as `€39 to €61`.
+ * An estimate with a narrow range shows as one rounded amount with a tilde, such as `~€48`, as
+ * `roundEstimate` gives it. The median belongs in a tooltip.
  */
 export function formatEstimate(range: EuroRange): string {
+  const roundedAmount = roundEstimate(range);
+  if (roundedAmount !== null) {
+    return `~${formatEuro(roundedAmount)}`;
+  }
   if (range.low === range.high) {
     return `~${formatEuro(range.median)}`;
   }
@@ -95,7 +151,10 @@ export function formatPrice(price: Price): string {
   return `${euro} (${amount} ${original.currency})`;
 }
 
-/** Formats the total of a strategy as a range, or with a tilde when it is one estimated amount. */
+/**
+ * Formats the total of a strategy as a range. A total that is an estimate with a narrow range
+ * shows as one rounded amount with a tilde. The total is summed before it is rounded.
+ */
 export function formatTotal(total: PriceTotal): string {
   return formatKnownPrice(total.low, total.high, total.kind);
 }

@@ -8,7 +8,12 @@
 //! The report shows the median error as a factor, the mean absolute error of the log price, the
 //! share of test prices inside the range and the mean negative log density of the log price
 //! under the predicted normal distribution, which rewards a range that is both narrow and
-//! right.
+//! right. It also shows the mean width of the range on the log scale and the share of ranges
+//! that are narrow enough to show as one amount.
+//!
+//! `BTT_FOLD_BY` selects the folds, by `route`, `operator`, `country` or `repeated`. With
+//! `repeated`, there is one split. Its test part holds the last lookup of each route that the
+//! file has more than one price for, and its training part holds all other prices.
 //!
 //! Run `cargo run --release -p btt-fares --example price_tuning -- <prices.jsonl> [mode]`, where
 //! the mode is `variants` (the default), `tune` or `groups`.
@@ -16,8 +21,11 @@
 use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use btt_fares::{PriceModel, RideFacts, seed_observations};
+use btt_fares::{PriceModel, seed_observations};
 use btt_model::PriceObservation;
+
+#[path = "shared/evaluation.rs"]
+mod evaluation;
 
 /// The text of the shipped configuration.
 const SHIPPED_CONFIG: &str = include_str!("../../../data/fares/price_model.toml");
@@ -40,6 +48,11 @@ struct Score {
     densities: Vec<f64>,
     /// How many test prices fell inside the range.
     inside: usize,
+    /// Widths of the ranges on the log scale, the log of the high end minus the log of the low
+    /// end.
+    widths: Vec<f64>,
+    /// How many ranges were narrow enough to show as one amount.
+    narrow: usize,
 }
 
 impl Score {
@@ -51,6 +64,11 @@ impl Score {
         self.densities
             .push(0.5 * z * z + standard_deviation.ln() + 0.5 * (2.0 * std::f64::consts::PI).ln());
         self.inside += usize::from(error <= INTERVAL_HALF_WIDTH * standard_deviation);
+        let width = 2.0 * INTERVAL_HALF_WIDTH * standard_deviation;
+        self.widths.push(width);
+        let low = (mean - INTERVAL_HALF_WIDTH * standard_deviation).exp();
+        let high = (mean + INTERVAL_HALF_WIDTH * standard_deviation).exp();
+        self.narrow += usize::from(evaluation::is_narrow(low, high));
     }
 
     /// Returns the mean absolute error of the log price.
@@ -70,14 +88,19 @@ impl Score {
         let median = errors.get(errors.len() / 2).copied().unwrap_or(0.0);
         // Counts are small enough for `f64`.
         #[expect(clippy::cast_precision_loss)]
-        let inside = self.inside as f64 / self.errors.len().max(1) as f64;
+        let (inside, narrow) = (
+            self.inside as f64 / self.errors.len().max(1) as f64,
+            self.narrow as f64 / self.errors.len().max(1) as f64,
+        );
         println!(
-            "{name:<44} {:>5} {:>7.3}x {:>7.4} {:>6.1}% {:>7.4}",
+            "{name:<44} {:>5} {:>7.3}x {:>7.4} {:>6.1}% {:>7.4} {:>7.4} {:>6.1}%",
             self.errors.len(),
             median.exp(),
             self.mean_error(),
             inside * 100.0,
             self.mean_density(),
+            mean(&self.widths),
+            narrow * 100.0,
         );
     }
 }
@@ -94,8 +117,12 @@ fn mean(values: &[f64]) -> f64 {
 struct Labelled {
     /// The live price.
     observation: PriceObservation,
-    /// The country, the operator and the kind the shipped model gives the run.
-    groups: [String; 3],
+    /// The country, the operator, the kind the shipped model gives the run and the pricing
+    /// class of the model.
+    groups: [String; 4],
+    /// Whether this is the last lookup of a route that has more than one price. Such a price
+    /// forms the test part of the folds `Folds::RepeatedRoute`.
+    last_of_repeated_route: bool,
 }
 
 /// Returns the first seed of the splits, from `BTT_SPLIT_OFFSET`, so a tuned configuration can
@@ -118,19 +145,41 @@ enum Folds {
     /// A country is in one fold only, so the test part holds countries the training part has no
     /// price of.
     Country,
+    /// One fold, whose test part holds the last lookup of each route with more than one price.
+    /// The training part has an earlier price of every route in the test part.
+    RepeatedRoute,
 }
 
-/// Returns the folds that `BTT_FOLD_BY` names, `route`, `operator` or `country`, by route
-/// when unset.
+impl Folds {
+    /// Returns the number of splits and the number of folds in each split.
+    fn counts(self) -> (u64, u64) {
+        match self {
+            Self::RepeatedRoute => (1, 1),
+            Self::Route | Self::Operator | Self::Country => (SPLITS, FOLDS),
+        }
+    }
+}
+
+/// Returns the folds that `BTT_FOLD_BY` names, `route`, `operator`, `country` or `repeated`,
+/// by route when unset.
 fn folds_from_environment() -> Folds {
     match std::env::var("BTT_FOLD_BY").as_deref() {
         Ok("operator") => Folds::Operator,
         Ok("country") => Folds::Country,
+        Ok("repeated") => Folds::RepeatedRoute,
         _ => Folds::Route,
     }
 }
 
-/// Returns the fold of an observation in one split.
+/// Returns whether an observation is in the test part of a fold in one split.
+fn in_test_part(labelled: &Labelled, split: u64, fold: u64, folds: Folds) -> bool {
+    match folds {
+        Folds::RepeatedRoute => labelled.last_of_repeated_route,
+        Folds::Route | Folds::Operator | Folds::Country => fold_of(labelled, split, folds) == fold,
+    }
+}
+
+/// Returns the fold of an observation in one split, by a hash of what the folds group by.
 fn fold_of(labelled: &Labelled, split: u64, folds: Folds) -> u64 {
     let mut hasher = DefaultHasher::new();
     (split + split_offset()).hash(&mut hasher);
@@ -143,7 +192,7 @@ fn fold_of(labelled: &Labelled, split: u64, folds: Folds) -> u64 {
             .map(|ride| &ride.operator)
             .collect::<Vec<_>>()
             .hash(&mut hasher),
-        Folds::Country => labelled.groups[0].hash(&mut hasher),
+        Folds::Country | Folds::RepeatedRoute => labelled.groups[0].hash(&mut hasher),
     }
     hasher.finish() % FOLDS
 }
@@ -156,26 +205,22 @@ fn score(
 ) -> (Score, BTreeMap<String, Score>) {
     let mut total = Score::default();
     let mut groups: BTreeMap<String, Score> = BTreeMap::new();
-    for split in 0..SPLITS {
-        for fold in 0..FOLDS {
+    let (splits, fold_count) = folds.counts();
+    for split in 0..splits {
+        for fold in 0..fold_count {
             let mut model = PriceModel::with_config(config_text).expect("the configuration loads");
             for labelled in observations
                 .iter()
-                .filter(|labelled| fold_of(labelled, split, folds) != fold)
+                .filter(|labelled| !in_test_part(labelled, split, fold, folds))
             {
                 model.observe(&labelled.observation);
             }
             for labelled in observations
                 .iter()
-                .filter(|labelled| fold_of(labelled, split, folds) == fold)
+                .filter(|labelled| in_test_part(labelled, split, fold, folds))
             {
                 let observation = &labelled.observation;
-                let rides: Vec<RideFacts<'_>> = observation
-                    .run
-                    .rides
-                    .iter()
-                    .map(RideFacts::of_description)
-                    .collect();
+                let rides = evaluation::route_facts(&observation.run);
                 let Some(estimate) = model.estimate(&rides) else {
                     continue;
                 };
@@ -407,11 +452,32 @@ fn variants() -> Vec<(&'static str, Vec<(&'static str, f64)>)> {
     ]
 }
 
+/// Marks the last price of each route that has more than one price, in the order of the file,
+/// which is the order of lookup.
+fn mark_last_of_repeated_routes(observations: &mut [Labelled]) {
+    let mut by_route: BTreeMap<(&str, &str), Vec<usize>> = BTreeMap::new();
+    for (index, labelled) in observations.iter().enumerate() {
+        let run = &labelled.observation.run;
+        by_route
+            .entry((run.from_station.as_str(), run.to_station.as_str()))
+            .or_default()
+            .push(index);
+    }
+    let last_indices: Vec<usize> = by_route
+        .into_values()
+        .filter(|indices| indices.len() > 1)
+        .filter_map(|indices| indices.last().copied())
+        .collect();
+    for index in last_indices {
+        observations[index].last_of_repeated_route = true;
+    }
+}
+
 /// Prints the header of a table of scores.
 fn print_header() {
     println!(
-        "{:<44} {:>5} {:>8} {:>7} {:>7} {:>7}",
-        "configuration", "count", "median", "mean", "inside", "density"
+        "{:<44} {:>5} {:>8} {:>7} {:>7} {:>7} {:>7} {:>7}",
+        "configuration", "count", "median", "mean", "inside", "density", "width", "narrow"
     );
 }
 
@@ -422,34 +488,30 @@ fn main() {
         .unwrap_or_else(|| "variants".to_owned());
     let text = std::fs::read_to_string(&path).expect("the file reads");
     let prior = PriceModel::prior().expect("the model files load");
-    let observations: Vec<Labelled> = seed_observations(&text)
+    let mut observations: Vec<Labelled> = seed_observations(&text)
         .expect("the file parses")
         .into_iter()
         .filter(|observation| observation.price.euro() >= 0.5)
         .filter_map(|observation| {
-            let rides: Vec<RideFacts<'_>> = observation
-                .run
-                .rides
-                .iter()
-                .map(RideFacts::of_description)
-                .collect();
+            let rides = evaluation::route_facts(&observation.run);
             let estimate = prior.estimate(&rides)?;
-            let operator = rides
+            let longest = rides
                 .iter()
-                .max_by(|a, b| a.distance_kilometres.total_cmp(&b.distance_kilometres))?
-                .operator
-                .to_owned();
+                .max_by(|a, b| a.distance_kilometres.total_cmp(&b.distance_kilometres))?;
             let groups = [
                 format!("country {}", estimate.country.as_deref().unwrap_or("??")),
-                format!("operator {operator}"),
+                format!("operator {}", longest.operator),
                 format!("kind {:?}", estimate.kind),
+                format!("pricing {}", estimate.pricing.text()),
             ];
             Some(Labelled {
                 observation,
                 groups,
+                last_of_repeated_route: false,
             })
         })
         .collect();
+    mark_last_of_repeated_routes(&mut observations);
     println!(
         "{} prices in {FOLDS} folds by route, {SPLITS} splits",
         observations.len()

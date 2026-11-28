@@ -10,6 +10,7 @@ mod passes;
 mod price_book;
 mod price_model;
 mod price_table;
+mod region;
 mod reservations;
 mod station_table;
 mod tariff;
@@ -24,11 +25,14 @@ pub use night_fares::{
 };
 pub use passes::{PassCatalogue, PassKind, PassPrices, PassType, PriceAgeGroup, Validity};
 pub use price_book::{FreeTravel, PriceBook, RideFacts, TicketPriceSource};
-pub use price_model::{PriceEstimate, PriceModel, SharedPriceModel, TrainKind, seed_observations};
+pub use price_model::{
+    PriceEstimate, PriceModel, PricingClass, SharedPriceModel, TrainKind, seed_observations,
+};
 pub use price_table::{PriceRow, PriceTable, RouteClass};
+pub use region::region_at;
 pub use reservations::{ReservationMode, ReservationRule, ReservationRules, RuleScope, SeatFee};
 pub use station_table::{CodedStation, StationTable};
-pub use tariff::{BookingWindow, DistanceTariff, ExchangeRates};
+pub use tariff::{BandTariff, BookingWindow, DistanceTariff, ExchangeRates};
 
 /// The Interrail pass list, as it is compiled in.
 const PASSES_TOML: &str = include_str!("../../../data/fares/interrail_passes.toml");

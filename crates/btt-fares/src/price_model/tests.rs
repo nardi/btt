@@ -5,7 +5,12 @@ use super::*;
 
 /// The model at its prior, without the seed observations.
 fn prior_model() -> PriceModel {
-    PriceModel::from_files(crate::PRICE_MODEL_TOML, crate::OPERATORS_TOML).unwrap()
+    PriceModel::from_files(
+        crate::PRICE_MODEL_TOML,
+        crate::OPERATORS_TOML,
+        crate::TARIFFS_TOML,
+    )
+    .unwrap()
 }
 
 /// Returns a day of 2026 by its number in the year.
@@ -30,6 +35,9 @@ fn ride<'a>(
         offers_berths: false,
         train: "",
         date: None,
+        from_station: "",
+        to_station: "",
+        from_region: "",
     }
 }
 
@@ -51,12 +59,14 @@ fn observation(ride: &RideFacts<'_>, euro: f64, looked_up_on: NaiveDate) -> Pric
                 distance_metres,
                 offers_berths: ride.offers_berths,
                 train: ride.train.into(),
+                from_region: ride.from_region.into(),
             }],
         },
         price: EuroCents::from_euro(euro),
         original: None,
         looked_up_on,
         source: "Test".into(),
+        fare_kind: FareKind::Unknown,
     }
 }
 
@@ -171,7 +181,8 @@ fn many_observations_on_one_day_do_not_age_the_others() {
 #[test]
 fn forgetting_follows_the_days_that_pass() {
     let mut model = prior_model();
-    let rare = ride("pkp-intercity", "TLK", "PL", "PL", 300.0);
+    // A category without a band tariff, whose terms have a wide prior.
+    let rare = ride("pkp-intercity", "EIC", "PL", "PL", 300.0);
     let prior = median(&model, &rare);
     for _ in 0..10 {
         model.observe(&observation(&rare, prior * 2.0, day(1)));
@@ -367,6 +378,9 @@ fn the_table_prices_single_rides_as_the_model_estimates_them() {
                 offers_berths,
                 train: "",
                 date: None,
+                from_station: "",
+                to_station: "",
+                from_region: "",
             }];
             let estimate = model.estimate(&facts).unwrap().median;
             let shift = f64::from(row.shift);
@@ -391,6 +405,9 @@ fn named_ride(train: &str, kilometres: f64, date: NaiveDate) -> RideFacts<'_> {
     RideFacts {
         train,
         date: Some(date),
+        from_station: "",
+        to_station: "",
+        from_region: "",
         ..ride("db-fernverkehr", "ICE", "DE", "DE", kilometres)
     }
 }
@@ -477,4 +494,179 @@ fn a_price_for_the_same_trains_and_day_replaces_the_earlier_one() {
     model.observe(&observation(&seen, 250.0, day(99)));
     model.observe(&observation(&seen, 240.0, day(100)));
     assert_eq!(model.live_runs.len(), 1);
+}
+
+/// A ride of a Dutch intercity between two named stations.
+fn intercity_between<'a>(from_station: &'a str, to_station: &'a str) -> RideFacts<'a> {
+    RideFacts {
+        from_station,
+        to_station,
+        from_region: "",
+        ..ride("ns", "Intercity", "NL", "NL", 80.0)
+    }
+}
+
+/// A live price of the intercity between Utrecht and Zwolle.
+fn intercity_observation(euro: f64, looked_up_on: NaiveDate) -> PriceObservation {
+    let mut live = observation(
+        &ride("ns", "Intercity", "NL", "NL", 80.0),
+        euro,
+        looked_up_on,
+    );
+    live.run.from_station = "Utrecht Centraal".into();
+    live.run.to_station = "Zwolle".into();
+    live
+}
+
+#[test]
+fn the_pricing_class_follows_the_first_matching_rule() {
+    let model = prior_model();
+    assert_eq!(model.pricing_of("ns", "Intercity"), PricingClass::Fixed);
+    assert_eq!(model.pricing_of("ns", "ICE"), PricingClass::Dynamic);
+    assert_eq!(model.pricing_of("ns", "ice"), PricingClass::Dynamic);
+    assert_eq!(
+        model.pricing_of("some-new-operator", "Intercity"),
+        PricingClass::Dynamic
+    );
+}
+
+#[test]
+fn a_second_lookup_of_a_fixed_route_narrows_its_range() {
+    let mut model = prior_model();
+    let route = intercity_between("Utrecht Centraal", "Zwolle");
+    let before = model.estimate(&[route]).unwrap();
+    assert_eq!(before.pricing, PricingClass::Fixed);
+    model.observe(&intercity_observation(19.4, day(10)));
+    let once = model.estimate(&[route]).unwrap();
+    assert_eq!(once.route_lookups, 1);
+    assert!(log_width(&once) < 0.5 * log_width(&before));
+    assert!((once.median / 19.4 - 1.0).abs() < 0.02, "{}", once.median);
+    // The route key has no direction, so the way back leans on the same price.
+    let back = model
+        .estimate(&[intercity_between("Zwolle", "Utrecht Centraal")])
+        .unwrap();
+    assert_eq!(back.route_lookups, 1);
+    // Another route of the operator only learns through the model.
+    let other = model
+        .estimate(&[intercity_between("Utrecht Centraal", "Amersfoort Centraal")])
+        .unwrap();
+    assert_eq!(other.route_lookups, 0);
+}
+
+#[test]
+fn a_saver_fare_on_a_fixed_route_leaves_the_route_memory_unchanged() {
+    let mut model = prior_model();
+    let route = intercity_between("Utrecht Centraal", "Zwolle");
+    model.observe(&intercity_observation(19.4, day(10)));
+    let mut saver = intercity_observation(9.7, day(11));
+    saver.fare_kind = FareKind::Saver;
+    assert!(model.observe(&saver));
+    let estimate = model.estimate(&[route]).unwrap();
+    assert_eq!(estimate.route_lookups, 1);
+    assert!(
+        (estimate.median / 19.4 - 1.0).abs() < 0.03,
+        "{}",
+        estimate.median
+    );
+}
+
+#[test]
+fn an_observation_without_a_fare_kind_has_an_unknown_kind() {
+    let mut line = serde_json::to_value(intercity_observation(19.4, day(10))).unwrap();
+    line.as_object_mut().unwrap().remove("fare_kind");
+    let observation: PriceObservation = serde_json::from_value(line).unwrap();
+    assert_eq!(observation.fare_kind, FareKind::Unknown);
+}
+
+#[test]
+fn a_ride_without_station_names_has_no_route() {
+    let mut model = prior_model();
+    model.observe(&intercity_observation(19.4, day(10)));
+    let estimate = model
+        .estimate(&[ride("ns", "Intercity", "NL", "NL", 80.0)])
+        .unwrap();
+    assert_eq!(estimate.route_lookups, 0);
+}
+
+#[test]
+fn the_range_of_a_mixture_holds_its_share() {
+    let mixture = Mixture {
+        narrow_share: 0.7,
+        narrow_variance: 0.01,
+        wide_variance: 0.25,
+    };
+    for share in [0.5, 0.8, 0.95] {
+        let distance = mixture.half_width(share);
+        let held = 0.7 * (2.0 * standard_normal_cdf(distance / 0.1) - 1.0)
+            + 0.3 * (2.0 * standard_normal_cdf(distance / 0.5) - 1.0);
+        assert!((held - share).abs() < 1e-9, "{share} gives {held}");
+    }
+    // A mixture of one part is the normal distribution, whose 80 percent range ends at 1.2816
+    // standard deviations.
+    let normal = Mixture {
+        narrow_share: 1.0,
+        narrow_variance: 0.04,
+        wide_variance: 0.04,
+    };
+    assert!((normal.half_width(0.8) - 1.281_552 * 0.2).abs() < 1e-5);
+}
+
+#[test]
+fn the_distribution_function_matches_known_values() {
+    for (value, expected) in [
+        (0.0, 0.5),
+        (1.0, 0.841_345),
+        (-1.959_964, 0.025),
+        (3.0, 0.998_650),
+    ] {
+        assert!(
+            (standard_normal_cdf(value) - expected).abs() < 1e-6,
+            "{value}"
+        );
+    }
+}
+
+#[test]
+fn a_band_tariff_sets_the_prior_of_a_fixed_fare() {
+    let model = prior_model();
+    // The basic tariff of Koleje Wielkopolskie has 29.70 zloty for 91 to 100 km.
+    let estimate = model
+        .estimate(&[ride(
+            "koleje-wielkopolskie",
+            "Koleje Wielkopolskie",
+            "PL",
+            "PL",
+            95.0,
+        )])
+        .unwrap();
+    let rates = crate::tariff::exchange_rates(crate::TARIFFS_TOML).unwrap();
+    let euro = 29.7 * rates.pln_to_eur;
+    assert!(
+        (estimate.median / euro - 1.0).abs() < 0.01,
+        "{}",
+        estimate.median
+    );
+}
+
+#[test]
+fn prices_in_one_region_move_that_region_most() {
+    let mut model = prior_model();
+    let regional = |region| RideFacts {
+        from_region: region,
+        ..ride("trenitalia", "REG", "IT", "IT", 60.0)
+    };
+    let (lombardy, campania) = (regional("ITC4"), regional("ITF3"));
+    let prior = median(&model, &lombardy);
+    // Prices at the prior in Campania keep the terms of the country near the prior, so the
+    // difference between the two regions is left to the region terms.
+    for day_number in 1..=10 {
+        model.observe(&observation(&lombardy, prior * 1.5, day(day_number)));
+        model.observe(&observation(&campania, prior, day(day_number)));
+    }
+    let lombardy_shift = (median(&model, &lombardy) / prior).ln();
+    let campania_shift = (median(&model, &campania) / prior).ln();
+    assert!(
+        lombardy_shift > campania_shift + 0.1,
+        "{lombardy_shift} and {campania_shift}"
+    );
 }

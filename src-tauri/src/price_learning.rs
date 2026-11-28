@@ -26,13 +26,14 @@ pub fn learn_from_lookup(
     let run = request.run.as_ref()?;
     let rides = RideFacts::of_run(run);
     let estimate = state.fare_data.price_model.read().price(&rides);
-    if let LiveQuoteOutcome::Quoted { price } = outcome {
+    if let LiveQuoteOutcome::Quoted { price, fare_kind } = outcome {
         let observation = PriceObservation {
             run: run.clone(),
             price: price.low,
             original: price.original.clone(),
             looked_up_on: crate::commands::today_utc(),
             source: price.source.name.clone(),
+            fare_kind: *fare_kind,
         };
         match state.storage.store_price_observation(&observation) {
             Ok(true) => {
