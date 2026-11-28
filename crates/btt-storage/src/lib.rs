@@ -694,6 +694,7 @@ mod tests {
                     distance_metres: 95_000,
                     offers_berths: false,
                     train: "".into(),
+                    from_region: "".into(),
                 }],
             },
             price: EuroCents(4210),

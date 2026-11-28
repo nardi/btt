@@ -10,6 +10,7 @@ mod passes;
 mod price_book;
 mod price_model;
 mod price_table;
+mod region;
 mod reservations;
 mod station_table;
 mod tariff;
@@ -28,6 +29,7 @@ pub use price_model::{
     PriceEstimate, PriceModel, PricingClass, SharedPriceModel, TrainKind, seed_observations,
 };
 pub use price_table::{PriceRow, PriceTable, RouteClass};
+pub use region::region_at;
 pub use reservations::{ReservationMode, ReservationRule, ReservationRules, RuleScope, SeatFee};
 pub use station_table::{CodedStation, StationTable};
 pub use tariff::{BandTariff, BookingWindow, DistanceTariff, ExchangeRates};

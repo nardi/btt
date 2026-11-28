@@ -23,6 +23,14 @@ A run can be long and mix several trains, but the model reduces it to four facts
 
 The kind comes from `data/fares/price_model.toml`, which lists the categories of each kind. For example, `ICE`, `TGV INOUI` and `FR` are high speed, and `IC`, `EC` and `RJX` are long distance. Categories compare without regard to case, and a rule can be limited to some operators. When no rule matches, an operator can have a kind of its own, such as high speed for every OUIGO train. Everything else counts as regional. That sounds crude, but it is the right answer for the hundreds of local categories in the timetable feeds.
 
+### Pricing classes
+
+Each run also has a pricing class, which is fixed or dynamic. A fixed fare comes from a tariff, so every lookup of the same route gives the same price on any day. A dynamic fare changes with the day of travel and with the demand. The class belongs to the operator and the category, because most operators sell both. Trenitalia, for example, sells fixed regional fares on `REG` trains and dynamic fares on `FR` trains.
+
+The `[[pricing_rule]]` entries in `data/fares/price_model.toml` set the class from the operator and the category of the longest ride. The first rule that matches counts, and a rule without categories matches every category of its operators. A run that no rule matches is dynamic, so its range is the same as before the classes existed. A category that sells a saver fare beside the full fare on the same train, such as SBB `IC`, is dynamic as well.
+
+The class changes the model of a fixed fare in three places. Its noise is a mixture of two normal distributions, as "Noise of fixed fares" describes. The earlier lookups of its route set its price, as "Route memory" describes. And a published table of distance bands can replace its distance curve, as "Band tariffs" describes.
+
 ### Log price and distance
 
 The model works with the logarithm of the price instead of the price itself, for three reasons. Fares grow by percentages rather than by euros, so a step in log price means the same for a cheap fare and a dear one. A log price can take any value and still turn back into a positive price. And the spread of fares around their typical value is about the same share at every distance. That last point matters, because the regression below assumes that the noise has one size.
@@ -64,6 +72,26 @@ The category term $g_{\text{op},\text{cat}}$ separates trains of one operator, s
 What happens to an operator the model has no prices of? Its own terms sit at their prior, so the model has to borrow a shape from somewhere else. The base fare term $f_c\,v$ and the curve $q_c\,u^2$ of the country provide it, because they describe the tariffs of the country as a whole. The category term of the country, $h_{c,\text{cat}}$, does the same for the category. A Swiss `S` train of an operator without prices then costs what the `S` trains of SBB, BLS and SOB cost. Together these terms lower the error on operators without prices from 0.344 to 0.249 on the log price, and the curve of the country does most of that.
 
 The border needs a term of its own. A fixed surcharge seems the obvious choice, but a short trip across a border costs about as much as a long one. The 19 km from Rzepin to Frankfurt (Oder) cost 17.50 euro, and the 23 km from Vallorbe to Frasne cost 29 euro. A fixed offset on the log price cannot fit that, because it scales the price instead of adding to it. The border surcharge is therefore a base fare $s\,v$ that fades with the distance, like the base fare of an operator. Each operator also gets an offset $t_\text{op}$, because each operator sells its international tickets by its own rules.
+
+### Band tariffs
+
+Many fixed fares follow a table of distance bands. On PolRegio, every trip of 21 to 25 km costs 11.80 złoty, and the price goes up at the next band. A smooth curve in the distance cannot follow these steps. The `[[band_tariff]]` tables in `data/fares/tariffs.toml` therefore hold the published bands, each with its operators, its country, its categories, its source and the date from which it is valid. These are the tables in the file.
+
+- The basic tariff of PolRegio and Koleje Wielkopolskie, which have the same table.
+- The basic fare of PKP Intercity on `TLK` and `IC` trains.
+- The domestic tariff of MÁV and GYSEV. It leaves out `IC` trains, because their price includes a supplement.
+
+A table covers a fixed run when every ride is of one of its operators and categories and stays inside its country. A table without categories covers every category of its operators. For a covered run, the log price of the band at the total line length replaces the terms above. The run then has only one term, an offset per table with a prior standard deviation of 0.05 (`band_tariff` in `[spread]`). Live prices can therefore still correct a table that is a little off. Beyond its last band, a table gives the price of its last band.
+
+The line length is not always the tariff distance. A tariff can count a shorter path than the line that the train takes, and the run then falls into a band that is too high. Koleje Mazowieckie, SNCB and ZSSK have no table, and no table exists for the tariff units of NS, because the line length does not give them.
+
+### Regional levels
+
+In Italy, each region sets the fares of its regional trains. For a run inside a country of `region_countries` in `price_model.toml`, the model therefore adds an offset per region and kind of train, $j_{\text{region},k}$. The prior standard deviation of this offset is `region_kind` in `[spread]`, at 0.15. A region without prices keeps the level of its country.
+
+The region is the NUTS code of the boarding station of the longest ride. `data/fares/regions.geojson` holds the NUTS 1 regions of France and Germany and the NUTS 2 regions of Italy and Spain, from the NUTS 2021 file of GISCO at a scale of 1:20 million. These are the levels of the French régions, the German states, the Italian regioni and the Spanish comunidades autónomas. At this scale, a station on a coast or at a border can be outside every region, and its run then has no regional offset.
+
+Only Italy is in `region_countries`. For France, Germany and Spain the seed showed no gain from the regional offsets, so the file leaves them out.
 
 ### Priors
 
@@ -138,6 +166,12 @@ Each live price of a ticket for one adult in second class becomes an observation
 
 The app stores observations in the table `price_observations` of its database. A row holds the stations, the local departure, the day of the lookup, the price in euro cents, the price as the site gave it, the name of the site and the rides as JSON. The table keeps the facts of the lookup and nothing derived from them, so a change of the kind table or of the terms simply reads the old rows anew. One route keeps one price per departure and day of lookup. A ticket looked up again, or a popular route looked up many times, then counts once per day and does not drown out the rest. The app deletes rows older than two years when it starts, because forgetting has made them count for almost nothing.
 
+### Fare kinds
+
+An observation also has a fare kind, which is fixed, saver or unknown. Some booking sites say which fare a price is, and the kind records this. The SBB site marks a fully flexible price as fixed and any other price as saver. A price of the ÖBB shop whose note names a Sparschiene is a saver fare. Koleo and NS sell normal fares, so their prices are fixed. The other sites, such as those of DB, Trenitalia and DSB, give no kind, so their prices are unknown. The column `fare_kind` of `price_observations` holds the kind, and older rows have the kind unknown.
+
+A saver price of a fixed category is not the fixed fare. The model learns from it as from a dynamic fare, with the normal noise and the outlier limit. It does not enter the record of its route or the mixture noise of fixed fares. A fixed price of a dynamic category gets no special treatment, because the estimate of a dynamic category is the lowest fare that the site shows.
+
 ### Decay of old observations
 
 Prices change with the yearly tariff and with demand, so an old observation should count less than a new one. Before the model learns from an observation of a later day, it moves the posterior towards the prior:
@@ -154,13 +188,21 @@ The decay follows days, not observations. If it followed observations, a busy op
 
 ### Noise and outliers
 
-The noise $\sigma^2$ says how far single fares scatter around the model, and it differs a lot between countries and operators. Dutch fares lie within a few percent of the tariff. Swiss fares scatter by a third, through zone fares and saver fares. One noise for all would make the Dutch ranges too wide and the Swiss ones too narrow. A separate noise for every operator has the opposite problem, because it is a poor estimate for an operator with few prices.
+This section describes the noise of a dynamic fare. "Noise of fixed fares" describes the noise of a fixed fare. The noise $\sigma^2$ says how far single fares scatter around the model, and it differs a lot between countries and operators. Dutch fares lie within a few percent of the tariff. Swiss fares scatter by a third, through zone fares and saver fares. One noise for all would make the Dutch ranges too wide and the Swiss ones too narrow. A separate noise for every operator has the opposite problem, because it is a poor estimate for an operator with few prices.
 
 The model takes the middle road with three levels of noise, and each level shrinks towards the one above it. The top level is the noise of a kind of train in every country. It starts at a standard deviation of 0.3 on the log price, which counts as 20 observations, and becomes the mean of that prior and the squared residuals. The middle level is the noise of a kind of train in one country, which starts from the noise of the kind and counts it as 10 observations. The bottom level is the noise of an operator, which starts from the noise of its kind of train in its country, also with a weight of 10. A prediction uses the noise of its operator. An operator with few prices therefore gets about the noise of its country, and an operator with many prices gets its own. With these levels, 81 percent of the prices on unseen routes fall inside the range. With the noise of a kind of train in one country alone, 86 percent would, so those ranges were wider than they needed to be.
 
 Which residual should the noise learn from? The residual before the update still carries the error of a prior that the data have since corrected, and it would keep the noise high long after the model has learned. Each level therefore learns from the residual after the update, $y - x^\top \mu$ with the new mean. That residual errs the other way, because the weights have just moved towards the observation. They took up a share of it equal to its leverage $x^\top \Sigma x / \sigma^2$, so the model divides the squared residual by one minus the leverage. The noise decays with the same factor as the weights.
 
 A booking site sometimes returns a price that is no fare, such as a promotion of one euro or a price for part of the trip. One such price should not drag the model far. An observation more than 2.1 standard deviations from the prediction therefore counts as if its noise were large enough to put it at 2.1, and it moves the model by a bounded amount. The model ignores prices below 50 cents, because their logarithm says nothing about a fare.
+
+### Noise of fixed fares
+
+Most fixed fares hit the model within a few percent, and a few lie far off it. Examples of the latter are promotions and fares of a regional network that do not follow the distance. A normal noise that is wide enough for the few makes the range of every other fixed fare too wide. The noise of a fixed fare is therefore a mixture of a narrow and a wide normal distribution of the log price. Both parts have the median of the estimate.
+
+The `[fixed_noise]` table of `price_model.toml` holds the prior of the mixture, with a narrow standard deviation of 0.15, a wide one of 0.4 and a narrow share of 0.7. The mixture of all fixed fares starts from this prior with a weight of 20 observations. The mixture of an operator starts from the mixture of all fixed fares with a weight of 10. Each observation adds to the narrow part and to the wide part in proportion to the density of its residual in each part, as in the expectation step of the expectation-maximization algorithm. The residual is the one after the update, scaled by the leverage as above.
+
+The weights learn from a fixed fare with the variance of the part that explains it, as in iteratively reweighted least squares. A hit therefore moves the weights as a precise price should, and a miss moves them little. The mixture replaces the outlier limit for these fares. The range is the interval around the median that holds 80 percent of the mixture, and a bisection on the distribution function finds its ends.
 
 ### Runs that share trains
 
@@ -175,6 +217,14 @@ $$
 where $\kappa$ is `common_share` in `price_model.toml`, set by hand to 0.9. The model then does the conditional update of a Gaussian. The gain is $\operatorname{cov} / (\sigma_A^2 + v_A)$, with $v_A$ the variance of the weights at the kept run. The mean of the new run moves by the gain times the residual of the kept run, and its noise variance shrinks by the gain times the covariance. Because $\kappa < 1$, the noise never reaches zero, so a second run on the same trains still gets a range.
 
 Runs of another day or without a common train change nothing. A later price for the same trains and day replaces the earlier one. The model keeps at most `kept_runs` runs and forgets the runs whose day has passed. The price note names the trains that the estimate leans on.
+
+### Route memory
+
+A fixed fare has the same price on every lookup of the same route. The model therefore keeps a record per route, keyed on the operator of the longest ride and the names of the two end stations in either direction. The record holds the number of lookups and the sum of their log prices, both scaled down by the decay of the previous section. It also holds the rides of the latest lookup.
+
+When the model estimates a run with a record, it compares the mean log price of the record with what the model now predicts for the rides of the record. The difference is the deviation of the route, and the estimate moves by a share of it. That share is the gain of a normal model with known variances. It is $n V / (n V + \sigma_\text{lookup}^2)$, with $n$ the weight of the lookups. For a fixed fare, $V$ is the variance of the mean plus all of the noise. For a dynamic fare, $V$ holds only `dynamic_common_share` of the noise, which is 0.3, and the rest of the noise is the lookup variance. The range shrinks by the same share, and the lookup variance stays in it.
+
+The lookup variance of a fixed fare is learned per operator, from the difference of each new lookup from the mean of the earlier lookups of its route. It starts from a standard deviation of 0.02 that counts as 2 repeated lookups (`[route]` in `price_model.toml`). One lookup of a route with a fixed fare therefore sets its price for later days. A run with a record of its route does not use the runs that share its trains, because the record already holds those prices.
 
 ### Start of the app
 
@@ -247,7 +297,7 @@ The experiments in this section and the next use the reference model of the prev
 | Denmark, DSB | 36 | 1.442 | 72 percent |
 | All operators, one run | 258 | 1.291 | 79 percent |
 
-Dutch and Polish fares follow published tariffs, and the model learns them to within a few percent. The terms for the base fare and the price per kilometre of each operator matter most there, because each regional operator sets its own. Why does the Dutch range hold 94 percent instead of 80? Most Dutch prices hit the tariff almost exactly, and a few lie well off it. A normal range that is wide enough for the few then holds more than 80 percent of the rest.
+Dutch and Polish fares follow published tariffs, and the model learns them to within a few percent. The terms for the base fare and the price per kilometre of each operator matter most there, because each regional operator sets its own. The Dutch range of this table holds 94 percent instead of 80, because it came from a normal noise. "Accuracy of fixed fares" gives the numbers of the mixture noise that fixed fares now have.
 
 Italian regional fares are set by each region. A short trip in Lazio costs about one euro, and the Cinque Terre line has a tourist fare of eight euro. The model can only learn such fares per operator. Danish saver fares vary a lot from train to train.
 
@@ -256,6 +306,21 @@ Swiss fares are harder to explain. We tried the days ahead, the time of day, the
 Saver fares suggest that the time of day should matter, so we tested it on all 1198 prices of the seed. A band of the day and a weekend term for every train leave the median error at 1.146, against 1.138 without them. The same terms for each operator give 1.149, for each kind of train 1.143, and for both together 1.146. The mean error of the log price goes from 0.217 to between 0.219 and 0.223, so the terms add noise and no signal. The residuals of the regression have a mean between -0.07 and 0.06 in every band of three hours, against a spread of 0.21 to 0.33 within the band. Night trains all leave in the evening, so the time of day cannot separate them.
 
 The days ahead are the other obvious candidate. A saver fare opens and closes at a step and not along a curve, so we test them in bands of 0 to 2, 3 to 7, 8 to 14, 15 to 29 and 30 or more days. The seed holds 30 different days ahead from 1 to 77, with at least 165 prices in every band. The bands for all trains give a mean error of 0.218, against 0.217 without them. The bands for each operator give 0.214 and a median error of 1.137 against 1.138, and a smooth term for each operator gives 0.215. The bands for each country give 0.217. The best of them lowers the mean error by 1.4 percent, which is within the noise of five folds. In this data, a day train therefore gets no use from the days ahead.
+
+### Accuracy of fixed fares
+
+`price_tuning` with the mode `groups` reports the scores per country, kind, operator and pricing class. Its column `width` is the mean width of the range on the log scale. Its column `narrow` is the share of ranges that the app shows as one amount, such as `~€10`. A range is narrow when its width in euros is at most 6 percent of its low end, with a minimum of 0.20 euro and a maximum of 4 euro. `BTT_FOLD_BY=route` puts each route in one fold only. `BTT_FOLD_BY=repeated` tests the latest lookup of each route that the seed has more than once, after the model has learned from all other prices.
+
+| Prices | Folds | Count | Median error | Inside the range | Width | Narrow |
+|---|---|---|---|---|---|---|
+| All, without pricing classes | By route | 3594 | 1.101 | 81 percent | 0.577 | 0 percent |
+| All | By route | 3594 | 1.084 | 79 percent | 0.492 | 10 percent |
+| Fixed | By route | 2859 | 1.057 | 80 percent | 0.352 | 13 percent |
+| Dynamic | By route | 735 | 1.329 | 72 percent | 1.033 | 0 percent |
+| Fixed | Repeated routes | 74 | 1.000 | 92 percent | 0.046 | 93 percent |
+| Dynamic | Repeated routes | 7 | 1.281 | 86 percent | 0.931 | 0 percent |
+
+A route with a fixed fare that the model has seen before therefore shows one amount for 93 percent of its lookups. On a route that the model has not seen, the range of a fixed fare is 39 percent narrower than the range of all prices before the classes existed, and it still holds 80 percent of the prices. Most unseen routes are not narrow, because the lines in the seed do not give the tariff distance. Five Dutch regional operators come nearest, with a narrow share of 23 to 58 percent. The band tariffs bring the median error of PolRegio from 1.296 to 1.088 and that of MÁV from 1.186 to 1.026. The regional levels bring the median error of Italy from 1.213 to 1.176.
 
 ### Other kinds of model
 
@@ -287,7 +352,13 @@ A prediction is a few hash lookups and about a hundred multiplications over the 
 
 The model predicts one fare per run, the lowest a site shows. Saver fares depend on how far ahead the ticket is bought, on the time of day and on the weekday, and a site shows the saver fare when it has one. The observations keep the departure and the day of the lookup, but no term uses them, so the noise of the dynamic operators absorbs that spread. A price for the next day and one bought a month before fall into the same range.
 
-NS sells fixed fares, and the model treats them as lowest fares like the rest. For the Netherlands this is right, because the fixed fare is the lowest.
+A site that shows a saver fare beside the full fare gives one observation per lookup, and that is the lowest fare. The table `price_observations` keeps one price per route, departure and day of lookup, so the full fare is not stored beside the saver fare. A dynamic category therefore learns no fixed fare of its own, even where the site shows it.
+
+Most sites give no fare kind. A saver price from the DB, Trenitalia or DSB site in a fixed category therefore counts as a fixed fare, and it enters the record of its route.
+
+### Pricing rules
+
+The pricing rules are set by hand from the categories of the seed and the fare rules of each operator. A category that the rules do not name gets the dynamic class, so a fixed fare of such a category has a wider range than it needs. The record of a route uses the names of the end stations. Two stations with the same name, or a station that the site and the timetable name differently, can therefore share or split a record.
 
 ### Night trains
 
@@ -303,7 +374,7 @@ The shift $k_0$ is set by hand per country, from a tariff where one is known and
 
 ### Width of the range
 
-The range comes from a normal distribution of the log price. Saver fares give fare distributions with a long tail towards cheap prices, which a symmetric range in log space does not follow. The optimizer decides with the middle of the range, which lies above the median and rises with the uncertainty. A long run with an uncertain prediction can therefore look dearer than two shorter runs, and the optimizer then splits a ticket that one ticket would cover. In countries with fixed tariffs the opposite happens. Most prices hit the tariff and a few lie well off it, so the range holds more than its share.
+The range of a dynamic fare comes from a normal distribution of the log price. Saver fares give fare distributions with a long tail towards cheap prices, which a symmetric range in log space does not follow. The optimizer decides with the middle of the range, which lies above the median and rises with the uncertainty. A long run with an uncertain prediction can therefore look dearer than two shorter runs, and the optimizer then splits a ticket that one ticket would cover.
 
 ### Shared trains
 

@@ -126,6 +126,10 @@ pub(crate) struct Spread {
     /// out, so the model takes the band price as it is.
     #[serde(default)]
     pub band_tariff: f64,
+    /// Of the offset of a kind of train in one region of a country in `region_countries`. A
+    /// spread of 0 leaves the term out.
+    #[serde(default)]
+    pub region_kind: f64,
     /// Of the border surcharge as a base fare that fades with the distance. A spread of 0
     /// leaves the term out.
     #[serde(default)]
@@ -347,6 +351,9 @@ pub(crate) struct ModelConfig {
     /// Rules for the pricing class of a train, in order. The first rule that matches counts.
     #[serde(default, rename = "pricing_rule")]
     pub pricing_rules: Vec<PricingRule>,
+    /// The countries whose regions get a price level of their own.
+    #[serde(default)]
+    pub region_countries: Vec<SmolStr>,
 }
 
 impl ModelConfig {
