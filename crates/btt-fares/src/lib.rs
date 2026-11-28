@@ -24,7 +24,9 @@ pub use night_fares::{
 };
 pub use passes::{PassCatalogue, PassKind, PassPrices, PassType, PriceAgeGroup, Validity};
 pub use price_book::{FreeTravel, PriceBook, RideFacts, TicketPriceSource};
-pub use price_model::{PriceEstimate, PriceModel, SharedPriceModel, TrainKind, seed_observations};
+pub use price_model::{
+    PriceEstimate, PriceModel, PricingClass, SharedPriceModel, TrainKind, seed_observations,
+};
 pub use price_table::{PriceRow, PriceTable, RouteClass};
 pub use reservations::{ReservationMode, ReservationRule, ReservationRules, RuleScope, SeatFee};
 pub use station_table::{CodedStation, StationTable};

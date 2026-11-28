@@ -19,7 +19,7 @@ use smol_str::SmolStr;
 use crate::FareDataError;
 use crate::price_book::{RideFacts, TicketPriceSource};
 use config::ModelConfig;
-pub use config::TrainKind;
+pub use config::{PricingClass, TrainKind};
 use posterior::Posterior;
 
 /// Live prices below this many euro are left out, because their logarithm says nothing about
@@ -84,6 +84,181 @@ struct RunSummary<'a> {
     kilometres: f64,
     /// Whether the rides touch more than one country.
     crosses_border: bool,
+    /// The pricing class of the longest ride.
+    pricing: PricingClass,
+    /// The route of the run, when the rides name its end stations.
+    route: Option<RouteKey>,
+}
+
+/// A route by its operator and its two end stations, in either direction.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct RouteKey {
+    /// The operator of the longest ride.
+    operator: SmolStr,
+    /// The end station whose name sorts first.
+    first_station: SmolStr,
+    /// The other end station.
+    second_station: SmolStr,
+}
+
+impl RouteKey {
+    /// Returns the key of a route between two stations, or `None` when a name is not known.
+    fn new(operator: &str, from_station: &str, to_station: &str) -> Option<Self> {
+        if from_station.is_empty() || to_station.is_empty() {
+            return None;
+        }
+        let (first, second) = if from_station <= to_station {
+            (from_station, to_station)
+        } else {
+            (to_station, from_station)
+        };
+        Some(Self {
+            operator: operator.into(),
+            first_station: first.into(),
+            second_station: second.into(),
+        })
+    }
+}
+
+/// The live prices the model has seen for one route.
+#[derive(Debug, Clone)]
+struct RouteRecord {
+    /// The rides of the latest lookup, to compare its prices with the model.
+    rides: Vec<StoredRide>,
+    /// The number of lookups, each scaled by the share that forgetting has left of it.
+    weight: f64,
+    /// The sum of the log prices of the lookups, scaled in the same way.
+    log_price_sum: f64,
+    /// The number of lookups, for the note of a price.
+    lookups: u32,
+}
+
+/// A group of fixed fares that shares an estimate of the mixture noise.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum MixtureGroup {
+    /// The fixed fares of every operator.
+    All,
+    /// The fixed fares of one operator.
+    Operator(SmolStr),
+}
+
+/// The running estimate of the mixture noise of one group of fixed fares.
+#[derive(Debug, Clone, Copy, Default)]
+struct MixtureEstimate {
+    /// The sum of the shares of the observations that the narrow part explains.
+    narrow_weight: f64,
+    /// The sum of the squared residuals, each scaled by the share of the narrow part.
+    narrow_squared_residuals: f64,
+    /// The sum of the shares of the observations that the wide part explains.
+    wide_weight: f64,
+    /// The sum of the squared residuals, each scaled by the share of the wide part.
+    wide_squared_residuals: f64,
+}
+
+impl MixtureEstimate {
+    /// Returns the mixture, a mean of a prior mixture that counts as `prior_weight`
+    /// observations and the residuals.
+    fn mixture(self, prior: Mixture, prior_weight: f64) -> Mixture {
+        let narrow_prior = prior_weight * prior.narrow_share;
+        let wide_prior = prior_weight - narrow_prior;
+        Mixture {
+            narrow_share: (narrow_prior + self.narrow_weight)
+                / (prior_weight + self.narrow_weight + self.wide_weight),
+            narrow_variance: (narrow_prior * prior.narrow_variance + self.narrow_squared_residuals)
+                / (narrow_prior + self.narrow_weight),
+            wide_variance: (wide_prior * prior.wide_variance + self.wide_squared_residuals)
+                / (wide_prior + self.wide_weight),
+        }
+    }
+}
+
+/// A mixture of two normal distributions of the log price around its mean.
+#[derive(Debug, Clone, Copy)]
+struct Mixture {
+    /// The share of the narrow part.
+    narrow_share: f64,
+    /// The variance of the narrow part.
+    narrow_variance: f64,
+    /// The variance of the wide part.
+    wide_variance: f64,
+}
+
+impl Mixture {
+    /// Returns the variance of the whole mixture.
+    fn variance(self) -> f64 {
+        self.narrow_share * self.narrow_variance + (1.0 - self.narrow_share) * self.wide_variance
+    }
+
+    /// Returns the share of the narrow part in the density of a residual.
+    fn narrow_responsibility(self, residual: f64) -> f64 {
+        let density =
+            |variance: f64| (-0.5 * residual * residual / variance).exp() / variance.sqrt();
+        let narrow = self.narrow_share * density(self.narrow_variance);
+        let wide = (1.0 - self.narrow_share) * density(self.wide_variance);
+        if narrow + wide > 0.0 {
+            narrow / (narrow + wide)
+        } else {
+            0.0
+        }
+    }
+
+    /// Returns the mixture with the variance of each part mapped by a function.
+    fn map_variances(self, map: impl Fn(f64) -> f64) -> Self {
+        Self {
+            narrow_share: self.narrow_share,
+            narrow_variance: map(self.narrow_variance),
+            wide_variance: map(self.wide_variance),
+        }
+    }
+
+    /// Returns the distance from the median to each end of the range that holds `share` of the
+    /// mixture. The parts have the same median, so the range is symmetric, and a bisection on
+    /// the distribution function finds its end.
+    fn half_width(self, share: f64) -> f64 {
+        let held = |distance: f64| {
+            let part = |variance: f64| 2.0 * standard_normal_cdf(distance / variance.sqrt()) - 1.0;
+            self.narrow_share * part(self.narrow_variance)
+                + (1.0 - self.narrow_share) * part(self.wide_variance)
+        };
+        let mut low = 0.0;
+        let mut high = 10.0 * self.narrow_variance.max(self.wide_variance).sqrt();
+        for _ in 0..60 {
+            let middle = f64::midpoint(low, high);
+            if held(middle) < share {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        f64::midpoint(low, high)
+    }
+}
+
+/// The noise of a single fare around the model.
+#[derive(Debug, Clone, Copy)]
+enum FareNoise {
+    /// A normal distribution with this variance, for a dynamic fare.
+    Normal(f64),
+    /// A mixture of two normal distributions, for a fixed fare.
+    Mixture(Mixture),
+}
+
+impl FareNoise {
+    /// Returns the variance of the noise.
+    fn variance(self) -> f64 {
+        match self {
+            Self::Normal(variance) => variance,
+            Self::Mixture(mixture) => mixture.variance(),
+        }
+    }
+
+    /// Returns the noise with each variance mapped by a function.
+    fn map_variances(self, map: impl Fn(f64) -> f64) -> Self {
+        match self {
+            Self::Normal(variance) => Self::Normal(map(variance)),
+            Self::Mixture(mixture) => Self::Mixture(mixture.map_variances(map)),
+        }
+    }
 }
 
 /// A group of runs that shares an estimate of the noise.
@@ -134,6 +309,10 @@ pub struct PriceEstimate {
     /// The trains of the run that a live price for the same day also covers, such as `ICE 848`.
     /// The estimate leans on that price. Empty when no such price is known.
     pub shared_trains: Vec<SmolStr>,
+    /// The pricing class of the longest ride of the run.
+    pub pricing: PricingClass,
+    /// The number of earlier live prices of the same route that the estimate leans on.
+    pub route_lookups: u32,
 }
 
 /// One ride of a run that a live price covered, kept to compare with other runs.
@@ -167,6 +346,8 @@ impl StoredRide {
             offers_berths: self.offers_berths,
             train: &self.train,
             date: None,
+            from_station: "",
+            to_station: "",
         }
     }
 }
@@ -202,6 +383,21 @@ struct LogEstimate<'a> {
     parameter_variance: f64,
     /// The variance of a single fare around the mean.
     noise_variance: f64,
+    /// The shape of the noise of a single fare around the mean.
+    noise: FareNoise,
+}
+
+/// What the earlier live prices of the same route change in the estimate of a run.
+struct RouteAdjustment {
+    /// The amount to add to the log price.
+    shift: f64,
+    /// The share of the variance of the mean and of the noise between routes that the earlier
+    /// prices leave.
+    remaining_share: f64,
+    /// The variance between two lookups of the route, which no earlier price takes away.
+    lookup_variance: f64,
+    /// The number of earlier live prices of the route.
+    lookups: u32,
 }
 
 /// The price model with its posterior.
@@ -226,6 +422,12 @@ pub struct PriceModel {
     interval_half_width: f64,
     /// The latest runs with named trains that a live price covered, oldest first.
     live_runs: Vec<LiveRun>,
+    /// The live prices of each route that the model has seen.
+    routes: HashMap<RouteKey, RouteRecord>,
+    /// The mixture noise of each group of fixed fares.
+    mixtures: HashMap<MixtureGroup, MixtureEstimate>,
+    /// The noise between two lookups of the same route with a fixed fare, by operator.
+    lookup_noise: HashMap<SmolStr, NoiseEstimate>,
 }
 
 impl PriceModel {
@@ -246,6 +448,9 @@ impl PriceModel {
             current_day: None,
             interval_half_width,
             live_runs: Vec::new(),
+            routes: HashMap::new(),
+            mixtures: HashMap::new(),
+            lookup_noise: HashMap::new(),
         })
     }
 
@@ -317,6 +522,11 @@ impl PriceModel {
         } else {
             first_country.map(SmolStr::from)
         };
+        let route = RouteKey::new(
+            longest.operator,
+            rides.first()?.from_station,
+            rides.last()?.to_station,
+        );
         Some(RunSummary {
             operator: longest.operator,
             category: longest.category.to_uppercase().into(),
@@ -324,6 +534,8 @@ impl PriceModel {
             kind,
             kilometres: rides.iter().map(|ride| ride.distance_kilometres).sum(),
             crosses_border,
+            pricing: self.config.pricing_of(longest.operator, longest.category),
+            route,
         })
     }
 
@@ -461,6 +673,34 @@ impl PriceModel {
         variance
     }
 
+    /// Returns the mixture noise of a fixed fare. The mixture of the operator shrinks towards the
+    /// mixture of all fixed fares, and that towards the prior.
+    fn mixture_of(&self, summary: &RunSummary<'_>) -> Mixture {
+        let prior = &self.config.fixed_noise;
+        let estimate = |group: MixtureGroup| self.mixtures.get(&group).copied().unwrap_or_default();
+        let mut mixture = estimate(MixtureGroup::All).mixture(
+            Mixture {
+                narrow_share: prior.narrow_share,
+                narrow_variance: prior.narrow_standard_deviation.powi(2),
+                wide_variance: prior.wide_standard_deviation.powi(2),
+            },
+            prior.prior_weight,
+        );
+        if prior.operator_weight > 0.0 && !summary.operator.is_empty() {
+            mixture = estimate(MixtureGroup::Operator(summary.operator.into()))
+                .mixture(mixture, prior.operator_weight);
+        }
+        mixture
+    }
+
+    /// Returns the noise of a single fare of a run around the model.
+    fn noise_of(&self, summary: &RunSummary<'_>) -> FareNoise {
+        match summary.pricing {
+            PricingClass::Fixed => FareNoise::Mixture(self.mixture_of(summary)),
+            PricingClass::Dynamic => FareNoise::Normal(self.noise_variance(summary)),
+        }
+    }
+
     /// Returns the number of observations behind a term.
     fn count_of(&self, feature: &Feature) -> u32 {
         self.feature_indices
@@ -487,12 +727,68 @@ impl PriceModel {
             }
         }
         let (known_mean, known_variance) = self.posterior.moments(&known);
-        let noise_variance = self.noise_variance(&summary);
+        let noise = self.noise_of(&summary);
         Some(LogEstimate {
             mean: known_mean + prior_mean,
             parameter_variance: known_variance + prior_variance,
-            noise_variance,
+            noise_variance: noise.variance(),
+            noise,
             summary,
+        })
+    }
+
+    /// Returns the variance of the log price between two lookups of the same route with a fixed
+    /// fare of an operator. It shrinks towards the prior of `[route]`.
+    fn fixed_lookup_variance(&self, operator: &str) -> f64 {
+        let route_config = &self.config.route;
+        self.lookup_noise
+            .get(operator)
+            .copied()
+            .unwrap_or_default()
+            .variance(
+                route_config.fixed_lookup_standard_deviation.powi(2),
+                route_config.lookup_prior_weight,
+            )
+    }
+
+    /// Returns what the earlier live prices of the same route change in the estimate of a run.
+    ///
+    /// The log price of a lookup is the model's mean, plus a deviation of the route, plus a
+    /// deviation of the lookup. The deviation of the route has the variance of the mean and of
+    /// the noise between routes. For a fixed fare that is all of the noise, and for a dynamic fare
+    /// it is the common share of it. The mean of the earlier log prices over what the model now
+    /// predicts for their rides tells the deviation of the route, as in a normal model with
+    /// known variances.
+    fn route_adjustment(&self, estimate: &LogEstimate<'_>) -> Option<RouteAdjustment> {
+        let record = self.routes.get(estimate.summary.route.as_ref()?)?;
+        if record.weight <= 0.0 {
+            return None;
+        }
+        let route_config = &self.config.route;
+        let (route_variance, lookup_variance) = match estimate.summary.pricing {
+            PricingClass::Fixed => (
+                estimate.noise_variance,
+                self.fixed_lookup_variance(estimate.summary.operator),
+            ),
+            PricingClass::Dynamic => (
+                route_config.dynamic_common_share * estimate.noise_variance,
+                (1.0 - route_config.dynamic_common_share) * estimate.noise_variance,
+            ),
+        };
+        let prior_variance = estimate.parameter_variance + route_variance;
+        if prior_variance <= 0.0 {
+            return None;
+        }
+        let facts: Vec<RideFacts<'_>> = record.rides.iter().map(StoredRide::facts).collect();
+        let earlier = self.log_estimate(&facts)?;
+        let residual = record.log_price_sum / record.weight - earlier.mean;
+        let gain =
+            record.weight * prior_variance / (record.weight * prior_variance + lookup_variance);
+        Some(RouteAdjustment {
+            shift: gain * residual,
+            remaining_share: 1.0 - gain,
+            lookup_variance,
+            lookups: record.lookups,
         })
     }
 
@@ -553,20 +849,46 @@ impl PriceModel {
     }
 
     /// Estimates the lowest fare of a run, or returns `None` for an empty run.
+    ///
+    /// Earlier live prices of the same route come first. Only a run without them leans on the
+    /// live price of a run on the same trains and day, because the prices of a route already
+    /// hold that price.
     pub fn estimate(&self, rides: &[RideFacts<'_>]) -> Option<PriceEstimate> {
         let log = self.log_estimate(rides)?;
-        let adjustment = self.shared_adjustment(rides, &log);
-        let (shift, noise_reduction, shared_trains) =
-            adjustment.map_or((0.0, 0.0, Vec::new()), |adjustment| {
-                (
-                    adjustment.shift,
-                    adjustment.noise_reduction,
-                    adjustment.trains,
-                )
+        let parameter_variance = log.parameter_variance;
+        let (mean, noise, route_lookups, shared_trains) = if let Some(route) =
+            self.route_adjustment(&log)
+        {
+            // The earlier prices leave a share of the variance of the mean and of the noise
+            // between routes. The noise of the lookup stays. The spread below adds the
+            // variance of the mean again, so it is taken off here.
+            let route_share = match log.summary.pricing {
+                PricingClass::Fixed => 1.0,
+                PricingClass::Dynamic => self.config.route.dynamic_common_share,
+            };
+            let remaining = route.remaining_share;
+            let noise = log.noise.map_variances(|variance| {
+                remaining * (parameter_variance + route_share * variance) + route.lookup_variance
+                    - parameter_variance
             });
-        let mean = log.mean + shift;
-        let noise_variance = log.noise_variance - noise_reduction;
-        let spread = (log.parameter_variance + noise_variance).sqrt() * self.interval_half_width;
+            (log.mean + route.shift, noise, route.lookups, Vec::new())
+        } else if let Some(adjustment) = self.shared_adjustment(rides, &log) {
+            let reduction = adjustment.noise_reduction;
+            let noise = log.noise.map_variances(|variance| {
+                variance * (1.0 - reduction / log.noise_variance.max(f64::MIN_POSITIVE))
+            });
+            (log.mean + adjustment.shift, noise, 0, adjustment.trains)
+        } else {
+            (log.mean, log.noise, 0, Vec::new())
+        };
+        let spread = match noise {
+            FareNoise::Normal(variance) => {
+                (parameter_variance + variance).max(0.0).sqrt() * self.interval_half_width
+            }
+            FareNoise::Mixture(mixture) => mixture
+                .map_variances(|variance| (parameter_variance + variance).max(f64::MIN_POSITIVE))
+                .half_width(self.config.interval_share),
+        };
         let summary = log.summary;
         Some(PriceEstimate {
             median: mean.exp(),
@@ -579,7 +901,14 @@ impl PriceModel {
             }),
             country: summary.country,
             shared_trains,
+            pricing: summary.pricing,
+            route_lookups,
         })
+    }
+
+    /// Returns the pricing class of a train from its operator and its category.
+    pub fn pricing_of(&self, operator: &str, category: &str) -> PricingClass {
+        self.config.pricing_of(operator, category)
     }
 
     /// Prices a run as a range, or returns `None` for an empty run.
@@ -604,7 +933,12 @@ impl PriceModel {
         } else {
             "It has no live prices for this country yet, so the range is wide.".to_owned()
         };
-        let basis = if estimate.shared_trains.is_empty() {
+        let basis = if estimate.route_lookups > 0 {
+            format!(
+                "{basis} It also leans on {} of this route.",
+                live_price_count_text(estimate.route_lookups)
+            )
+        } else if estimate.shared_trains.is_empty() {
             basis
         } else {
             format!(
@@ -665,6 +999,20 @@ impl PriceModel {
             noise.squared_residuals *= data_weight;
             noise.weight *= data_weight;
         }
+        for mixture in self.mixtures.values_mut() {
+            mixture.narrow_weight *= data_weight;
+            mixture.narrow_squared_residuals *= data_weight;
+            mixture.wide_weight *= data_weight;
+            mixture.wide_squared_residuals *= data_weight;
+        }
+        for noise in self.lookup_noise.values_mut() {
+            noise.squared_residuals *= data_weight;
+            noise.weight *= data_weight;
+        }
+        for record in self.routes.values_mut() {
+            record.weight *= data_weight;
+            record.log_price_sum *= data_weight;
+        }
         self.current_day = Some(day);
         // A run that left before this day can no longer inform the estimate of a run to buy.
         self.live_runs.retain(|run| run.date >= day);
@@ -688,6 +1036,7 @@ impl PriceModel {
         };
         let groups = noise_groups(&summary);
         let noise_variance = self.noise_variance(&summary);
+        let mixture = self.mixture_of(&summary);
         let features = self.features_of(&summary);
         self.advance_to(observation.looked_up_on);
         let sparse: Vec<(usize, f64)> = features
@@ -700,11 +1049,21 @@ impl PriceModel {
         // The largest squared residual that counts in full.
         let limit = self.config.outlier_limit.powi(2) * (noise_variance + parameter_variance);
         let squared_residual = residual * residual;
-        // An outlier counts as if its noise were large enough to put it at the limit.
-        let effective_variance = if squared_residual > limit {
-            noise_variance * squared_residual / limit
-        } else {
-            noise_variance
+        let effective_variance = match summary.pricing {
+            // A fixed fare counts with the variance of the part of the mixture that explains
+            // it, as in one step of iteratively reweighted least squares. A miss then moves the
+            // weights little, and a hit moves them as a precise price should.
+            PricingClass::Fixed => {
+                let narrow = mixture
+                    .map_variances(|variance| variance + parameter_variance)
+                    .narrow_responsibility(residual);
+                1.0 / (narrow / mixture.narrow_variance + (1.0 - narrow) / mixture.wide_variance)
+            }
+            // An outlier counts as if its noise were large enough to put it at the limit.
+            PricingClass::Dynamic if squared_residual > limit => {
+                noise_variance * squared_residual / limit
+            }
+            PricingClass::Dynamic => noise_variance,
         };
         self.posterior
             .observe(&sparse, log_price, effective_variance);
@@ -720,31 +1079,71 @@ impl PriceModel {
             noise.squared_residuals += noise_part.min(limit);
             noise.weight += 1.0;
         }
+        if summary.pricing == PricingClass::Fixed {
+            let after_update = (log_price - updated) / (1.0 - leverage).sqrt();
+            let narrow = mixture.narrow_responsibility(after_update);
+            let mut groups = vec![MixtureGroup::All];
+            if !summary.operator.is_empty() {
+                groups.push(MixtureGroup::Operator(summary.operator.into()));
+            }
+            for group in groups {
+                let estimate = self.mixtures.entry(group).or_default();
+                estimate.narrow_weight += narrow;
+                estimate.narrow_squared_residuals += narrow * noise_part;
+                estimate.wide_weight += 1.0 - narrow;
+                estimate.wide_squared_residuals += (1.0 - narrow) * noise_part;
+            }
+        }
         for &(index, _) in &sparse {
             self.observation_counts[index] += 1;
         }
         self.keep_live_run(observation, log_price);
+        self.keep_route_price(&summary, observation, log_price);
         true
+    }
+
+    /// Adds a live price to the record of its route, when the run names its end stations.
+    fn keep_route_price(
+        &mut self,
+        summary: &RunSummary<'_>,
+        observation: &PriceObservation,
+        log_price: f64,
+    ) {
+        let Some(key) = RouteKey::new(
+            summary.operator,
+            &observation.run.from_station,
+            &observation.run.to_station,
+        ) else {
+            return;
+        };
+        // The difference of a new lookup from the mean of the earlier ones has the lookup
+        // variance times one plus one over their number, so it is scaled back by that factor.
+        if summary.pricing == PricingClass::Fixed
+            && let Some(record) = self.routes.get(&key)
+            && record.weight > 0.0
+        {
+            let difference = log_price - record.log_price_sum / record.weight;
+            let noise = self.lookup_noise.entry(key.operator.clone()).or_default();
+            noise.squared_residuals += difference * difference / (1.0 + 1.0 / record.weight);
+            noise.weight += 1.0;
+        }
+        let record = self.routes.entry(key).or_insert_with(|| RouteRecord {
+            rides: Vec::new(),
+            weight: 0.0,
+            log_price_sum: 0.0,
+            lookups: 0,
+        });
+        record.rides = stored_rides(observation);
+        record.weight += 1.0;
+        record.log_price_sum += log_price;
+        record.lookups += 1;
     }
 
     /// Keeps the run of a live price to compare with other runs, when the app named its trains.
     /// A price for the same trains on the same day replaces the earlier one. The model keeps
     /// the latest `kept_runs` runs.
     fn keep_live_run(&mut self, observation: &PriceObservation, log_price: f64) {
-        let rides: Vec<StoredRide> = observation
-            .run
-            .rides
-            .iter()
-            .map(|ride| StoredRide {
-                operator: ride.operator.clone(),
-                category: ride.category.clone(),
-                from_country: ride.from_country.clone(),
-                to_country: ride.to_country.clone(),
-                kilometres: f64::from(ride.distance_metres) / 1000.0,
-                offers_berths: ride.offers_berths,
-                train: ride.train.clone(),
-            })
-            .collect();
+        let rides = stored_rides(observation);
         if rides.iter().all(|ride| ride.train.is_empty()) {
             return;
         }
@@ -769,6 +1168,24 @@ impl PriceModel {
             self.live_runs.drain(..self.live_runs.len() - kept);
         }
     }
+}
+
+/// Returns the rides of a live price as the model keeps them.
+fn stored_rides(observation: &PriceObservation) -> Vec<StoredRide> {
+    observation
+        .run
+        .rides
+        .iter()
+        .map(|ride| StoredRide {
+            operator: ride.operator.clone(),
+            category: ride.category.clone(),
+            from_country: ride.from_country.clone(),
+            to_country: ride.to_country.clone(),
+            kilometres: f64::from(ride.distance_metres) / 1000.0,
+            offers_berths: ride.offers_berths,
+            train: ride.train.clone(),
+        })
+        .collect()
 }
 
 /// Returns the value of the base fare terms for a distance in kilometres, which is 1 at 5 km
@@ -868,6 +1285,23 @@ fn standard_normal_quantile(p: f64) -> f64 {
         let r = q * q;
         (((((A[0] * r + A[1]) * r + A[2]) * r + A[3]) * r + A[4]) * r + A[5]) * q
             / (((((B[0] * r + B[1]) * r + B[2]) * r + B[3]) * r + B[4]) * r + 1.0)
+    }
+}
+
+/// Returns the probability that a standard normal variable is below `x`, by the approximation
+/// 7.1.26 of Abramowitz and Stegun for the error function, which is accurate to about 2e-7.
+fn standard_normal_cdf(x: f64) -> f64 {
+    let z = x.abs() / std::f64::consts::SQRT_2;
+    let t = 1.0 / (1.0 + 0.327_591_1 * z);
+    let polynomial = t
+        * (0.254_829_592
+            + t * (-0.284_496_736
+                + t * (1.421_413_741 + t * (-1.453_152_027 + t * 1.061_405_429))));
+    let error_function = 1.0 - polynomial * (-z * z).exp();
+    if x >= 0.0 {
+        f64::midpoint(1.0, error_function)
+    } else {
+        0.5 * (1.0 - error_function)
     }
 }
 

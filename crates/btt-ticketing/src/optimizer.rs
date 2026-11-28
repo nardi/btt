@@ -312,6 +312,8 @@ impl<'a> Problem<'a> {
                                 offers_berths: ride.offers_berths,
                                 train,
                                 date: Some(ride.departure_date),
+                                from_station: &ride.from_name,
+                                to_station: &ride.to_name,
                             })
                             .collect();
                         scaled(&book.price_run(&facts), settings.single_ticket_percent)

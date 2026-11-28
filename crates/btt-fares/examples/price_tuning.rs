@@ -21,11 +21,11 @@
 use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use btt_fares::{PriceModel, RideFacts, seed_observations};
+use btt_fares::{PriceModel, seed_observations};
 use btt_model::PriceObservation;
 
-#[path = "shared/fixed_fares.rs"]
-mod fixed_fares;
+#[path = "shared/evaluation.rs"]
+mod evaluation;
 
 /// The text of the shipped configuration.
 const SHIPPED_CONFIG: &str = include_str!("../../../data/fares/price_model.toml");
@@ -68,7 +68,7 @@ impl Score {
         self.widths.push(width);
         let low = (mean - INTERVAL_HALF_WIDTH * standard_deviation).exp();
         let high = (mean + INTERVAL_HALF_WIDTH * standard_deviation).exp();
-        self.narrow += usize::from(fixed_fares::is_narrow(low, high));
+        self.narrow += usize::from(evaluation::is_narrow(low, high));
     }
 
     /// Returns the mean absolute error of the log price.
@@ -118,7 +118,7 @@ struct Labelled {
     /// The live price.
     observation: PriceObservation,
     /// The country, the operator, the kind the shipped model gives the run and the pricing
-    /// class of `fixed_fares`.
+    /// class of the model.
     groups: [String; 4],
     /// Whether this is the last lookup of a route that has more than one price. Such a price
     /// forms the test part of the folds `Folds::RepeatedRoute`.
@@ -220,12 +220,7 @@ fn score(
                 .filter(|labelled| in_test_part(labelled, split, fold, folds))
             {
                 let observation = &labelled.observation;
-                let rides: Vec<RideFacts<'_>> = observation
-                    .run
-                    .rides
-                    .iter()
-                    .map(RideFacts::of_description)
-                    .collect();
+                let rides = evaluation::route_facts(&observation.run);
                 let Some(estimate) = model.estimate(&rides) else {
                     continue;
                 };
@@ -498,12 +493,7 @@ fn main() {
         .into_iter()
         .filter(|observation| observation.price.euro() >= 0.5)
         .filter_map(|observation| {
-            let rides: Vec<RideFacts<'_>> = observation
-                .run
-                .rides
-                .iter()
-                .map(RideFacts::of_description)
-                .collect();
+            let rides = evaluation::route_facts(&observation.run);
             let estimate = prior.estimate(&rides)?;
             let longest = rides
                 .iter()
@@ -512,10 +502,7 @@ fn main() {
                 format!("country {}", estimate.country.as_deref().unwrap_or("??")),
                 format!("operator {}", longest.operator),
                 format!("kind {:?}", estimate.kind),
-                format!(
-                    "pricing {}",
-                    fixed_fares::pricing_class(longest.operator, longest.category)
-                ),
+                format!("pricing {}", estimate.pricing.text()),
             ];
             Some(Labelled {
                 observation,

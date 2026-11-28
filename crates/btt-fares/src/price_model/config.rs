@@ -49,6 +49,28 @@ impl TrainKind {
     }
 }
 
+/// Whether the fare of a train is the same on every lookup or moves with demand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PricingClass {
+    /// A fare from a tariff, which is the same on every lookup of the same route, such as a
+    /// Dutch or a Polish regional fare.
+    Fixed,
+    /// A fare that changes with the day and the demand, such as a saver fare.
+    #[default]
+    Dynamic,
+}
+
+impl PricingClass {
+    /// Returns the name of the class as `price_model.toml` writes it.
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::Fixed => "fixed",
+            Self::Dynamic => "dynamic",
+        }
+    }
+}
+
 /// The level that every country starts from.
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct GlobalLevel {
@@ -127,6 +149,73 @@ impl Default for SharedTrains {
             kept_runs: 64,
         }
     }
+}
+
+/// How earlier live prices of the same route inform the estimate of a run.
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct RouteMemory {
+    /// The standard deviation of the log price between two lookups of the same route with a
+    /// fixed fare. A small value lets one lookup set the price of the route.
+    pub fixed_lookup_standard_deviation: f64,
+    /// The number of repeated lookups that the fixed lookup standard deviation counts as in the
+    /// lookup noise of an operator, which the repeated lookups of its routes measure.
+    pub lookup_prior_weight: f64,
+    /// The share of the noise variance of a dynamic fare that all lookups of the same route have
+    /// in common. A share of 0 leaves the earlier prices of a route with dynamic fares out.
+    pub dynamic_common_share: f64,
+}
+
+impl Default for RouteMemory {
+    fn default() -> Self {
+        Self {
+            fixed_lookup_standard_deviation: 0.02,
+            lookup_prior_weight: 2.0,
+            dynamic_common_share: 0.3,
+        }
+    }
+}
+
+/// The prior of the noise of a fixed fare, a mixture of two normal distributions of the log
+/// price. The narrow part holds the fares that the model hits, and the wide part holds the
+/// fares that it misses, such as promotions.
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct FixedNoisePrior {
+    /// The standard deviation of the narrow part.
+    pub narrow_standard_deviation: f64,
+    /// The standard deviation of the wide part.
+    pub wide_standard_deviation: f64,
+    /// The share of fares in the narrow part.
+    pub narrow_share: f64,
+    /// The number of observations that the prior counts as in the noise of all fixed fares.
+    pub prior_weight: f64,
+    /// The number of observations that the noise of all fixed fares counts as in the noise of
+    /// an operator.
+    pub operator_weight: f64,
+}
+
+impl Default for FixedNoisePrior {
+    fn default() -> Self {
+        Self {
+            narrow_standard_deviation: 0.15,
+            wide_standard_deviation: 0.4,
+            narrow_share: 0.7,
+            prior_weight: 20.0,
+            operator_weight: 10.0,
+        }
+    }
+}
+
+/// A rule that gives the pricing class of trains by their operator and category.
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct PricingRule {
+    /// The pricing class of the trains the rule matches.
+    pub pricing: PricingClass,
+    /// The operators the rule is for.
+    pub operators: Vec<SmolStr>,
+    /// The categories the rule matches, compared without regard to case. Empty means every
+    /// category.
+    #[serde(default)]
+    pub categories: Vec<SmolStr>,
 }
 
 /// The prior of the noise of a single fare around the model.
@@ -245,6 +334,15 @@ pub(crate) struct ModelConfig {
     /// Rules for the kind of a train.
     #[serde(rename = "kind_rule")]
     pub kind_rules: Vec<KindRule>,
+    /// How earlier live prices of the same route inform an estimate.
+    #[serde(default)]
+    pub route: RouteMemory,
+    /// The prior of the noise of a fixed fare.
+    #[serde(default)]
+    pub fixed_noise: FixedNoisePrior,
+    /// Rules for the pricing class of a train, in order. The first rule that matches counts.
+    #[serde(default, rename = "pricing_rule")]
+    pub pricing_rules: Vec<PricingRule>,
 }
 
 impl ModelConfig {
@@ -260,9 +358,18 @@ impl ModelConfig {
                 *category = category.to_lowercase().into();
             }
         }
+        for rule in &mut config.pricing_rules {
+            for category in &mut rule.categories {
+                *category = category.to_lowercase().into();
+            }
+        }
+        let fixed_noise = &config.fixed_noise;
         let shares_valid = config.interval_share > 0.0
             && config.interval_share < 1.0
-            && (0.0..1.0).contains(&config.shared_trains.common_share);
+            && (0.0..1.0).contains(&config.shared_trains.common_share)
+            && (0.0..1.0).contains(&config.route.dynamic_common_share)
+            && fixed_noise.narrow_share > 0.0
+            && fixed_noise.narrow_share < 1.0;
         let positive = [
             config.half_life_days,
             config.outlier_limit,
@@ -271,6 +378,11 @@ impl ModelConfig {
             config.global.euro_per_kilometre,
             config.global.intercept_standard_deviation,
             config.global.slope_standard_deviation,
+            config.route.fixed_lookup_standard_deviation,
+            config.route.lookup_prior_weight,
+            fixed_noise.narrow_standard_deviation,
+            fixed_noise.wide_standard_deviation,
+            fixed_noise.prior_weight,
         ]
         .into_iter()
         .chain(
@@ -283,9 +395,10 @@ impl ModelConfig {
         if !shares_valid || !positive {
             return Err(FareDataError::InvalidValue {
                 file: "price_model.toml",
-                message: "the interval share must lie between 0 and 1, the common share of \
-                          shared trains from 0 up to 1, and half lives, prices, distances and \
-                          standard deviations must be positive"
+                message: "the interval share and the narrow share of fixed fares must lie \
+                          between 0 and 1, the common shares of shared trains and of routes from \
+                          0 up to 1, and half lives, prices, distances, weights and standard \
+                          deviations must be positive"
                     .to_owned(),
             });
         }
@@ -325,6 +438,21 @@ impl ModelConfig {
             .map(|rule| rule.kind)
             .or_else(|| self.operator(operator).and_then(|prior| prior.kind))
             .unwrap_or(TrainKind::Regional)
+    }
+}
+
+impl ModelConfig {
+    /// Returns the pricing class of a train from its operator and its category.
+    pub(crate) fn pricing_of(&self, operator: &str, category: &str) -> PricingClass {
+        let category = category.to_lowercase();
+        self.pricing_rules
+            .iter()
+            .find(|rule| {
+                rule.operators.iter().any(|id| id == operator)
+                    && (rule.categories.is_empty()
+                        || rule.categories.iter().any(|listed| *listed == category))
+            })
+            .map_or(PricingClass::Dynamic, |rule| rule.pricing)
     }
 }
 
