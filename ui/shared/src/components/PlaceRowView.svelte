@@ -789,6 +789,11 @@
       align-items: flex-start;
       gap: 0;
     }
+
+    /* The mode selector has the width of the name field, so it does not stop short of it. */
+    .field select {
+      width: 100%;
+    }
   }
 
   .name {
@@ -958,6 +963,11 @@
   @media (pointer: coarse) {
     .move-buttons {
       display: flex;
+    }
+
+    /* The mode selector is a primary control, so it has the minimum touch target height. */
+    .field select {
+      min-height: 44px;
     }
 
     .grip {
