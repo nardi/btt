@@ -30,7 +30,7 @@ pub use price_model::{
 pub use price_table::{PriceRow, PriceTable, RouteClass};
 pub use reservations::{ReservationMode, ReservationRule, ReservationRules, RuleScope, SeatFee};
 pub use station_table::{CodedStation, StationTable};
-pub use tariff::{BookingWindow, DistanceTariff, ExchangeRates};
+pub use tariff::{BandTariff, BookingWindow, DistanceTariff, ExchangeRates};
 
 /// The Interrail pass list, as it is compiled in.
 const PASSES_TOML: &str = include_str!("../../../data/fares/interrail_passes.toml");

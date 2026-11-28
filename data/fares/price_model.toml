@@ -98,6 +98,9 @@ base = 0.05
 border = 0.0
 border_base = 1.0
 border_operator = 0.42
+# A band tariff of `tariffs.toml` replaces the distance curve for the runs it covers. The offset
+# from its prices has a tight spread, because the published price is the fare.
+band_tariff = 0.05
 
 # Prior means of the kind offsets, as a share on the log price. They are rough and the seed run
 # replaces them.

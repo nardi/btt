@@ -18,6 +18,182 @@ notes = "Basic fare of the 2026 tariff, which applies when no better offer exist
 # The exchange rate is a fixed rough value.
 euro_per_crown = 0.040938
 
+# Tariffs with one price for each band of distances. The price model starts from the band price
+# of the length of the line for a run of the fixed pricing class that one of the operators runs
+# inside the country. Each band holds the distances up to `up_to_kilometres`, and a longer
+# distance than the last band gets the price of the last band. `categories` limits the tariff to
+# some categories of trains. Without it, the tariff prices every category of the fixed class.
+
+[[band_tariff]]
+id = "polish-regional-basic"
+operators = ["polregio", "koleje-wielkopolskie"]
+country = "PL"
+currency = "PLN"
+source = "https://polregio.pl/media/29637/tekst-jednolity-tpr-zm-nr-24-ca%C5%82o%C5%9B%C4%87-od-01092026.pdf"
+as_of = "2026-09-01"
+notes = "Normal single ticket in the basic tariff of PolRegio, table 1 of part III of the tariff. The tariff of Koleje Wielkopolskie has the same table. Some voivodeships have tariffs of their own with other prices."
+bands = [
+    { up_to_kilometres = 5, price = 6.10 },
+    { up_to_kilometres = 10, price = 6.70 },
+    { up_to_kilometres = 15, price = 7.90 },
+    { up_to_kilometres = 20, price = 9.80 },
+    { up_to_kilometres = 25, price = 11.80 },
+    { up_to_kilometres = 30, price = 12.70 },
+    { up_to_kilometres = 35, price = 14.70 },
+    { up_to_kilometres = 40, price = 16.20 },
+    { up_to_kilometres = 47, price = 18.20 },
+    { up_to_kilometres = 53, price = 20.50 },
+    { up_to_kilometres = 59, price = 22.00 },
+    { up_to_kilometres = 67, price = 23.00 },
+    { up_to_kilometres = 73, price = 23.90 },
+    { up_to_kilometres = 80, price = 25.90 },
+    { up_to_kilometres = 90, price = 27.90 },
+    { up_to_kilometres = 100, price = 29.70 },
+    { up_to_kilometres = 120, price = 33.70 },
+    { up_to_kilometres = 140, price = 36.10 },
+    { up_to_kilometres = 160, price = 38.70 },
+    { up_to_kilometres = 180, price = 40.50 },
+    { up_to_kilometres = 200, price = 42.20 },
+    { up_to_kilometres = 240, price = 44.20 },
+    { up_to_kilometres = 280, price = 46.30 },
+    { up_to_kilometres = 320, price = 48.20 },
+    { up_to_kilometres = 360, price = 49.10 },
+    { up_to_kilometres = 400, price = 51.00 },
+    { up_to_kilometres = 500, price = 53.20 },
+    { up_to_kilometres = 600, price = 55.70 },
+    { up_to_kilometres = 700, price = 58.10 },
+    { up_to_kilometres = 800, price = 61.20 },
+]
+
+[[band_tariff]]
+id = "pkp-intercity-basic"
+operators = ["pkp-intercity"]
+country = "PL"
+categories = ["TLK", "IC"]
+currency = "PLN"
+source = "https://www.intercity.pl/pl/dokumenty/Przepisy%20i%20taryfy/Cennik_uslug_przewozowych_PKP_Intercity_tekst_ujednolicony_obowiazuje_od_23.07.2026_r.pdf"
+as_of = "2026-07-23"
+notes = "Normal single ticket in second class of TLK and IC trains, at the base fare. Promotion fares are lower."
+bands = [
+    { up_to_kilometres = 40, price = 15 },
+    { up_to_kilometres = 45, price = 17 },
+    { up_to_kilometres = 50, price = 19 },
+    { up_to_kilometres = 55, price = 20 },
+    { up_to_kilometres = 60, price = 23 },
+    { up_to_kilometres = 65, price = 24 },
+    { up_to_kilometres = 70, price = 25 },
+    { up_to_kilometres = 75, price = 26 },
+    { up_to_kilometres = 80, price = 27 },
+    { up_to_kilometres = 85, price = 28 },
+    { up_to_kilometres = 90, price = 29 },
+    { up_to_kilometres = 95, price = 31 },
+    { up_to_kilometres = 100, price = 33 },
+    { up_to_kilometres = 105, price = 34 },
+    { up_to_kilometres = 110, price = 35 },
+    { up_to_kilometres = 115, price = 36 },
+    { up_to_kilometres = 120, price = 37 },
+    { up_to_kilometres = 125, price = 38 },
+    { up_to_kilometres = 130, price = 40 },
+    { up_to_kilometres = 135, price = 41 },
+    { up_to_kilometres = 140, price = 42 },
+    { up_to_kilometres = 145, price = 43 },
+    { up_to_kilometres = 150, price = 45 },
+    { up_to_kilometres = 155, price = 46 },
+    { up_to_kilometres = 160, price = 47 },
+    { up_to_kilometres = 165, price = 49 },
+    { up_to_kilometres = 170, price = 50 },
+    { up_to_kilometres = 175, price = 51 },
+    { up_to_kilometres = 180, price = 52 },
+    { up_to_kilometres = 185, price = 53 },
+    { up_to_kilometres = 190, price = 54 },
+    { up_to_kilometres = 195, price = 55 },
+    { up_to_kilometres = 200, price = 57 },
+    { up_to_kilometres = 210, price = 58 },
+    { up_to_kilometres = 220, price = 59 },
+    { up_to_kilometres = 230, price = 60 },
+    { up_to_kilometres = 240, price = 61 },
+    { up_to_kilometres = 250, price = 62 },
+    { up_to_kilometres = 260, price = 63 },
+    { up_to_kilometres = 270, price = 64 },
+    { up_to_kilometres = 280, price = 66 },
+    { up_to_kilometres = 290, price = 67 },
+    { up_to_kilometres = 300, price = 68 },
+    { up_to_kilometres = 310, price = 69 },
+    { up_to_kilometres = 320, price = 70 },
+    { up_to_kilometres = 340, price = 71 },
+    { up_to_kilometres = 360, price = 72 },
+    { up_to_kilometres = 380, price = 73 },
+    { up_to_kilometres = 400, price = 75 },
+    { up_to_kilometres = 420, price = 76 },
+    { up_to_kilometres = 440, price = 77 },
+    { up_to_kilometres = 460, price = 78 },
+    { up_to_kilometres = 480, price = 79 },
+    { up_to_kilometres = 500, price = 80 },
+    { up_to_kilometres = 520, price = 81 },
+    { up_to_kilometres = 540, price = 82 },
+    { up_to_kilometres = 560, price = 84 },
+    { up_to_kilometres = 580, price = 85 },
+    { up_to_kilometres = 600, price = 86 },
+    { up_to_kilometres = 620, price = 87 },
+    { up_to_kilometres = 640, price = 88 },
+    { up_to_kilometres = 660, price = 89 },
+    { up_to_kilometres = 680, price = 90 },
+    { up_to_kilometres = 700, price = 92 },
+    { up_to_kilometres = 720, price = 93 },
+    { up_to_kilometres = 740, price = 94 },
+    { up_to_kilometres = 760, price = 95 },
+    { up_to_kilometres = 780, price = 96 },
+    { up_to_kilometres = 800, price = 97 },
+    { up_to_kilometres = 820, price = 98 },
+    { up_to_kilometres = 840, price = 99 },
+    { up_to_kilometres = 880, price = 101 },
+    { up_to_kilometres = 920, price = 102 },
+    { up_to_kilometres = 960, price = 103 },
+    { up_to_kilometres = 1000, price = 104 },
+]
+
+[[band_tariff]]
+id = "mav-domestic"
+operators = ["mav", "gysev"]
+country = "HU"
+# InterCity and international trains add a supplement, so the tariff does not price them.
+categories = ["Sz", "S", "Z", "G", "IR", "VESz", "MÁV"]
+currency = "HUF"
+source = "https://www.mavcsoport.hu/sites/default/files/upload/page/menetdijtablazat_i._kotet_belfoldi_2_kiadas_ervenyes_2025.10.01-tol.pdf"
+as_of = "2025-10-01"
+notes = "Normal domestic single ticket in second class. The edition of 2 November 2026 has the same bands. The last band holds every distance above 500 km."
+bands = [
+    { up_to_kilometres = 10, price = 400 },
+    { up_to_kilometres = 15, price = 450 },
+    { up_to_kilometres = 20, price = 500 },
+    { up_to_kilometres = 25, price = 550 },
+    { up_to_kilometres = 30, price = 600 },
+    { up_to_kilometres = 35, price = 650 },
+    { up_to_kilometres = 40, price = 745 },
+    { up_to_kilometres = 45, price = 840 },
+    { up_to_kilometres = 50, price = 930 },
+    { up_to_kilometres = 60, price = 1120 },
+    { up_to_kilometres = 70, price = 1300 },
+    { up_to_kilometres = 80, price = 1490 },
+    { up_to_kilometres = 90, price = 1680 },
+    { up_to_kilometres = 100, price = 1860 },
+    { up_to_kilometres = 120, price = 2200 },
+    { up_to_kilometres = 140, price = 2520 },
+    { up_to_kilometres = 160, price = 2830 },
+    { up_to_kilometres = 180, price = 3130 },
+    { up_to_kilometres = 200, price = 3410 },
+    { up_to_kilometres = 220, price = 3690 },
+    { up_to_kilometres = 240, price = 3950 },
+    { up_to_kilometres = 260, price = 4200 },
+    { up_to_kilometres = 280, price = 4430 },
+    { up_to_kilometres = 300, price = 4660 },
+    { up_to_kilometres = 350, price = 5160 },
+    { up_to_kilometres = 400, price = 5590 },
+    { up_to_kilometres = 450, price = 5940 },
+    { up_to_kilometres = 500, price = 6210 },
+    { up_to_kilometres = 1000, price = 6400 },
+]
+
 # Exchange rates to euro from the ECB reference rates of 7 October 2026, for prices quoted in
 # another currency. The app uses the latest ECB rates when it can fetch them, and these when it
 # cannot.

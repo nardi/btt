@@ -79,6 +79,82 @@ impl TicketPriceSource for DistanceTariff {
     }
 }
 
+/// A tariff with one price for each band of distances, in the operator's currency.
+///
+/// The price model starts from the band price of the length of the line and learns an offset
+/// for each tariff. The offset takes up the mean difference between the length of the line
+/// and the tariff distance.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct BandTariff {
+    /// Identifies the tariff.
+    pub id: SmolStr,
+    /// The operators that sell fares of the tariff.
+    pub operators: Vec<SmolStr>,
+    /// The country whose domestic rides the tariff prices.
+    pub country: SmolStr,
+    /// The categories of trains that the tariff prices. An empty list stands for every
+    /// category of the fixed pricing class.
+    #[serde(default)]
+    pub categories: Vec<SmolStr>,
+    /// Where the numbers come from.
+    pub source: SmolStr,
+    /// The first day that the prices are valid.
+    pub as_of: NaiveDate,
+    /// What the tariff is.
+    pub notes: SmolStr,
+    /// The ISO code of the currency of the prices.
+    pub currency: SmolStr,
+    /// The bands, in order of their distance.
+    bands: Vec<DistanceBand>,
+    /// Euro for one unit of `currency`, from the exchange rates of the same file.
+    #[serde(skip)]
+    euro_per_unit: f64,
+}
+
+/// One band of a `BandTariff`.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+struct DistanceBand {
+    /// The longest distance of the band, in kilometres.
+    up_to_kilometres: f64,
+    /// The price of a ticket for a distance in the band.
+    price: f64,
+}
+
+impl BandTariff {
+    /// Returns the price in the currency of the tariff for a distance in kilometres. A distance
+    /// beyond the last band gets the price of the last band.
+    pub fn band_price(&self, kilometres: f64) -> f64 {
+        self.bands
+            .iter()
+            .find(|band| kilometres <= band.up_to_kilometres)
+            .or(self.bands.last())
+            .map_or(0.0, |band| band.price)
+    }
+
+    /// Returns the price in euro for a distance in kilometres.
+    pub fn price_euro(&self, kilometres: f64) -> f64 {
+        self.band_price(kilometres) * self.euro_per_unit
+    }
+
+    /// Returns whether the tariff prices a run, which holds when the operator of the tariff
+    /// runs each ride inside its country in one of its categories.
+    pub(crate) fn covers(&self, run: &[RideFacts<'_>]) -> bool {
+        !run.is_empty()
+            && run.iter().all(|ride| {
+                self.operators
+                    .iter()
+                    .any(|operator| operator == ride.operator)
+                    && ride.from_country == Some(self.country.as_str())
+                    && ride.to_country == Some(self.country.as_str())
+                    && (self.categories.is_empty()
+                        || self
+                            .categories
+                            .iter()
+                            .any(|category| category.eq_ignore_ascii_case(ride.category)))
+            })
+    }
+}
+
 /// How far ahead tickets of a country can be bought.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct BookingWindow {
@@ -101,6 +177,14 @@ struct TariffsFile {
     tariff: Vec<DistanceTariff>,
 }
 
+/// The `[[band_tariff]]` list of `tariffs.toml`.
+#[derive(Deserialize)]
+struct BandTariffsFile {
+    /// The tariffs.
+    #[serde(default)]
+    band_tariff: Vec<BandTariff>,
+}
+
 /// The `[[window]]` list of `booking_windows.toml`.
 #[derive(Deserialize)]
 struct WindowsFile {
@@ -115,6 +199,44 @@ pub(crate) fn tariffs_from_toml(text: &str) -> Result<Vec<DistanceTariff>, FareD
         source,
     })?;
     Ok(file.tariff)
+}
+
+/// Reads the band tariffs from the text of `tariffs.toml`, with the rate to euro of each one.
+pub(crate) fn band_tariffs_from_toml(text: &str) -> Result<Vec<BandTariff>, FareDataError> {
+    let file: BandTariffsFile = toml::from_str(text).map_err(|source| FareDataError::Invalid {
+        file: "tariffs.toml",
+        source,
+    })?;
+    let rates = exchange_rates(text)?;
+    file.band_tariff
+        .into_iter()
+        .map(|mut tariff| {
+            let Some(rate) = rates.euro_per(&tariff.currency) else {
+                return Err(FareDataError::InvalidValue {
+                    file: "tariffs.toml",
+                    message: format!(
+                        "The band tariff {} has the unknown currency {}.",
+                        tariff.id, tariff.currency
+                    ),
+                });
+            };
+            let ordered = tariff
+                .bands
+                .windows(2)
+                .all(|pair| pair[0].up_to_kilometres < pair[1].up_to_kilometres);
+            if tariff.bands.is_empty() || !ordered {
+                return Err(FareDataError::InvalidValue {
+                    file: "tariffs.toml",
+                    message: format!(
+                        "The bands of the band tariff {} are empty or not in order of distance.",
+                        tariff.id
+                    ),
+                });
+            }
+            tariff.euro_per_unit = rate;
+            Ok(tariff)
+        })
+        .collect()
 }
 
 /// The `[exchange_rates]` table of `tariffs.toml`.
@@ -216,6 +338,66 @@ mod tests {
                 .price_run(&[ride("CZ", "CZ"), ride("CZ", "SK")])
                 .is_none()
         );
+    }
+
+    /// Returns the bundled band tariff with an id.
+    fn band_tariff(id: &str) -> BandTariff {
+        band_tariffs_from_toml(crate::TARIFFS_TOML)
+            .unwrap()
+            .into_iter()
+            .find(|tariff| tariff.id == id)
+            .unwrap()
+    }
+
+    #[test]
+    fn the_band_tariffs_match_the_published_prices() {
+        // Prices from the tables of the sources in `tariffs.toml`, at a distance inside a band
+        // and at the longest distance of a band.
+        let published = [
+            (
+                "polish-regional-basic",
+                [(25.0, 11.8), (100.0, 29.7), (250.0, 46.3)],
+            ),
+            (
+                "pkp-intercity-basic",
+                [(40.0, 15.0), (100.0, 33.0), (250.0, 62.0)],
+            ),
+            (
+                "mav-domestic",
+                [(10.0, 400.0), (100.0, 1860.0), (600.0, 6400.0)],
+            ),
+        ];
+        for (id, prices) in published {
+            let tariff = band_tariff(id);
+            for (kilometres, price) in prices {
+                assert!(
+                    (tariff.band_price(kilometres) - price).abs() < 0.001,
+                    "{id} at {kilometres} km"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_band_tariff_covers_only_its_operators_and_categories() {
+        let tariff = band_tariff("pkp-intercity-basic");
+        let ride = |category, to| RideFacts {
+            from_country: Some("PL"),
+            to_country: Some(to),
+            operator: "pkp-intercity",
+            category,
+            distance_kilometres: 100.0,
+            offers_berths: false,
+            train: "",
+            date: None,
+            from_station: "",
+            to_station: "",
+        };
+        assert!(tariff.covers(&[ride("TLK", "PL")]));
+        assert!(tariff.covers(&[ride("ic", "PL")]));
+        assert!(!tariff.covers(&[ride("EIP", "PL")]));
+        assert!(!tariff.covers(&[ride("TLK", "DE")]));
+        assert!(!tariff.covers(&[]));
     }
 
     #[test]

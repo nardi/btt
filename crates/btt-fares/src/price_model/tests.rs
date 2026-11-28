@@ -5,7 +5,12 @@ use super::*;
 
 /// The model at its prior, without the seed observations.
 fn prior_model() -> PriceModel {
-    PriceModel::from_files(crate::PRICE_MODEL_TOML, crate::OPERATORS_TOML).unwrap()
+    PriceModel::from_files(
+        crate::PRICE_MODEL_TOML,
+        crate::OPERATORS_TOML,
+        crate::TARIFFS_TOML,
+    )
+    .unwrap()
 }
 
 /// Returns a day of 2026 by its number in the year.
@@ -174,7 +179,8 @@ fn many_observations_on_one_day_do_not_age_the_others() {
 #[test]
 fn forgetting_follows_the_days_that_pass() {
     let mut model = prior_model();
-    let rare = ride("pkp-intercity", "TLK", "PL", "PL", 300.0);
+    // A category without a band tariff, whose terms have a wide prior.
+    let rare = ride("pkp-intercity", "EIC", "PL", "PL", 300.0);
     let prior = median(&model, &rare);
     for _ in 0..10 {
         model.observe(&observation(&rare, prior * 2.0, day(1)));
@@ -613,4 +619,26 @@ fn the_distribution_function_matches_known_values() {
             "{value}"
         );
     }
+}
+
+#[test]
+fn a_band_tariff_sets_the_prior_of_a_fixed_fare() {
+    let model = prior_model();
+    // The basic tariff of Koleje Wielkopolskie has 29.70 zloty for 91 to 100 km.
+    let estimate = model
+        .estimate(&[ride(
+            "koleje-wielkopolskie",
+            "Koleje Wielkopolskie",
+            "PL",
+            "PL",
+            95.0,
+        )])
+        .unwrap();
+    let rates = crate::tariff::exchange_rates(crate::TARIFFS_TOML).unwrap();
+    let euro = 29.7 * rates.pln_to_eur;
+    assert!(
+        (estimate.median / euro - 1.0).abs() < 0.01,
+        "{}",
+        estimate.median
+    );
 }

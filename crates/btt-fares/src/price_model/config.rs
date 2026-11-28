@@ -122,6 +122,10 @@ pub(crate) struct Spread {
     /// leaves the term out.
     #[serde(default)]
     pub country_category: f64,
+    /// Of the offset of a band tariff from its published prices. A spread of 0 leaves the term
+    /// out, so the model takes the band price as it is.
+    #[serde(default)]
+    pub band_tariff: f64,
     /// Of the border surcharge as a base fare that fades with the distance. A spread of 0
     /// leaves the term out.
     #[serde(default)]
