@@ -87,11 +87,11 @@ The line length is not always the tariff distance. A tariff can count a shorter 
 
 ### Regional levels
 
-In Italy, each region sets the fares of its regional trains. For a run inside a country of `region_countries` in `price_model.toml`, the model therefore adds an offset per region and kind of train, $j_{\text{region},k}$. The prior standard deviation of this offset is `region_kind` in `[spread]`, at 0.15. A region without prices keeps the level of its country.
+In Italy and France, each region sets the fares of its regional trains, and in Spain the regions also differ in the seed. For a run inside a country of `region_countries` in `price_model.toml`, the model therefore adds an offset per region and kind of train, $j_{\text{region},k}$. The prior standard deviation of this offset is `region_kind` in `[spread]`, at 0.15. A region without prices keeps the level of its country.
 
 The region is the NUTS code of the boarding station of the longest ride. `data/fares/regions.geojson` holds the NUTS 1 regions of France and Germany and the NUTS 2 regions of Italy and Spain, from the NUTS 2021 file of GISCO at a scale of 1:20 million. These are the levels of the French régions, the German states, the Italian regioni and the Spanish comunidades autónomas. At this scale, a station on a coast or at a border can be outside every region, and its run then has no regional offset.
 
-Only Italy is in `region_countries`. For France, Germany and Spain the seed showed no gain from the regional offsets, so the file leaves them out.
+Italy, France and Spain are in `region_countries`. For Germany the seed showed no gain from the regional offsets, so the file leaves it out.
 
 ### Priors
 
@@ -242,7 +242,7 @@ A new install has no live prices of its own. The seed gives the model observatio
 
 The rides are single trains of the operators that a booking site with live prices sells. Each ride goes from a random stop to a later stop of a random trip and departs 3, 10, 21 or 40 days after the run, unless set otherwise. The random generator has a fixed seed by default, so the same bundle gives the same rides and another seed gives other rides. The operators take turns, because a site that fails once refuses requests for fifteen minutes. A ride whose site is paused waits for it and is tried up to three times, and meanwhile the other operators go on. The run leaves the app database alone, so the seed and the traveller's own prices stay apart. It runs by hand, outside the build of the timetable, because live prices change between runs and the build has to be reproducible. After a change of tariffs it is enough to run it again.
 
-The seed in the repository holds 1198 prices of 32 operators, nearly all looked up on 8 October 2026. It comes from runs over all operators and from runs for the Netherlands, Switzerland, Poland and the operators with mostly fixed fares. Austria and Italo have almost nothing, because their booking sites failed during the runs.
+The seed in the repository holds 1374 prices of 32 operators. Most were looked up on 8 October 2026, in runs over all operators and in runs for the Netherlands, Switzerland, Poland and the operators with mostly fixed fares. The other 176 were looked up on 28 November 2026, for regional trains of MÁV, DB Regio, Trenitalia, Renfe and SNCF. Austria and Italo have almost nothing, because their booking sites failed during the runs.
 
 `cargo run -p btt-fares --example price_seed_report` checks a seed file. It holds out every fifth observation, learns from the rest and reports the median error of the prediction and the share of held-out prices inside the range. It reports these per country and per kind, next to the same numbers for the model at its prior.
 
@@ -311,16 +311,29 @@ The days ahead are the other obvious candidate. A saver fare opens and closes at
 
 `price_tuning` with the mode `groups` reports the scores per country, kind, operator and pricing class. Its column `width` is the mean width of the range on the log scale. Its column `narrow` is the share of ranges that the app shows as one amount, such as `~€10`. A range is narrow when its width in euros is at most 6 percent of its low end, with a minimum of 0.20 euro and a maximum of 4 euro. `BTT_FOLD_BY=route` puts each route in one fold only. `BTT_FOLD_BY=repeated` tests the latest lookup of each route that the seed has more than once, after the model has learned from all other prices.
 
-| Prices | Folds | Count | Median error | Inside the range | Width | Narrow |
-|---|---|---|---|---|---|---|
-| All, without pricing classes | By route | 3594 | 1.101 | 81 percent | 0.577 | 0 percent |
-| All | By route | 3594 | 1.084 | 79 percent | 0.492 | 10 percent |
-| Fixed | By route | 2859 | 1.057 | 80 percent | 0.352 | 13 percent |
-| Dynamic | By route | 735 | 1.329 | 72 percent | 1.033 | 0 percent |
-| Fixed | Repeated routes | 74 | 1.000 | 92 percent | 0.046 | 93 percent |
-| Dynamic | Repeated routes | 7 | 1.281 | 86 percent | 0.931 | 0 percent |
+The table compares the model before the pricing classes existed with the model now, on the 1374 prices of the seed. The model before had no classes, so its rows of fixed and dynamic fares use the classes of the model now.
 
-A route with a fixed fare that the model has seen before therefore shows one amount for 93 percent of its lookups. On a route that the model has not seen, the range of a fixed fare is 39 percent narrower than the range of all prices before the classes existed, and it still holds 80 percent of the prices. Most unseen routes are not narrow, because the lines in the seed do not give the tariff distance. Five Dutch regional operators come nearest, with a narrow share of 23 to 58 percent. The band tariffs bring the median error of PolRegio from 1.296 to 1.088 and that of MÁV from 1.186 to 1.026. The regional levels bring the median error of Italy from 1.213 to 1.176.
+| Prices | Folds | Count | Median error, before | Median error, now | Inside, before | Inside, now | Width, before | Width, now | Narrow, now |
+|---|---|---|---|---|---|---|---|---|---|
+| All | By route | 4122 | 1.110 | 1.092 | 82 percent | 79 percent | 0.592 | 0.497 | 9 percent |
+| Fixed | By route | 3348 | 1.088 | 1.068 | 83 percent | 80 percent | 0.490 | 0.377 | 11 percent |
+| Dynamic | By route | 774 | 1.329 | 1.329 | 74 percent | 73 percent | 1.036 | 1.016 | 0 percent |
+| Fixed | Repeated routes | 82 | 1.040 | 1.000 | 93 percent | 90 percent | 0.315 | 0.049 | 92 percent |
+| Dynamic | Repeated routes | 7 | 1.505 | 1.296 | 43 percent | 86 percent | 1.005 | 0.939 | 0 percent |
+
+No range of the model before was narrow. A route with a fixed fare that the model has seen before now shows one amount for 92 percent of its lookups. On a route that the model has not seen, the range of a fixed fare is 23 percent narrower, and it holds 80 percent of the prices instead of 83. Most of these ranges are not narrow, because the line length is not the tariff distance. Five Dutch regional operators come nearest, with a narrow share of 23 to 58 percent.
+
+| Prices by route | Median error, before | Median error, now | Width, before | Width, now |
+|---|---|---|---|---|
+| The Netherlands | 1.037 | 1.029 | 0.256 | 0.219 |
+| Poland | 1.106 | 1.084 | 0.533 | 0.465 |
+| Koleje Wielkopolskie | 1.046 | 1.004 | 0.276 | 0.170 |
+| Hungary | 1.193 | 1.155 | 1.039 | 0.553 |
+| Italy | 1.208 | 1.129 | 0.775 | 0.539 |
+| Spain | 1.146 | 1.114 | 0.630 | 0.432 |
+| France | 1.216 | 1.203 | 0.728 | 0.777 |
+
+The band tariffs give most of the gain in Poland and Hungary, and the regional levels give most of the gain in Italy and Spain. Most Hungarian prices of the seed are on `IC` trains, which the MÁV table does not cover.
 
 ### Other kinds of model
 
