@@ -48,9 +48,9 @@ pub use plan::{
 };
 pub use snapshot::{SNAPSHOT_SCHEMA_VERSION, SnapshotLeg, StoredSnapshot, TripSnapshot};
 pub use tickets::{
-    AccommodationRequest, BookingLink, BookingLinkKind, EuroCents, EuroRange, ForeignAmount,
-    LiveQuote, LiveQuoteRequest, PassOptionSummary, PassScenario, PassScenarioLeg, Price,
-    PriceKind, PriceObservation, PriceSource, PriceTotal, RideDescription, RunDescription,
+    AccommodationRequest, BookingLink, BookingLinkKind, EuroCents, EuroRange, FareKind,
+    ForeignAmount, LiveQuote, LiveQuoteRequest, PassOptionSummary, PassScenario, PassScenarioLeg,
+    Price, PriceKind, PriceObservation, PriceSource, PriceTotal, RideDescription, RunDescription,
     ScenarioPass, SimilarTrip, SiteSearch, StrategyKind, TicketItem, TicketLeg, TicketPlan,
     TicketProduct, TicketRide, TicketStrategy, UnorderedEuroRangeError,
 };

@@ -12,7 +12,7 @@ mod posterior;
 use std::collections::HashMap;
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-use btt_model::{EuroCents, Price, PriceKind, PriceObservation, PriceSource};
+use btt_model::{EuroCents, FareKind, Price, PriceKind, PriceObservation, PriceSource};
 use chrono::NaiveDate;
 use smol_str::SmolStr;
 
@@ -1034,6 +1034,12 @@ impl PriceModel {
         let Some(summary) = self.run_summary(&rides) else {
             return false;
         };
+        // A saver fare on a train of the fixed class is not the tariff price. It counts with the
+        // noise of a dynamic fare, and the route memory does not keep it.
+        let observed_pricing = match (summary.pricing, observation.fare_kind) {
+            (PricingClass::Fixed, FareKind::Saver) => PricingClass::Dynamic,
+            (pricing, _) => pricing,
+        };
         let groups = noise_groups(&summary);
         let noise_variance = self.noise_variance(&summary);
         let mixture = self.mixture_of(&summary);
@@ -1049,7 +1055,7 @@ impl PriceModel {
         // The largest squared residual that counts in full.
         let limit = self.config.outlier_limit.powi(2) * (noise_variance + parameter_variance);
         let squared_residual = residual * residual;
-        let effective_variance = match summary.pricing {
+        let effective_variance = match observed_pricing {
             // A fixed fare counts with the variance of the part of the mixture that explains
             // it, as in one step of iteratively reweighted least squares. A miss then moves the
             // weights little, and a hit moves them as a precise price should.
@@ -1079,7 +1085,7 @@ impl PriceModel {
             noise.squared_residuals += noise_part.min(limit);
             noise.weight += 1.0;
         }
-        if summary.pricing == PricingClass::Fixed {
+        if observed_pricing == PricingClass::Fixed {
             let after_update = (log_price - updated) / (1.0 - leverage).sqrt();
             let narrow = mixture.narrow_responsibility(after_update);
             let mut groups = vec![MixtureGroup::All];
@@ -1098,7 +1104,9 @@ impl PriceModel {
             self.observation_counts[index] += 1;
         }
         self.keep_live_run(observation, log_price);
-        self.keep_route_price(&summary, observation, log_price);
+        if summary.pricing == observed_pricing {
+            self.keep_route_price(&summary, observation, log_price);
+        }
         true
     }
 

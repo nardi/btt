@@ -59,6 +59,7 @@ fn observation(ride: &RideFacts<'_>, euro: f64, looked_up_on: NaiveDate) -> Pric
         original: None,
         looked_up_on,
         source: "Test".into(),
+        fare_kind: FareKind::Unknown,
     }
 }
 
@@ -539,6 +540,31 @@ fn a_second_lookup_of_a_fixed_route_narrows_its_range() {
         .estimate(&[intercity_between("Utrecht Centraal", "Amersfoort Centraal")])
         .unwrap();
     assert_eq!(other.route_lookups, 0);
+}
+
+#[test]
+fn a_saver_fare_on_a_fixed_route_leaves_the_route_memory_unchanged() {
+    let mut model = prior_model();
+    let route = intercity_between("Utrecht Centraal", "Zwolle");
+    model.observe(&intercity_observation(19.4, day(10)));
+    let mut saver = intercity_observation(9.7, day(11));
+    saver.fare_kind = FareKind::Saver;
+    assert!(model.observe(&saver));
+    let estimate = model.estimate(&[route]).unwrap();
+    assert_eq!(estimate.route_lookups, 1);
+    assert!(
+        (estimate.median / 19.4 - 1.0).abs() < 0.03,
+        "{}",
+        estimate.median
+    );
+}
+
+#[test]
+fn an_observation_without_a_fare_kind_has_an_unknown_kind() {
+    let mut line = serde_json::to_value(intercity_observation(19.4, day(10))).unwrap();
+    line.as_object_mut().unwrap().remove("fare_kind");
+    let observation: PriceObservation = serde_json::from_value(line).unwrap();
+    assert_eq!(observation.fare_kind, FareKind::Unknown);
 }
 
 #[test]
