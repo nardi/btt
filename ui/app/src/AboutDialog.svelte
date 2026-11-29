@@ -1,9 +1,11 @@
 <script lang="ts">
-  // What the app is, which requests it makes and where its data comes from.
+  // A dialog that says what the app is, which requests it makes and where its data comes from.
   import { commands, type DataLocationStatus, type FeedCredit } from "@btt/shared/bindings";
   import { appFeatures } from "@btt/shared/app-features";
   import Icon from "@btt/shared/components/Icon.svelte";
+  import { backdropTransition, emerge } from "@btt/shared/motion";
   import { onMount } from "svelte";
+  import { fade } from "svelte/transition";
   import { commandErrorMessage } from "./tauri-trip-source.svelte";
 
   let { onClose }: { onClose: () => void } = $props();
@@ -63,12 +65,38 @@
   }
 </script>
 
-<article class="about">
-  <button type="button" class="with-icon back" onclick={onClose}>
-    <Icon name="back" />
-    Back
-  </button>
-  <h1>About BigTrainTrip</h1>
+<svelte:window
+  onkeydown={(event) => {
+    if (event.key === "Escape") {
+      onClose();
+    }
+  }}
+/>
+
+<!-- A click on the dimmed backdrop closes the dialog. The Escape key and the close button do too. -->
+<div
+  class="backdrop"
+  role="presentation"
+  transition:fade={backdropTransition()}
+  onclick={(event) => {
+    if (event.target === event.currentTarget) {
+      onClose();
+    }
+  }}
+>
+<div
+  class="dialog"
+  transition:emerge
+  role="dialog"
+  aria-modal="true"
+  aria-labelledby="about-title"
+>
+  <div class="heading">
+    <h1 id="about-title">About BigTrainTrip</h1>
+    <button type="button" class="icon-button" aria-label="Close" onclick={onClose}>
+      <Icon name="close" />
+    </button>
+  </div>
   {#if features.runsInBrowser}
     <p>
       BigTrainTrip plans long train trips across Europe and estimates what their tickets cost. Your
@@ -169,22 +197,49 @@
     The data is for personal and non-commercial use. Prices are estimates, and they can differ
     from what a booking site charges.
   </p>
-</article>
+</div>
+</div>
 
 <style>
-  .about {
-    max-width: 640px;
-    margin: 0 auto;
-    padding: var(--space-4) 0 var(--space-6);
+  .backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 10;
+    display: grid;
+    place-items: center;
+    background: rgb(0 0 0 / 35%);
   }
 
-  .back {
-    margin-bottom: var(--space-4);
+  /* The dialog scrolls when the text is taller than the screen. */
+  .dialog {
+    box-sizing: border-box;
+    width: min(640px, calc(100vw - 2 * var(--space-4)));
+    max-height: calc(100dvh - 2 * var(--space-4));
+    overflow-y: auto;
+    padding: var(--space-4) var(--space-6) var(--space-6);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius);
+    background: var(--color-surface);
+  }
+
+  /* The title and the close button share the top row. */
+  .heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    margin-bottom: var(--space-3);
   }
 
   h1 {
     font-size: var(--text-title);
-    margin: 0 0 var(--space-3);
+    margin: 0;
+  }
+
+  @media (max-width: 719px) {
+    .dialog {
+      padding: var(--space-4);
+    }
   }
 
   h2 {
