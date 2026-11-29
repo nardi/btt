@@ -6,6 +6,7 @@ import type { GeoCoordinates, LegPlan, TrainRide, Trip, TripPlaceId } from "./bi
 import { formatDuration, formatTimeInZone } from "./format";
 import { circleRing } from "./geo";
 import { itineraryRows, isOvernight, tripPlaces } from "./itinerary";
+import { type RailNetwork, snapRidePath } from "./rail-snap";
 import { curvedRidePath } from "./ride-path";
 import { legViewState, type TripViewState } from "./trip-source";
 
@@ -106,10 +107,14 @@ function ridePathPoints(ride: TrainRide): GeoCoordinates[] {
 
 /**
  * Returns one line per planned train ride, from the boarding station through every station the
- * train passes to the alighting station, curved like a railway. Legs that are still planning or
- * have no journey draw nothing.
+ * train passes to the alighting station. The line follows the stored rail lines when `railNetwork`
+ * is given and a path exists, and is curved like a railway otherwise. Legs that are still planning
+ * or have no journey draw nothing.
  */
-export function rideLines(viewState: TripViewState): FeatureCollection<LineString, RideLineProperties> {
+export function rideLines(
+  viewState: TripViewState,
+  railNetwork: RailNetwork | null = null,
+): FeatureCollection<LineString, RideLineProperties> {
   const features: FeatureCollection<LineString, RideLineProperties>["features"] = [];
   const legs = itineraryRows(viewState.trip).legs;
   for (const [legIndex, leg] of legs.entries()) {
@@ -132,11 +137,12 @@ export function rideLines(viewState: TripViewState): FeatureCollection<LineStrin
         `${stationTime(legPlan, ride.boarding_station, ride.departure_time)} ${boarding.name}`,
         `${stationTime(legPlan, ride.alighting_station, ride.arrival_time)} ${alighting.name}`,
       ].join("\n");
+      const stations = [boarding.coordinates, ...ridePathPoints(ride), alighting.coordinates];
       features.push({
         type: "Feature",
         geometry: {
           type: "LineString",
-          coordinates: curvedRidePath([boarding.coordinates, ...ridePathPoints(ride), alighting.coordinates]),
+          coordinates: (railNetwork && snapRidePath(railNetwork, stations)) ?? curvedRidePath(stations),
         },
         properties: { arrivalPlaceId: leg.arrivalPlace.id, legPosition, night, tooltip },
       });
