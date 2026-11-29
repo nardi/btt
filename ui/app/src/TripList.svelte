@@ -1,5 +1,6 @@
 <script lang="ts">
   // Lists stored trips and creates new ones.
+  import { stackIn, stackOut, staggerDelay } from "@btt/shared/motion";
   import type { TripId, TripSummary } from "@btt/shared/bindings";
   import { formatDate } from "@btt/shared/format";
   import Icon from "@btt/shared/components/Icon.svelte";
@@ -115,8 +116,8 @@
     <p class="empty">No trips yet.</p>
   {:else}
     <ul>
-      {#each trips as trip (trip.trip_id)}
-        <li>
+      {#each trips as trip, position (trip.trip_id)}
+        <li class="ticket" in:stackIn|global={{ delay: staggerDelay(position) }} out:stackOut>
           <!-- The map and the name open the trip too, as the larger target. -->
           <button type="button" class="open-area" onclick={() => onOpen(trip.trip_id)}>
             <TripRouteMap route={trip.route} />

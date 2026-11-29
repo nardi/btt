@@ -43,8 +43,23 @@
   --ticket-3: #2f8f5b;
   --ticket-4: #8a3fa8;
   --ticket-5: #b2331f;
+  /* The colours of a sliding sign, such as the open and closed sign of a ticket booth. The
+     groove is a flat recess and the plate is a flat piece that slides in it. */
+  --sign-groove: #f0efec;
+  --sign-groove-edge: #e4e3df;
+  --sign-plate: #ffffff;
+  --sign-plate-edge: #dad9d4;
+  --sign-plate-shadow: rgb(0 0 0 / 7%);
+  --sign-grip: #cfcec8;
+  /* The groove of a switch that is on, a light tint of the accent colour. */
+  --sign-on: color-mix(in srgb, var(--color-accent) 22%, var(--sign-groove));
+  --sign-on-edge: color-mix(in srgb, var(--color-accent) 45%, var(--sign-groove-edge));
   --radius: 12px;
   --radius-pill: 999px;
+  --radius-sign: 8px;
+  /* The easing of the CSS animations. It is close to `expoOut` of the Svelte transitions: the
+     motion starts fast and slows down gradually, like an object that slides to a stop. */
+  --ease-slide: cubic-bezier(0.16, 1, 0.3, 1);
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;
@@ -95,6 +110,12 @@
   --ticket-3: #58bd8c;
   --ticket-4: #b58ad6;
   --ticket-5: #e0796a;
+  --sign-groove: #15161b;
+  --sign-groove-edge: #262830;
+  --sign-plate: #2a2c35;
+  --sign-plate-edge: #3a3d47;
+  --sign-plate-shadow: rgb(0 0 0 / 30%);
+  --sign-grip: #4b4e5a;
 }
 
 body {
@@ -175,74 +196,230 @@ select {
   padding: 6px 14px;
 }
 
-/* A native checkbox, radio or range takes the accent, so a control that is on reads as
-   interactive. */
+/* A native checkbox or radio takes the accent, so a control that is on reads as interactive. */
 input[type="checkbox"],
-input[type="radio"],
-input[type="range"] {
+input[type="radio"] {
   accent-color: var(--color-accent);
 }
 
-/* A card of the setup screen, with its title and the fields under it. */
-.card {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  padding: var(--space-4) 20px;
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius);
+/* A choice between a few options is drawn as a sliding sign, such as the tab bar. The class
+   `sign-track` is a flat groove with one cell for each option. The class `sign-plate` is a
+   piece that slides in the groove, to the cell in `--sign-index`. Two thin grip lines at each
+   end of the plate show that it slides. */
+.sign-track {
+  position: relative;
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: repeat(var(--sign-count, 2), minmax(0, 1fr));
+  padding: 2px;
+  border: 1px solid var(--sign-groove-edge);
+  border-radius: var(--radius-sign);
+  background: var(--sign-groove);
 }
 
-.card > h3 {
-  margin: 0;
-  font-size: var(--text-heading);
-  font-weight: 700;
+.sign-plate {
+  position: absolute;
+  inset: 2px auto 2px 2px;
+  box-sizing: border-box;
+  width: calc((100% - 4px) / var(--sign-count, 2));
+  border: 1px solid var(--sign-plate-edge);
+  border-radius: calc(var(--radius-sign) - 2px);
+  background: var(--sign-plate);
+  box-shadow: 0 1px 2px var(--sign-plate-shadow);
+  transform: translateX(calc(var(--sign-index, 0) * 100%));
+  /* A small overshoot makes the plate stop with a knock, like a sign that hits its frame. */
+  transition: transform 360ms cubic-bezier(0.3, 1.25, 0.5, 1);
+  pointer-events: none;
 }
 
-/* A switch, which is a checkbox styled as a pill that fills with the accent when on. */
+.sign-plate::before,
+.sign-plate::after {
+  content: "";
+  position: absolute;
+  top: calc(50% - 6px);
+  width: 3px;
+  height: 12px;
+  border-inline: 1px solid var(--sign-grip);
+  box-sizing: border-box;
+}
+
+.sign-plate::before {
+  left: 7px;
+}
+
+.sign-plate::after {
+  right: 7px;
+}
+
+/* A range is a sign too. Its groove is the track, and its thumb is a plate with grip lines. */
+input[type="range"] {
+  appearance: none;
+  height: 22px;
+  padding: 0;
+  border: none;
+  background: none;
+  accent-color: var(--color-accent);
+}
+
+input[type="range"]::-webkit-slider-runnable-track {
+  box-sizing: border-box;
+  height: 6px;
+  border: 1px solid var(--sign-groove-edge);
+  border-radius: var(--radius-pill);
+  background: var(--sign-groove);
+}
+
+input[type="range"]::-moz-range-track {
+  box-sizing: border-box;
+  height: 6px;
+  border: 1px solid var(--sign-groove-edge);
+  border-radius: var(--radius-pill);
+  background: var(--sign-groove);
+}
+
+input[type="range"]::-webkit-slider-thumb {
+  appearance: none;
+  box-sizing: border-box;
+  width: 24px;
+  height: 18px;
+  margin-top: -7px;
+  border: 1px solid var(--sign-plate-edge);
+  border-radius: 5px;
+  background:
+    linear-gradient(90deg, var(--sign-grip) 0 1px, transparent 1px 2px, var(--sign-grip) 2px 3px)
+      center / 3px 8px no-repeat,
+    var(--sign-plate);
+  box-shadow: 0 1px 2px var(--sign-plate-shadow);
+}
+
+input[type="range"]::-moz-range-thumb {
+  box-sizing: border-box;
+  width: 24px;
+  height: 18px;
+  border: 1px solid var(--sign-plate-edge);
+  border-radius: 5px;
+  background:
+    linear-gradient(90deg, var(--sign-grip) 0 1px, transparent 1px 2px, var(--sign-grip) 2px 3px)
+      center / 3px 8px no-repeat,
+    var(--sign-plate);
+  box-shadow: 0 1px 2px var(--sign-plate-shadow);
+}
+
+input[type="range"]:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+/* A card is shaped like a ticket. The class `ticket` cuts a half circle out of each side edge,
+   in the middle of the card. The class `perforation` draws a dashed line with a cut-out at each
+   end, like the tear line of a ticket. The line is the top border of the element, and its ends
+   reach the edges of the card, which has the horizontal padding in `--ticket-padding`. A card
+   with a wider left border, such as a coloured band, has its width in `--ticket-border`. The cut-outs
+   are filled with the colour of the page, so they only look right on the page background. */
+.ticket,
+.perforation {
+  position: relative;
+  --ticket-padding: var(--space-4);
+}
+
+.ticket::before,
+.ticket::after,
+.perforation::before,
+.perforation::after,
+.card > h3::before,
+.card > h3::after {
+  top: calc(100% - 6px);
+  --ticket-edge: var(--color-border);
+}
+
+.card > h3::before {
+  left: calc(-1 * var(--ticket-padding) - 1px);
+}
+
+.card > h3::after {
+  right: calc(-1 * var(--ticket-padding) - 1px);
+}
+
+/* The content of a dialog or a popup that grows out of a button appears when the box has most
+   of its size. The function `emerge` in `motion.ts` animates the property. */
+.emerges > * {
+  opacity: var(--emerge-content-opacity, 1);
+}
+
+/* A switch, which is a checkbox styled as a small sign. A plate slides in a groove, and the
+   groove takes a light tint of the accent colour when the switch is on. The plate stops inside
+   the groove, without an overshoot. */
 input.switch {
   appearance: none;
-  width: 36px;
-  height: 20px;
-  margin: 0;
-  border-radius: var(--radius-pill);
-  background: var(--color-surface-muted);
-  border: 1px solid var(--color-border);
   position: relative;
-  cursor: pointer;
   flex: none;
+  box-sizing: border-box;
+  width: 40px;
+  height: 22px;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--sign-groove-edge);
+  border-radius: var(--radius-sign);
+  background: var(--sign-groove);
+  cursor: pointer;
   transition:
-    background-color 130ms ease,
-    border-color 130ms ease;
+    background-color 240ms ease,
+    border-color 240ms ease;
 }
 
 input.switch::after {
   content: "";
   position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  background: var(--color-text-muted);
-  transition:
-    left 130ms ease,
-    background-color 130ms ease;
+  top: 1px;
+  left: 1px;
+/* A part that unfolds clips the focus ring of a field in it, so the ring shows once the part is
+   open. The function `unfold` in `motion.ts` sets the class. */
+.unfolding :focus-visible {
+  outline-color: transparent;
 }
 
-input.switch:hover {
-  border-color: var(--color-text-muted);
+/* The focus ring of a field fades in when the class `unfolding` is removed. */
+input:focus-visible {
+  transition: outline-color 200ms ease;
+}
+
+  box-sizing: border-box;
+  width: 18px;
+  height: 18px;
+  border: 1px solid var(--sign-plate-edge);
+  border-radius: 5px;
+  background:
+    linear-gradient(90deg, var(--sign-grip) 0 1px, transparent 1px 2px, var(--sign-grip) 2px 3px)
+      center / 3px 8px no-repeat,
+    var(--sign-plate);
+  box-shadow: 0 1px 2px var(--sign-plate-shadow);
+  transition:
+    transform 360ms var(--ease-slide),
+    border-color 240ms ease;
 }
 
 input.switch:checked {
-  background: var(--color-accent);
-  border-color: var(--color-accent);
+  border-color: var(--sign-on-edge);
+  background: var(--sign-on);
 }
 
+/* The groove is 38 pixels wide inside its border. The plate moves to 1 pixel from its end. */
 input.switch:checked::after {
-  left: 18px;
-  background: var(--color-accent-contrast);
+  border-color: var(--sign-on-edge);
+  transform: translateX(18px);
+}
+
+input.switch:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sign-plate,
+  input.switch::after,
+  input.switch {
+    transition: none;
+  }
 }
 
 /* The row a switch sits in, with its label next to it. */
@@ -320,19 +497,6 @@ button.with-icon {
   background: none;
   border: 1.5px solid var(--color-text-muted);
   box-sizing: border-box;
-}
-
-/* A screen panel enters with a short crossfade and a slide up, the same in both
-   directions. */
-@keyframes panel-enter {
-  from {
-    opacity: 0;
-    transform: translateY(6px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {

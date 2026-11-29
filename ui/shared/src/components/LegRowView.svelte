@@ -34,7 +34,7 @@
     transferWay,
   } from "../itinerary";
   import { journeyKey } from "../live-ranking";
-  import { expandTransition, rowEnter, rowExit } from "../motion";
+  import { riseIn, stackIn, stackOut, unfold, type StackEntrance } from "../motion";
   import { describeJourneyPrice, formatJourneyPrice } from "../tickets";
   import type { LegViewState } from "../trip-source";
   import AlternativesPopup from "./AlternativesPopup.svelte";
@@ -44,7 +44,6 @@
   import Spinner from "./Spinner.svelte";
   import TrainChip from "./TrainChip.svelte";
   import type { Snippet } from "svelte";
-  import { fly, slide } from "svelte/transition";
 
   let {
     leg,
@@ -58,7 +57,7 @@
     onEdit,
     onAddStop,
     stopSearch,
-    enterDelay,
+    entrance,
   }: {
     leg: LegRow;
     legState: LegViewState;
@@ -80,12 +79,17 @@
     onAddStop?: () => void;
     /** The search for the stop being added, which exists while the search is open. */
     stopSearch?: Snippet;
-    /** Staggers the enter transition of the rows of a freshly opened trip. */
-    enterDelay: number;
+    /** How the row enters the list, see `stackIn`. */
+    entrance: StackEntrance;
   } = $props();
 
   /** Whether the rides and the settings of the leg are open. */
   let expanded = $state(false);
+
+  /** Returns the delay of the item at a position in the list of rides, so the items enter in turn. */
+  function riseDelay(position: number): number {
+    return 60 + Math.min(position, 6) * 30;
+  }
 
   /** Whether the explanation of the chosen journey is open. */
   let showExplanation = $state(false);
@@ -226,8 +230,8 @@
 <li
   class="leg-row"
   style:--leg-colour={legLine.colour}
-  in:fly={rowEnter(enterDelay)}
-  out:fly={rowExit()}
+  in:stackIn|global={entrance}
+  out:stackOut
 >
   <div class="spine" aria-hidden="true">
     <div class="line leg" class:night={legLine.night}></div>
@@ -237,7 +241,7 @@
       <!-- An open card names its trains in the list of rides, so the header keeps only the date. -->
       <span class="identity">
         {#if !expanded && journey !== null}
-          <span class="chips">
+          <span class="chips" transition:unfold>
             {#each rides as ride, rideIndex (rideIndex)}
               <TrainChip
                 label={trainName(ride)}
@@ -304,7 +308,7 @@
     </div>
 
     {#if stopSearch !== undefined}
-      <div class="stop-search" transition:slide={expandTransition()}>
+      <div class="stop-search" transition:unfold={{ contentFrom: 0.8 }}>
         {@render stopSearch()}
       </div>
     {/if}
@@ -319,61 +323,83 @@
     {:else if plan !== null && journey !== null}
       <!-- Opening the card swaps the overview for the list of rides, which says the same in
            more detail. -->
-      {#if expanded}
-        <ol class="rides">
-          <li class="station-way" title={explainStationWay(journey.access)}>
-            {formatStationWay(journey.access, stationName(plan, journey.first_ride.boarding_station))}
-          </li>
-          {#each rides as ride, rideIndex (rideIndex)}
-            <!-- A change between two stations has a way that the rides alone do not show. -->
-            {@const changeWay = rideIndex === 0 ? null : transferWay(plan, rides[rideIndex - 1]!, ride)}
-            {#if changeWay !== null}
-              <li class="station-way" title={explainStationWay(changeWay)}>
-                {formatStationWay(changeWay, stationName(plan, ride.boarding_station))}
+      <!-- The overview and the list of rides share this element while one replaces the other, so
+           no gap of the card is between them. -->
+      <div class="journey-view">
+        {#if expanded}
+          <ol class="rides" transition:unfold>
+            <li
+              class="station-way"
+              title={explainStationWay(journey.access)}
+              in:riseIn|global={riseDelay(0)}
+            >
+              {formatStationWay(journey.access, stationName(plan, journey.first_ride.boarding_station))}
+            </li>
+            {#each rides as ride, rideIndex (rideIndex)}
+              <!-- A change between two stations has a way that the rides alone do not show. -->
+              {@const changeWay = rideIndex === 0 ? null : transferWay(plan, rides[rideIndex - 1]!, ride)}
+              {#if changeWay !== null}
+                <li
+                  class="station-way"
+                  title={explainStationWay(changeWay)}
+                  in:riseIn|global={riseDelay(2 * rideIndex)}
+                >
+                  {formatStationWay(changeWay, stationName(plan, ride.boarding_station))}
+                </li>
+              {/if}
+              <li in:riseIn|global={riseDelay(2 * rideIndex + 1)}>
+                <span class="time numbers">{stationTime(plan, ride.boarding_station, ride.departure_time)}</span>
+                <span class="station">{stationName(plan, ride.boarding_station)}</span>
+                <TrainChip
+                  label={trainName(ride)}
+                  colour={legLine.colour}
+                  sleeping={journey.sleeping_ride === rideIndex}
+                  small
+                />
+                <span class="time numbers">{stationTime(plan, ride.alighting_station, ride.arrival_time)}</span>
+                <span class="station">{stationName(plan, ride.alighting_station)}</span>
+              </li>
+            {/each}
+            {#if journey.arrival_footpath !== null}
+              <li
+                class="station-way"
+                title={explainStationWay(journey.arrival_footpath.way)}
+                in:riseIn|global={riseDelay(2 * rides.length)}
+              >
+                {formatStationWay(
+                  journey.arrival_footpath.way,
+                  stationName(plan, journey.arrival_footpath.to_station),
+                )}
               </li>
             {/if}
-            <li>
-              <span class="time numbers">{stationTime(plan, ride.boarding_station, ride.departure_time)}</span>
-              <span class="station">{stationName(plan, ride.boarding_station)}</span>
-              <TrainChip
-                label={trainName(ride)}
-                colour={legLine.colour}
-                sleeping={journey.sleeping_ride === rideIndex}
-                small
-              />
-              <span class="time numbers">{stationTime(plan, ride.alighting_station, ride.arrival_time)}</span>
-              <span class="station">{stationName(plan, ride.alighting_station)}</span>
+            <li
+              class="station-way"
+              title={explainStationWay(journey.egress)}
+              in:riseIn|global={riseDelay(2 * rides.length + 1)}
+            >
+              {formatStationWay(journey.egress, leg.arrivalPlace.name)}
             </li>
-          {/each}
-          {#if journey.arrival_footpath !== null}
-            <li class="station-way" title={explainStationWay(journey.arrival_footpath.way)}>
-              {formatStationWay(
-                journey.arrival_footpath.way,
-                stationName(plan, journey.arrival_footpath.to_station),
-              )}
-            </li>
-          {/if}
-          <li class="station-way" title={explainStationWay(journey.egress)}>
-            {formatStationWay(journey.egress, leg.arrivalPlace.name)}
-          </li>
-        </ol>
-      {:else}
-        {@const overview = journeyOverview(plan, journey)}
-        <JourneyLine rideMinutes={rides.map((ride) => ride.arrival_time - ride.departure_time)} night={legLine.night} />
-        <div class="times">
-          <span>
-            <span class="time numbers">{overview.boarding.time}</span>
-            <span class="station">{overview.boarding.station}</span>
-          </span>
-          <span>
-            <span class="time numbers">{overview.alighting.time}</span>
-            <span class="station">{overview.alighting.station}</span>
-          </span>
-          <span class="duration numbers">
-            {formatDuration(overview.minutes)}, {transferSummary(journey)}
-          </span>
-        </div>
-      {/if}
+          </ol>
+        {:else}
+          {@const overview = journeyOverview(plan, journey)}
+          <div class="overview" transition:unfold>
+            <JourneyLine rideMinutes={rides.map((ride) => ride.arrival_time - ride.departure_time)} night={legLine.night} />
+            <div class="times">
+              <span>
+                <span class="time numbers">{overview.boarding.time}</span>
+                <span class="station">{overview.boarding.station}</span>
+              </span>
+              <span>
+                <span class="time numbers">{overview.alighting.time}</span>
+                <span class="station">{overview.alighting.station}</span>
+              </span>
+              <span class="duration numbers">
+                {formatDuration(overview.minutes)}, {transferSummary(journey)}
+              </span>
+            </div>
+          </div>
+        {/if}
+      </div>
 
       {#if legState.status === "found" && legState.extrasPending === true}
         <!-- The searches after the main plan take longer than the plan itself. -->
@@ -410,7 +436,7 @@
       {#if priceText !== null || sleepingRide !== null || plan.follows_traveller_choice || rows.length > 0}
         <!-- The price slot sits first, so the price of the planner has its place before a leg has
              one. The row keeps its height without a price. -->
-        <div class="meta">
+        <div class="meta perforation">
           <span class="price" title={price === null ? undefined : describeJourneyPrice(price, live)}>
             {#if priceText !== null}
               {priceText}
@@ -454,7 +480,7 @@
 
     {#if expanded && (onEdit !== undefined || storedTransferTime !== null)}
       <!-- Every leg can change how much time it needs between two trains. -->
-      <div class="settings" transition:slide={expandTransition()}>
+      <div class="settings" transition:unfold>
         <h4>Transfers</h4>
         <label>
           <span class="label">Minimum transfer</span>
@@ -480,7 +506,7 @@
     {#if expanded && overnightOptions !== null && onEdit !== undefined}
       <!-- The settings of the night train sit in their own panel, apart from the journey and
            its properties. A read-only leg leaves them out, since they only steered the planner. -->
-      <div class="settings" transition:slide={expandTransition()}>
+      <div class="settings" transition:unfold>
         <h4>Night train settings</h4>
         <label>
           <span class="label">In bed by</span>
@@ -622,6 +648,12 @@
     background: color-mix(in srgb, var(--color-accent) 12%, var(--color-surface));
   }
 
+  .overview {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+  }
+
   .times {
     display: flex;
     flex-wrap: wrap;
@@ -688,7 +720,7 @@
     font-size: var(--text-small);
   }
 
-  /* The properties of the journey sit under a hairline. The row keeps its height and its left
+  /* The properties of the journey sit under a perforation. The row keeps its height and its left
      slot without a price. */
   .meta {
     display: flex;
@@ -697,7 +729,6 @@
     gap: var(--space-2) var(--space-3);
     min-height: 44px;
     padding-top: var(--space-2);
-    border-top: 1px solid var(--color-border);
   }
 
   .price {

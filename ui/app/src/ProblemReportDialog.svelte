@@ -2,6 +2,8 @@
   // Saves a problem report for the open trip: the trip, its planned legs, what the planner
   // considered and the map view, with a note from the traveller. The desktop app adds recent log
   // lines and live price lookups.
+  import { backdropTransition, emerge } from "@btt/shared/motion";
+  import { fade } from "svelte/transition";
   import { commands, type GeoCoordinates, type TripId } from "@btt/shared/bindings";
 
   import { appFeatures } from "@btt/shared/app-features";
@@ -47,8 +49,8 @@
   }
 </script>
 
-<div class="backdrop" role="presentation">
-  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="problem-report-title">
+<div class="backdrop" role="presentation" transition:fade={backdropTransition()}>
+  <div class="dialog" transition:emerge role="dialog" aria-modal="true" aria-labelledby="problem-report-title">
     <h2 id="problem-report-title">Report a problem</h2>
     <p>
       Describe what looks wrong, such as an odd route, a missing train or a ticket price that is
