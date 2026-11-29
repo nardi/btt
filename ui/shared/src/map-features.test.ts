@@ -9,6 +9,7 @@ import {
   stationWayLines,
   transferPoints,
 } from "./map-features";
+import { buildRailNetwork } from "./rail-snap";
 import { amsterdamViennaRome } from "./test-fixtures";
 import type { LegViewState, TripViewState } from "./trip-source";
 
@@ -80,6 +81,35 @@ describe("rideLines", () => {
     expect(
       coordinates.some(([longitude, latitude]) => Math.abs(longitude! - 11.2) < 1e-5 && Math.abs(latitude! - 43.7) < 1e-5),
     ).toBe(true);
+  });
+});
+
+describe("rideLines with a rail network", () => {
+  // A line from Vienna to Rome that passes the station in between and bends through a corner.
+  const network = buildRailNetwork([
+    [
+      [16.3761, 48.1852],
+      [11.2, 43.7],
+      [11.2, 41.901],
+      [12.5007, 41.901],
+    ],
+  ]);
+
+  it("follows the rail network when the stations are near it", () => {
+    const state = viewState([[3, { status: "found", legPlan: viennaToRome }]]);
+    const coordinates = rideLines(state, network).features[0]!.geometry.coordinates;
+    expect(coordinates).toContainEqual([11.2, 41.901]);
+  });
+
+  it("keeps the curve when no station is near the rail network", () => {
+    const far = buildRailNetwork([
+      [
+        [30, 10],
+        [31, 10],
+      ],
+    ]);
+    const state = viewState([[3, { status: "found", legPlan: viennaToRome }]]);
+    expect(rideLines(state, far)).toEqual(rideLines(state));
   });
 });
 

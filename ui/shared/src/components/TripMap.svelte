@@ -23,6 +23,8 @@
 
   import { destinationPoint, haversineMeters } from "../geo";
   import { itineraryRows, tripPlaces } from "../itinerary";
+  import { registerGlyphProtocol, watchOnlineTiles } from "../offline-basemap";
+  import { loadRailNetwork, type RailNetwork } from "../rail-snap";
   import {
     type PlaceDragPreview,
     type PlaceFocusRequest,
@@ -104,7 +106,9 @@
   );
   const editable = $derived(source.kind === "editable" ? source : null);
   const circles = $derived(radiusCircles(trip, selectedPlaceId, dragPreview));
-  const rides = $derived(rideLines(source.viewState));
+  /** The stored rail lines that train lines follow, or null until they are loaded. */
+  let railNetwork = $state.raw<RailNetwork | null>(null);
+  const rides = $derived(rideLines(source.viewState, railNetwork));
   const stationWays = $derived(stationWayLines(source.viewState));
   const intermediateStops = $derived(intermediateStopPoints(source.viewState));
   const transfers = $derived(transferPoints(source.viewState));
@@ -155,6 +159,21 @@
       map.getCanvas().style.cursor = "";
     }
   }
+
+  registerGlyphProtocol();
+
+  $effect(() => {
+    void loadRailNetwork().then((network) => {
+      railNetwork = network;
+    });
+  });
+
+  // Shows the offline base map while the tiles of OpenFreeMap are missing.
+  $effect(() => {
+    if (map !== undefined) {
+      watchOnlineTiles(map);
+    }
+  });
 
   // A remount of the map, such as when the theme changes, needs to fit the trip again.
   $effect(() => {
