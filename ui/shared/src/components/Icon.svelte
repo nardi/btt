@@ -119,7 +119,7 @@
     stroke-width: 2;
     stroke-linecap: round;
     stroke-linejoin: round;
-    transition: transform 130ms ease;
+    transition: transform 300ms var(--ease-slide);
   }
 
   .icon.filled {

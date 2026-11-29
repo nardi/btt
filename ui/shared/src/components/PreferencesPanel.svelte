@@ -194,6 +194,32 @@
     padding: 0;
   }
 
+  /* On a phone the slider needs the width of the row, so the label goes on its own line, then
+     the slider, and then the two hints at its ends. */
+  @media (max-width: 719px) {
+    .slider-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      row-gap: var(--space-1);
+    }
+
+    .slider-row .label {
+      grid-column: 1 / -1;
+    }
+
+    .slider-row .range {
+      grid-area: 2 / 1 / 3 / -1;
+    }
+
+    .slider-row .hint {
+      grid-row: 3;
+    }
+
+    .slider-row .hint:last-child {
+      text-align: right;
+    }
+  }
+
   /* The summary of the disclosure is drawn as a button, with a chevron that turns over when the
      disclosure is open. The disclosure opens by default when the trip has a same-day stop. */
   .disclosure summary {

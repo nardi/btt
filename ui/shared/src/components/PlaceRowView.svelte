@@ -23,11 +23,10 @@
     stayLabel,
     stayNights,
   } from "../itinerary";
-  import { expandTransition, rowEnter, rowExit } from "../motion";
+  import { stackIn, stackOut, unfold, type StackEntrance } from "../motion";
   import Icon from "./Icon.svelte";
   import TimeWindowOverrideField from "./TimeWindowOverrideField.svelte";
   import type { Snippet } from "svelte";
-  import { fly, slide } from "svelte/transition";
 
   let {
     row,
@@ -48,7 +47,7 @@
     onInsert,
     insertionSide = null,
     insertionSearch,
-    enterDelay,
+    entrance,
   }: {
     row: PlaceRow;
     index: number;
@@ -81,8 +80,8 @@
     insertionSide?: InsertionSide | null;
     /** The search for the new place, which exists while the search is open. */
     insertionSearch?: Snippet;
-    /** Staggers the enter transition of the rows of a freshly opened trip. */
-    enterDelay: number;
+    /** How the row enters the list, see `stackIn`. */
+    entrance: StackEntrance;
   } = $props();
 
   /** Whether the settings of the place are open. */
@@ -307,8 +306,8 @@
   class:drop-after={dropPosition === "after"}
   class:selected
   draggable={onReorder !== undefined && !coarsePointer}
-  in:fly={rowEnter(enterDelay)}
-  out:fly={rowExit()}
+  in:stackIn|global={entrance}
+  out:stackOut
   ondragstart={(event) => {
     event.dataTransfer?.setData("text/plain", String(placeId));
     onDragChange?.(index);
@@ -341,14 +340,16 @@
     {/if}
   </div>
   {#if insertionSide === "before"}
-    <div class="insertion before">{@render insertionSearch?.()}</div>
+    <div class="insertion before" transition:unfold={{ contentFrom: 0.8 }}>
+      {@render insertionSearch?.()}
+    </div>
     {#if lineAbove !== null}
       <div class="spine-fill before" aria-hidden="true">
         <div class="line" class:night={lineAbove.night} style:--line-colour={lineAbove.colour}></div>
       </div>
     {/if}
   {/if}
-  <div class="place-card">
+  <div class="place-card" class:ticket={!(expanded && hasSettings)}>
     {#if onInsert !== undefined}
       {#each insertionSides as side (side)}
         <button
@@ -413,7 +414,7 @@
     </div>
 
     {#if expanded && hasSettings}
-      <div class="settings" id={`place-settings-${placeId}`} transition:slide={expandTransition()}>
+      <div class="settings perforation" id={`place-settings-${placeId}`} transition:unfold>
         <div class="fields">
           {#if onEdit !== undefined}
             <label class="field">
@@ -535,7 +536,9 @@
     {/if}
   </div>
   {#if insertionSide === "after"}
-    <div class="insertion after">{@render insertionSearch?.()}</div>
+    <div class="insertion after" transition:unfold={{ contentFrom: 0.8 }}>
+      {@render insertionSearch?.()}
+    </div>
     {#if lineBelow !== null}
       <div class="spine-fill after" aria-hidden="true">
         <div class="line" class:night={lineBelow.night} style:--line-colour={lineBelow.colour}></div>
@@ -666,6 +669,7 @@
   }
 
   .place-row.selected .place-card {
+    --ticket-edge: var(--color-accent);
     border-color: var(--color-accent);
     box-shadow: 0 0 0 1px var(--color-accent);
   }
@@ -765,7 +769,6 @@
     gap: var(--space-3);
     margin-top: var(--space-3);
     padding-top: var(--space-3);
-    border-top: 1px solid var(--color-border);
   }
 
   .fields {

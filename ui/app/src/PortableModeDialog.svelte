@@ -1,5 +1,7 @@
 <script lang="ts">
   // Asks the user where the portable build keeps its data. The question appears on the first launch only.
+  import { backdropTransition, emerge } from "@btt/shared/motion";
+  import { fade } from "svelte/transition";
   import { commands } from "@btt/shared/bindings";
   import { commandErrorMessage } from "./tauri-trip-source.svelte";
 
@@ -36,8 +38,8 @@
   }
 </script>
 
-<div class="backdrop" role="presentation">
-  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="portable-title">
+<div class="backdrop" role="presentation" transition:fade={backdropTransition()}>
+  <div class="dialog" transition:emerge role="dialog" aria-modal="true" aria-labelledby="portable-title">
     <h2 id="portable-title">Where should BigTrainTrip keep your data?</h2>
     <p>
       Your trips, travellers and timetable are stored on this computer either way. Next to the
