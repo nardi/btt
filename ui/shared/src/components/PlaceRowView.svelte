@@ -6,6 +6,7 @@
 <script lang="ts">
   // One place of the itinerary. The closed card is one line with the name, the dates and the
   // stay. The open card adds the settings of the place.
+  import { confirmPress } from "../confirm-press";
   import type {
     PlaceStay,
     PlaceWindowOverride,
@@ -525,6 +526,7 @@
               type="button"
               class="icon-button danger-hover"
               aria-label="Remove place"
+              {@attach confirmPress("Press again to remove")}
               title="Remove place"
               onclick={() => onEdit?.({ RemovePlace: placeId })}
             >
