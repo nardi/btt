@@ -23,6 +23,7 @@
   --color-accent: #2456c8;
   --color-accent-contrast: #ffffff;
   --color-danger: #b3261e;
+  --color-danger-strong: #8c1d18;
   /* A step darker than the plan asked for, so the notice text passes AA on its fill. */
   --color-notice: #8a5f16;
   --color-notice-fill: #f6ead1;
@@ -95,6 +96,7 @@
   --color-accent: #8ab0ff;
   --color-accent-contrast: #0e1524;
   --color-danger: #ff7b72;
+  --color-danger-strong: #b8443c;
   --color-notice: #e2b45c;
   --color-notice-fill: #2e2a1c;
   --color-live: #3ed598;
@@ -178,6 +180,36 @@ button.danger-hover:hover:not(:disabled) {
   color: var(--color-danger);
   border-color: color-mix(in srgb, var(--color-danger) 55%, transparent);
   background: color-mix(in srgb, var(--color-danger) 8%, transparent);
+}
+
+/* A delete button after the first press. The function `confirmPress` in `confirm-press.ts` sets
+   the class and adds the tip below the button. */
+button.confirming,
+button.confirming:hover:not(:disabled) {
+  color: #fff;
+  border-color: var(--color-danger-strong);
+  background: var(--color-danger-strong);
+}
+
+.confirm-tip {
+  position: fixed;
+  z-index: 1000;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--color-danger-strong);
+  color: #fff;
+  font-size: 0.8rem;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 0.25);
+  animation: confirm-tip-in 160ms var(--ease-slide);
+}
+
+@keyframes confirm-tip-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
 }
 
 button:focus-visible,
@@ -340,6 +372,17 @@ input[type="range"]:focus-visible {
   right: calc(-1 * var(--ticket-padding) - 1px);
 }
 
+/* A part that unfolds clips the focus ring of a field in it, so the ring shows once the part is
+   open. The function `unfold` in `motion.ts` sets the class. */
+.unfolding :focus-visible {
+  outline-color: transparent;
+}
+
+/* The focus ring of a field fades in when the class `unfolding` is removed. */
+input:focus-visible {
+  transition: outline-color 200ms ease;
+}
+
 /* The content of a dialog or a popup that grows out of a button appears when the box has most
    of its size. The function `emerge` in `motion.ts` animates the property. */
 .emerges > * {
@@ -372,17 +415,6 @@ input.switch::after {
   position: absolute;
   top: 1px;
   left: 1px;
-/* A part that unfolds clips the focus ring of a field in it, so the ring shows once the part is
-   open. The function `unfold` in `motion.ts` sets the class. */
-.unfolding :focus-visible {
-  outline-color: transparent;
-}
-
-/* The focus ring of a field fades in when the class `unfolding` is removed. */
-input:focus-visible {
-  transition: outline-color 200ms ease;
-}
-
   box-sizing: border-box;
   width: 18px;
   height: 18px;
