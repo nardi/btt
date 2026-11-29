@@ -32,26 +32,37 @@
 
 <label class="time-window-field">
   <span class="label">{label}</span>
-  <input
-    type="time"
-    value={startText}
-    {disabled}
-    onchange={(event) => changeBoundary("start", event.currentTarget.value)}
-  />
-  <span aria-hidden="true">to</span>
-  <input
-    type="time"
-    value={endText}
-    {disabled}
-    onchange={(event) => changeBoundary("end", event.currentTarget.value)}
-  />
+  <span class="times">
+    <input
+      type="time"
+      value={startText}
+      {disabled}
+      onchange={(event) => changeBoundary("start", event.currentTarget.value)}
+    />
+    <span aria-hidden="true">to</span>
+    <input
+      type="time"
+      value={endText}
+      {disabled}
+      onchange={(event) => changeBoundary("end", event.currentTarget.value)}
+    />
+  </span>
 </label>
 
 <style>
+  /* On a narrow screen, the two times move below the label as one group. */
   .time-window-field {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 10px;
+  }
+
+  .times {
     display: flex;
     align-items: center;
     gap: 10px;
+    min-width: 0;
   }
 
   .label {

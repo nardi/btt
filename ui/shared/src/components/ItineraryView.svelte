@@ -201,7 +201,7 @@
           {onEdit}
           onAddStop={editable === null ? undefined : () => toggleStopSearch(leg.arrivalPlace.id)}
           stopSearch={addingStopBefore === leg.arrivalPlace.id ? stopSearch : undefined}
-          enterDelay={staggered ? staggerDelay(2 * index - 1) : 0}
+          entrance={staggered ? { delay: staggerDelay(2 * index - 1) } : { grow: true }}
         />
       {/if}
       <PlaceRowView
@@ -223,7 +223,7 @@
         onInsert={editable === null ? undefined : (side) => toggleInsertion(row.place.id, side)}
         insertionSide={insertion?.placeId === row.place.id ? insertion.side : null}
         insertionSearch={insertion?.placeId === row.place.id ? insertionSearch : undefined}
-        enterDelay={staggered ? staggerDelay(2 * index) : 0}
+        entrance={staggered ? { delay: staggerDelay(2 * index) } : { grow: true }}
       />
     {/each}
   </ol>
