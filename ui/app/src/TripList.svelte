@@ -1,5 +1,6 @@
 <script lang="ts">
   // Lists stored trips and creates new ones.
+  import { confirmPress } from "@btt/shared/confirm-press";
   import { stackIn, stackOut, staggerDelay } from "@btt/shared/motion";
   import type { TripId, TripSummary } from "@btt/shared/bindings";
   import { formatDate } from "@btt/shared/format";
@@ -134,6 +135,7 @@
             type="button"
             class="icon-button danger-hover"
             aria-label="Delete trip"
+            {@attach confirmPress("Press again to delete")}
             title="Delete trip"
             onclick={() => onDelete(trip.trip_id)}
           >
