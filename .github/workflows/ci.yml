@@ -1,10 +1,18 @@
 name: CI
 
 on:
+  # A branch with a pull request runs through the pull request, so a push runs only on `main`.
   push:
+    branches: [main]
   pull_request:
   # The release workflow runs the same checks before it publishes anything.
   workflow_call:
+
+# A new push to a pull request cancels the run of the previous push. A run of any other event has
+# its own group, so a run on `main` or in the release workflow is never cancelled.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -24,13 +32,36 @@ jobs:
         with:
           components: rustfmt, clippy
           targets: wasm32-unknown-unknown
+      # A run that fails still saves its cache, so the next run does not compile everything again.
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
+      # The `builder` job checks the builder, which needs DuckDB.
+      - run: cargo clippy --workspace --exclude btt-builder --all-targets -- -D warnings
       # The browser build has code that the native build skips, such as the timers of the planner.
       - run: cargo clippy --target wasm32-unknown-unknown -p btt-web -- -D warnings
       # Includes the check that `ui/shared/src/bindings.ts` matches the Rust types.
-      - run: cargo test --workspace
+      - run: cargo test --workspace --exclude btt-builder
+
+  builder:
+    name: Builder checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      # These checks link a prebuilt DuckDB library instead of compiling it from source. A step
+      # of its own downloads the library on every run, because the Rust cache does not keep a
+      # library that the build script downloads into `target`. No workflow builds the `bundled`
+      # feature, so a build of it that fails is found only on a local build.
+      - uses: ./.github/actions/prebuilt-duckdb
+      - run: cargo clippy -p btt-builder --no-default-features --all-targets -- -D warnings
+      - run: cargo test -p btt-builder --no-default-features
 
   frontend:
     name: Frontend checks
@@ -39,6 +70,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -56,7 +89,7 @@ jobs:
 
   build:
     name: Build on ${{ matrix.os }}
-    needs: [rust, frontend]
+    needs: [rust, builder, frontend]
     strategy:
       fail-fast: false
       matrix:

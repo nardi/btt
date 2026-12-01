@@ -1,0 +1,13 @@
+name: Download the prebuilt DuckDB library
+description: >
+  Downloads the `libduckdb` library that matches the `libduckdb-sys` crate in `Cargo.lock` and
+  sets `DUCKDB_LIB_DIR` and `LD_LIBRARY_PATH` for the later steps. Build the builder with
+  `--no-default-features` after this step. The Rust cache does not keep a library that the build
+  script of `libduckdb-sys` downloads into `target`, so this step downloads it on every run.
+
+runs:
+  using: composite
+  steps:
+    - name: Download the library
+      shell: bash
+      run: bash "${{ github.action_path }}/install.sh"
