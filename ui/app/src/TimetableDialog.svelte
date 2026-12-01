@@ -2,6 +2,8 @@
   // Explains the timetable bundle and downloads it. The app ships without one to stay small and
   // cannot plan without one, so this dialog stays open on the first start until a bundle is
   // installed. It also offers newer bundles later on.
+  import { backdropTransition, emerge } from "@btt/shared/motion";
+  import { fade } from "svelte/transition";
   import {
     commands,
     type DownloadProgress,
@@ -82,8 +84,8 @@
   }
 </script>
 
-<div class="backdrop" role="presentation">
-  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="timetable-title">
+<div class="backdrop" role="presentation" transition:fade={backdropTransition()}>
+  <div class="dialog" transition:emerge role="dialog" aria-modal="true" aria-labelledby="timetable-title">
     {#if status.installed === null}
       <h2 id="timetable-title">Timetable needed</h2>
       <p>

@@ -13,8 +13,8 @@ use btt_model::{
     TripEditOutcome, TripHistory, TripId,
 };
 use btt_planner::{
-    DEFAULT_PLANNING_DEBOUNCE, LegCacheKey, LegPlanningBackend, LegResultStore, PlanningEventSink,
-    TimetableBundleRouter, TripPlanningSession,
+    DEFAULT_PLANNING_DEBOUNCE, LegCacheKey, LegPlanningBackend, LegResultStore, PlaceIndex,
+    PlanningEventSink, TimetableBundleRouter, TripPlanningSession,
 };
 use btt_quotes::QuoteStore;
 use btt_quotes::sbb::SbbService;
@@ -25,10 +25,11 @@ use smol_str::SmolStr;
 use tauri::ipc::Channel;
 
 use crate::log_buffer::RecentLogLines;
-use crate::ticket_report::{LiveQuoteLogEntry, TicketPlanRecord};
+use crate::ticket_report::LiveQuoteLogEntry;
 use crate::timetable_updates::{
     KEPT_BUNDLE_FILES, TimetableUpdates, bundle_file_name, prune_bundles,
 };
+use btt_backend::problem_report::TicketPlanRecord;
 
 /// `User-Agent` for requests to public services, which ask clients to identify themselves.
 const USER_AGENT: &str = concat!(
@@ -316,6 +317,16 @@ impl AppState {
         self.active_timetable
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Runs a function on the index of the places that a local search finds. Without a
+    /// timetable, the index has the cities only.
+    pub fn with_place_index<T>(&self, function: impl FnOnce(&PlaceIndex) -> T) -> T {
+        let backend = self.current_backend();
+        match backend.as_deref().and_then(LegPlanningBackend::place_index) {
+            Some(index) => function(index),
+            None => function(PlaceIndex::cities_only(&self.time_zone_finder)),
+        }
     }
 
     /// Returns the backend that plans legs, or `None` while the app has no timetable.

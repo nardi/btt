@@ -1,6 +1,7 @@
 <script lang="ts">
   // The tickets screen: the trains of the trip on the left, the tickets to buy on the right.
   import type { Price, TicketItem, TicketPlan, TicketStrategy, TripPlaceId } from "../bindings";
+  import { appFeatures } from "../app-features";
   import { formatDate, formatTimeInZone } from "../format";
   import type { LegLine } from "../itinerary";
   import {
@@ -23,6 +24,7 @@
     ridesByDate,
     ticketColour,
   } from "../tickets";
+  import { stackIn, staggerDelay } from "../motion";
   import Icon from "./Icon.svelte";
   import Spinner from "./Spinner.svelte";
   import TrainChip from "./TrainChip.svelte";
@@ -143,9 +145,9 @@
       {#each groups as group (group.date)}
         <h3 class="numbers">{formatDate(group.date)}</h3>
         <ol class="rides">
-          {#each group.indices as index (index)}
+          {#each group.indices as index, position (index)}
             {@const ride = plan.rides[index]!}
-            <li class="ride-row">
+            <li class="ride-row ticket" in:stackIn|global={{ delay: staggerDelay(position) }}>
               <div class="run">
                 <TrainChip
                   label={`${ride.train_label.category} ${ride.train_label.number}`}
@@ -192,7 +194,7 @@
           left out.
         </p>
       {/if}
-      <div class="total" title={priceKindDescription(totalOf(selected).kind)}>
+      <div class="total ticket" title={priceKindDescription(totalOf(selected).kind)}>
         <span class="total-price numbers">{formatTotal(totalOf(selected))}</span>
         {#if totalPending(selected)}
           {@render spinner("Looking up live prices")}
@@ -224,13 +226,23 @@
           </button>
         {/each}
       </div>
+      {#if !appFeatures().livePrices}
+        <p class="note">
+          The prices are estimates. The desktop app also looks up live prices on booking sites.
+        </p>
+      {/if}
       {#each [...plan.notes, ...selected.notes] as note (note)}
         <p class="note">{note}</p>
       {/each}
       <ul class="items">
-        {#each selected.items as item (item.id)}
+        {#each selected.items as item, position (item.id)}
           {@const price = effectivePrice(item, livePrices)}
-          <li class="item" style:--ticket-colour={ticketColour(item.id)}>
+          <li
+            class="item ticket"
+            style:--ticket-colour={ticketColour(item.id)}
+            style:--ticket-border="4px"
+            in:stackIn|global={{ delay: staggerDelay(position) }}
+          >
             <span class="item-title">{item.title}</span>
             <span class="item-price numbers" title={sourceText(price)}>
               {formatPrice(price)}
@@ -543,5 +555,17 @@
 
   .muted {
     color: var(--color-text-muted);
+  }
+
+  /* A phone: one column, which scrolls as a whole. */
+  @media (max-width: 719px) {
+    .tickets {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    /* The tickets to buy come first, above the trains they cover. */
+    .buy {
+      order: -1;
+    }
   }
 </style>

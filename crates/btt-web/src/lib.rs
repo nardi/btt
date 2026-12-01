@@ -136,15 +136,17 @@ pub fn photon_reverse_url(latitude: f64, longitude: f64, language: &str) -> Opti
     btt_geo::reverse_request_url(btt_geo::PUBLIC_PHOTON_BASE_URL, coordinates, language)
 }
 
-/// Reads the answer of a Photon name search and returns the places as JSON.
+/// Reads the answer of a Photon name search and returns, as JSON, the places that the local
+/// search for the same query does not find.
 ///
 /// # Errors
 ///
-/// Returns a message when the text is not a Photon answer.
+/// Returns a message when the backend has not started or the text is not a Photon answer.
 #[wasm_bindgen]
-pub fn photon_search_results(body: &str) -> Result<String, String> {
-    let results = btt_geo::parse_search_answer(body).map_err(|error| error.to_string())?;
-    serde_json::to_string(&results.into_vec()).map_err(|error| error.to_string())
+pub fn online_place_extras(query: &str, body: &str) -> Result<String, String> {
+    let online_results = btt_geo::parse_search_answer(body).map_err(|error| error.to_string())?;
+    let extras = backend()?.with_place_index(|index| index.online_extras(query, online_results));
+    serde_json::to_string(&extras).map_err(|error| error.to_string())
 }
 
 /// Reads the answer of a Photon search by position and returns the name of the town.
@@ -165,14 +167,19 @@ pub fn photon_reverse_name(body: &str) -> Result<Option<String>, String> {
 ///
 /// Rejects with the JSON of a `CommandError`, or with a plain message when the arguments or the
 /// command are unknown.
-// The page awaits a promise, which an async function gives it. The commands themselves finish at
-// once, because the planner works in tasks that the event loop runs.
-#[allow(clippy::unused_async)]
+// The page awaits a promise, which an async function gives it. Most commands finish at once,
+// because the planner works in tasks that the event loop runs. A problem report waits for the
+// planner to explain each leg.
 #[wasm_bindgen]
 pub async fn invoke(command: String, arguments_json: String) -> Result<String, String> {
     let backend = backend()?;
     let arguments = Arguments::parse(&arguments_json)?;
-    match backend.run(&command, &arguments) {
+    let outcome = if command == "export_problem_report" {
+        backend.export_problem_report(&arguments).await
+    } else {
+        backend.run(&command, &arguments)
+    };
+    match outcome {
         Ok(value) => Ok(value.to_string()),
         Err(Failure::Command(error)) => Err(serde_json::to_string(&error).unwrap_or_default()),
         Err(Failure::Other(message)) => Err(message),

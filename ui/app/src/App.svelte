@@ -14,6 +14,7 @@
     type TripId,
     type TripSummary,
   } from "@btt/shared/bindings";
+  import { slideDirection, slideScreen } from "@btt/shared/motion";
   import ItineraryView from "@btt/shared/components/ItineraryView.svelte";
   import SetupView from "@btt/shared/components/SetupView.svelte";
   import TicketsView from "@btt/shared/components/TicketsView.svelte";
@@ -25,12 +26,13 @@
   import { arrivalPlaceOfTicket, journeyOfSimilarTrip } from "@btt/shared/similar-trip";
   import { liveQuoteKey, similarTripOf } from "@btt/shared/tickets";
   import { legViewState, plannedArrivalDates } from "@btt/shared/trip-source";
+  import { appFeatures } from "@btt/shared/app-features";
   import type { PlaceFocusRequest } from "@btt/shared/map-features";
   import { openUrl } from "@tauri-apps/plugin-opener";
   import { onMount } from "svelte";
 
   import { commandErrorMessage, TauriTripSource } from "./tauri-trip-source.svelte";
-  import AboutPage from "./AboutPage.svelte";
+  import AboutDialog from "./AboutDialog.svelte";
   import ProblemReportDialog from "./ProblemReportDialog.svelte";
   import ShareDialog from "./ShareDialog.svelte";
   import PortableModeDialog from "./PortableModeDialog.svelte";
@@ -38,8 +40,8 @@
   import TimetableDialog from "./TimetableDialog.svelte";
   import TripList from "./TripList.svelte";
 
-  /** Whether the header offers a problem report, which only the desktop app can write. */
-  let { canReportProblems = true }: { canReportProblems?: boolean } = $props();
+  /** The features of this build, which are fewer in the web app. */
+  const features = appFeatures();
 
   let trips: TripSummary[] = $state([]);
   let openSource: TauriTripSource | null = $state(null);
@@ -51,7 +53,7 @@
   /** What the app knows about its timetable, or `null` until the backend answered. */
   let timetableStatus: TimetableStatus | null = $state(null);
   let showTimetable = $state(false);
-  /** Whether the about screen replaces the trip list or the open trip. */
+  /** Whether the About dialog is open, above the trip list or the open trip. */
   let showAbout = $state(false);
 
   /** Whether the first-launch question about the data location is open. */
@@ -73,6 +75,28 @@
     { screen: "planning", label: "Planning", enabled: true },
     { screen: "tickets", label: "Tickets", enabled: true },
   ];
+  /** The side that the next screen slides in from: 1 for the right, -1 for the left. */
+  let screenDirection: 1 | -1 = $state(1);
+  /**
+   * Whether the traveller switched between the list and the map since the screen opened. Only
+   * then do the list and the map slide, so a screen that opens does not slide twice.
+   */
+  let viewSwitched = $state(false);
+  /** Opens a screen. The screen slides in from the right when it is after the current one. */
+  function showScreen(next: Screen) {
+    screenDirection = slideDirection(
+      screens.map((entry) => entry.screen),
+      screen,
+      next,
+    );
+    viewSwitched = false;
+    screen = next;
+  }
+  /** Shows the list or the map on a phone in portrait, and slides to it. */
+  function showMap(showsMap: boolean) {
+    viewSwitched = true;
+    phoneShowsMap = showsMap;
+  }
   let travellers: Traveller[] = $state([]);
   /** The tickets of the open trip, as the backend last priced them. */
   let ticketPlan: TicketPlan | null = $state(null);
@@ -160,6 +184,17 @@
     }
   }
 
+  /** Stores the trip of a `.btt` file as a new trip and opens it. */
+  async function importTrip(contents: string) {
+    const result = await commands.importTripFile(contents);
+    if (result.status === "ok") {
+      await refreshTrips();
+      await openTrip(result.data.id);
+    } else {
+      errorMessage = commandErrorMessage(result.error);
+    }
+  }
+
   async function deleteTrip(tripId: TripId) {
     const result = await commands.deleteTrip(tripId);
     if (result.status === "error") {
@@ -183,8 +218,15 @@
     }
   }
 
-  /** Selects a place and asks the map to move to it. */
+  /**
+   * Whether a phone in portrait shows the map of the planning screen instead of the itinerary.
+   * Wider screens show both, and ignore it.
+   */
+  let phoneShowsMap = $state(false);
+
+  /** Selects a place and asks the map to move to it. A phone in portrait then shows the map. */
   function focusPlace(placeId: number) {
+    phoneShowsMap = true;
     selectedPlaceId = placeId;
     focusRequest = { placeId, requestNumber: (focusRequest?.requestNumber ?? 0) + 1 };
   }
@@ -262,6 +304,9 @@
    * The backend keeps the answers and spaces its requests, so a repeat costs nothing.
    */
   async function fetchLivePrices(plan: TicketPlan, requestNumber: number) {
+    if (!features.livePrices) {
+      return;
+    }
     const requests = new Map<string, NonNullable<(typeof plan.strategies)[number]["items"][number]["live_quote_request"]>>();
     for (const strategy of plan.strategies) {
       for (const item of strategy.items) {
@@ -385,6 +430,9 @@
 
   /** Opens the first-launch question when the portable build has not asked it yet. */
   async function checkPortableQuestion() {
+    if (!features.dataLocation) {
+      return;
+    }
     const location = await commands.dataLocationStatus();
     if (location.status === "ok" && location.data.question_pending) {
       showPortableQuestion = true;
@@ -401,7 +449,7 @@
 
 <svelte:window onkeydown={handleHistoryShortcut} />
 
-<main class:trip-open={openSource !== null && !showAbout}>
+<main class:trip-open={openSource !== null}>
   {#if showPortableQuestion}
     <PortableModeDialog onAnswered={() => (showPortableQuestion = false)} />
   {/if}
@@ -419,8 +467,10 @@
   {/if}
 
   {#if showAbout}
-    <AboutPage onClose={() => (showAbout = false)} />
-  {:else if openSource === null}
+    <AboutDialog onClose={() => (showAbout = false)} />
+  {/if}
+
+  {#if openSource === null}
     {#if timetableStatus !== null && !showTimetable && timetableStatus.installed?.running_out}
       <p class="notice">
         {#if timetableStatus.installed !== null && timetableStatus.installed.days_left < 0}
@@ -435,12 +485,12 @@
       {trips}
       firstDate={timetableStatus?.installed?.valid_from ?? null}
       lastDate={timetableStatus?.installed?.valid_until ?? null}
-      onCreate={createTrip} onOpen={openTrip} onDelete={deleteTrip} onAbout={() => (showAbout = true)} />
+      onCreate={createTrip} onOpen={openTrip} onDelete={deleteTrip} onImport={importTrip} onAbout={() => (showAbout = true)} />
   {:else}
     <header class="trip-header">
-      <button type="button" class="with-icon" onclick={closeTrip}>
+      <button type="button" class="with-icon back-button" aria-label="Trips" onclick={closeTrip}>
         <Icon name="back" />
-        Trips
+        <span class="wide-only">Trips</span>
       </button>
       <input
         class="trip-name"
@@ -454,6 +504,7 @@
         <input
           type="date"
           class="numbers"
+          aria-label="Start date"
           value={openSource.trip.start_date}
           min={timetableStatus?.installed?.valid_from}
           max={timetableStatus?.installed?.valid_until}
@@ -499,11 +550,27 @@
         </button>
       </div>
       <ThemeSwitch />
-      <button type="button" onclick={() => (showShare = true)}>Share</button>
-      {#if canReportProblems}
-        <button type="button" onclick={() => (showProblemReport = true)}>Report a problem</button>
-      {/if}
-      <button type="button" onclick={() => (showAbout = true)}>About</button>
+      <button type="button" class="share-button" onclick={() => (showShare = true)}>Share</button>
+      <button
+        type="button"
+        class="report-button"
+        aria-label="Report a problem"
+        onclick={() => (showProblemReport = true)}
+      >
+        <span class="narrow-only"><Icon name="flag" size={18} /></span>
+        <span class="wide-only">Report a problem</span>
+      </button>
+      <button
+        type="button"
+        class="about-button"
+        aria-label="About"
+        onclick={() => (showAbout = true)}
+      >
+        <span class="narrow-only"><Icon name="info" size={18} /></span>
+        <span class="wide-only">About</span>
+      </button>
+      <!-- On a phone the header has two rows, and this element starts the second one. -->
+      <span class="header-break" aria-hidden="true"></span>
     </header>
     {#if showShare}
       <ShareDialog
@@ -520,21 +587,32 @@
         onClose={() => (showProblemReport = false)}
       />
     {/if}
-    <nav class="tabs" aria-label="Screens">
+    <nav
+      class="tabs sign-track"
+      aria-label="Screens"
+      style:--sign-count={screens.length}
+      style:--sign-index={screens.findIndex((entry) => entry.screen === screen)}
+    >
+      <span class="sign-plate" aria-hidden="true"></span>
       {#each screens as { screen: tab, label, enabled } (tab)}
         <button
           type="button"
           class:active={screen === tab}
           aria-current={screen === tab ? "page" : undefined}
           disabled={!enabled}
-          onclick={() => (screen = tab)}
+          onclick={() => showScreen(tab)}
         >
           {label}
         </button>
       {/each}
     </nav>
+    <div class="panels">
     {#key screen}
-      <div class="panel">
+      <div
+        class="panel"
+        in:slideScreen={{ direction: screenDirection }}
+        out:slideScreen={{ direction: screenDirection }}
+      >
         {#if screen === "setup"}
           <SetupView
             source={openSource}
@@ -557,14 +635,41 @@
             onSwitchToSimilar={switchToSimilarTrip}
           />
         {:else}
-          <div class="workspace">
+          <!-- A phone in portrait shows the list or the map, and this control switches. -->
+          <div
+            class="view-switch sign-track"
+            role="radiogroup"
+            aria-label="View"
+            style:--sign-index={phoneShowsMap ? 1 : 0}
+          >
+            <span class="sign-plate" aria-hidden="true"></span>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={!phoneShowsMap}
+              onclick={() => showMap(false)}
+            >
+              <Icon name="list" size={16} />
+              List
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={phoneShowsMap}
+              onclick={() => showMap(true)}
+            >
+              <Icon name="map" size={16} />
+              Map
+            </button>
+          </div>
+          <div class="workspace" class:shows-map={phoneShowsMap} class:switched={viewSwitched}>
             <div class="itinerary-column">
               <ItineraryView
                 source={openSource}
                 {selectedPlaceId}
                 onSelect={(placeId) => (selectedPlaceId = placeId)}
                 onFocus={focusPlace}
-                onOpenSetup={() => (screen = "setup")}
+                onOpenSetup={() => showScreen("setup")}
               />
             </div>
             <div class="map-column">
@@ -580,6 +685,7 @@
         {/if}
       </div>
     {/key}
+    </div>
   {/if}
 </main>
 
@@ -636,20 +742,22 @@
     gap: var(--space-1);
   }
 
+  /* The tab bar is a sign with one plate that slides under the open screen. */
   .tabs {
-    display: flex;
-    gap: var(--space-1);
-    border-bottom: 1px solid var(--color-border);
+    --sign-count: 3;
+    flex: none;
   }
 
   .tabs button {
+    position: relative;
+    z-index: 1;
     border: none;
-    border-bottom: 2px solid transparent;
-    border-radius: 0;
+    border-radius: calc(var(--radius-sign) - 2px);
     background: none;
-    padding: var(--space-2) var(--space-3) calc(var(--space-2) + 2px);
+    padding: var(--space-2) var(--space-3);
     color: var(--color-text-muted);
     font-weight: 500;
+    transition: color 200ms ease;
   }
 
   .tabs button:hover {
@@ -658,18 +766,26 @@
   }
 
   .tabs button.active {
-    border-bottom-color: var(--color-accent);
     color: var(--color-text);
     font-weight: 600;
   }
 
-  /* Only the open screen is in the flow. It enters with a short crossfade and slide. */
+  /* A screen that enters and the screen that leaves share one grid cell, so they slide next to
+     each other. The cell clips the sides but not the top and the bottom, so the focus rings and
+     the add buttons of the cards stay visible. */
+  .panels {
+    display: grid;
+    grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+    flex: 1;
+    min-height: 0;
+    overflow-x: clip;
+  }
+
   .panel {
     display: flex;
     flex-direction: column;
-    flex: 1;
+    grid-area: 1 / 1;
     min-height: 0;
-    animation: panel-enter 150ms ease-out;
   }
 
   .panel > * {
@@ -699,6 +815,220 @@
   .error {
     margin: 0;
     color: var(--color-danger);
+  }
+
+  /* These elements only show on a phone, see the rules for narrow screens below. */
+  .narrow-only,
+  .header-break,
+  .view-switch {
+    display: none;
+  }
+
+  /* A window that is too narrow for the full header, such as a small laptop or a phone. The
+     header drops the words of some buttons and the label of the start date. */
+  @media (max-width: 1199px) {
+    .trip-header {
+      gap: var(--space-3);
+    }
+
+    /* The back, report and About buttons only hold an icon here, so they are round. The back
+       button has the height of the Share button next to it. The report and About buttons have
+       the size of the icon buttons in their row, which have the class `icon-button large`. */
+    .back-button,
+    .report-button,
+    .about-button {
+      flex: none;
+      align-self: center;
+      width: 36px;
+      height: 36px;
+      padding: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 50%;
+    }
+
+    .report-button,
+    .about-button {
+      width: 32px;
+      height: 32px;
+    }
+
+    .start-date .label,
+    .wide-only {
+      display: none;
+    }
+
+    .narrow-only {
+      display: contents;
+    }
+  }
+
+  /* A phone, or a tablet in portrait. The header has two rows. The trip name and the share
+     button go on the first row, and the other controls on the second one. */
+  @media (max-width: 719px), (pointer: coarse) and (max-width: 1023px) {
+    .trip-header {
+      flex-wrap: wrap;
+      row-gap: var(--space-2);
+    }
+
+    /* The child components, such as the theme switch, follow the same order. */
+    .trip-header > :global(*) {
+      order: 3;
+    }
+
+    .back-button {
+      order: 0;
+    }
+
+    .trip-name {
+      order: 1;
+    }
+
+    .share-button {
+      order: 2;
+    }
+
+    .header-break {
+      display: block;
+      order: 2;
+      flex-basis: 100%;
+      height: 0;
+    }
+
+    .about-button {
+      margin-left: auto;
+    }
+  }
+
+  /* A phone, in portrait or in landscape. The desktop window is never this narrow. */
+  @media (max-width: 719px) {
+    main {
+      padding: var(--space-4) var(--space-3);
+    }
+
+    main.trip-open {
+      height: 100dvh;
+      padding: var(--space-3);
+      gap: var(--space-3);
+    }
+
+    .trip-header {
+      gap: var(--space-2);
+    }
+
+    /* The second row has no room for the report button, so it follows the Share button. */
+    .report-button {
+      order: 2;
+    }
+
+    .trip-name {
+      font-size: var(--text-lead);
+    }
+
+    .workspace {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .itinerary-column {
+      padding-right: 0;
+    }
+
+    .workspace:not(.shows-map) .map-column,
+    .workspace.shows-map .itinerary-column {
+      display: none;
+    }
+
+    /* The list and the map slide in from the side of their place in the switch. The sides of the
+       workspace are clipped, so the page does not scroll sideways during the slide. */
+    .workspace {
+      overflow-x: clip;
+    }
+
+    .workspace.switched.shows-map .map-column {
+      animation: slide-in-from-right 480ms var(--ease-slide);
+    }
+
+    .workspace.switched:not(.shows-map) .itinerary-column {
+      animation: slide-in-from-left 480ms var(--ease-slide);
+    }
+
+    /* The switch is a sign with two halves under the tabs. A plate slides under the half that
+       is chosen. */
+    .panel > .view-switch {
+      display: grid;
+      flex: none;
+      margin-bottom: var(--space-3);
+    }
+
+    .view-switch button {
+      position: relative;
+      z-index: 1;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: var(--space-1);
+      padding: var(--space-1) var(--space-3);
+      border: none;
+      border-radius: calc(var(--radius-sign) - 2px);
+      background: none;
+      color: var(--color-text-muted);
+      font-weight: 500;
+    }
+
+    .view-switch button:hover {
+      background: none;
+      color: var(--color-text);
+    }
+
+    .view-switch button[aria-checked="true"] {
+      color: var(--color-text);
+      font-weight: 600;
+    }
+  }
+
+  /* A phone in landscape: the header takes one row, and the list and the map stand side by
+     side. */
+  @media (max-width: 719px) and (max-height: 500px) {
+    main.trip-open {
+      padding: var(--space-2) var(--space-3);
+      gap: var(--space-2);
+    }
+
+    .trip-header {
+      flex-wrap: nowrap;
+    }
+
+    .header-break,
+    .panel > .view-switch {
+      display: none;
+    }
+
+    .tabs button {
+      padding-block: var(--space-1);
+    }
+
+    .workspace {
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      gap: var(--space-2);
+    }
+
+    .workspace:not(.shows-map) .map-column,
+    .workspace.shows-map .itinerary-column {
+      display: block;
+    }
+  }
+
+  @keyframes slide-in-from-right {
+    from {
+      transform: translateX(100%);
+    }
+  }
+
+  @keyframes slide-in-from-left {
+    from {
+      transform: translateX(-100%);
+    }
   }
 
   .notice {

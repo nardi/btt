@@ -7,6 +7,7 @@
   import { formatDate, formatDuration } from "../format";
   import { journeyOverview, transferSummary } from "../itinerary";
   import { journeyKey } from "../live-ranking";
+  import { playEmerge } from "../motion";
   import { describeJourneyPrice, formatJourneyPrice } from "../tickets";
   import Icon from "./Icon.svelte";
 
@@ -33,6 +34,10 @@
 
   /** Space between the button and the popup, which the caret of the popup crosses. */
   const gap = 12;
+  /** The smallest width of the popup, in pixels, when the screen is wide enough. */
+  const minimumWidth = 340;
+  /** The smallest space between the popup and the edge of the screen, in pixels. */
+  const screenMargin = 8;
 
   let button: HTMLButtonElement | undefined = $state();
   let popup: HTMLDivElement | undefined = $state();
@@ -44,8 +49,8 @@
 
   /**
    * Places the popup under its button, or above it when the space below is too small. Its edges
-   * follow the content box of the card that holds the button, and the caret points at the
-   * middle of the button.
+   * follow the content box of the card that holds the button, unless that box is too narrow.
+   * The caret points at the middle of the button.
    */
   function place() {
     if (button === undefined || popup === undefined) {
@@ -55,15 +60,31 @@
     const card = button.closest<HTMLElement>("[data-popup-edge]") ?? button;
     const cardBox = card.getBoundingClientRect();
     const style = getComputedStyle(card);
-    const left = cardBox.left + (parseFloat(style.paddingLeft) || 0);
-    const width = cardBox.width - (parseFloat(style.paddingLeft) || 0) - (parseFloat(style.paddingRight) || 0);
+    const contentLeft = cardBox.left + (parseFloat(style.paddingLeft) || 0);
+    const contentWidth =
+      cardBox.width - (parseFloat(style.paddingLeft) || 0) - (parseFloat(style.paddingRight) || 0);
+    // On a phone the card is narrow, so the popup grows to `minimumWidth` and stays on the screen.
+    const width = Math.min(innerWidth - 2 * screenMargin, Math.max(contentWidth, minimumWidth));
+    const left = Math.max(screenMargin, Math.min(contentLeft, innerWidth - screenMargin - width));
     popup.style.width = `${width}px`;
-    const height = popup.getBoundingClientRect().height;
+    // The height ignores the grow animation, which scales the popup while it opens.
+    const height = popup.offsetHeight;
     const fitsBelow = anchor.bottom + gap + height <= innerHeight - 8;
     side = fitsBelow ? "below" : "above";
+    const top = fitsBelow ? anchor.bottom + gap : Math.max(8, anchor.top - gap - height);
     popup.style.left = `${left}px`;
-    popup.style.top = `${fitsBelow ? anchor.bottom + gap : Math.max(8, anchor.top - gap - height)}px`;
+    popup.style.top = `${top}px`;
     caretLeft = Math.max(16, Math.min(anchor.left + anchor.width / 2 - left - 6, width - 28));
+  }
+
+  /** The animation that grows the popup out of its button or shrinks it back into it. */
+  let growth: Animation | null = null;
+
+  /** Grows the popup out of its button when it opens, and shrinks it back when it closes. */
+  function playGrowth(direction: "in" | "out") {
+    growth?.cancel();
+    growth =
+      button === undefined || popup === undefined ? null : playEmerge(popup, button, direction);
   }
 
   // The popup drifts away from its button when the page moves, so it closes then.
@@ -116,6 +137,7 @@
     if (open) {
       place();
     }
+    playGrowth(open ? "in" : "out");
   }}
 >
   <div class="heading">
@@ -213,6 +235,16 @@
     border-radius: var(--radius);
     background: var(--color-surface);
     color: var(--color-text);
+    /* The popup stays on the screen while it shrinks back into its button, see `playGrowth`. */
+    transition:
+      overlay 320ms allow-discrete,
+      display 320ms allow-discrete;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .popup {
+      transition: none;
+    }
   }
 
   /* The caret is a rotated square that shares the border of the popup. */

@@ -1,6 +1,7 @@
 <script lang="ts">
   // The setup screen: who travels, and the preferences that hold for the whole trip. Fields the
   // backend does not read stay hidden until they have an effect.
+  import { confirmPress } from "../confirm-press";
   import type { Traveller, TravellerId, TripEdit } from "../bindings";
   import { blankTraveller } from "../traveller";
   import { itineraryRows } from "../itinerary";
@@ -74,6 +75,7 @@
               type="button"
               class="icon-button danger-hover"
               aria-label="Remove traveller"
+              {@attach confirmPress("Press again to remove")}
               title="Remove traveller"
               onclick={() => onDeleteTraveller(traveller.id)}
             >
@@ -155,5 +157,12 @@
   .empty {
     margin: 0;
     color: var(--color-text-muted);
+  }
+
+  /* A phone: one column, which scrolls as a whole. */
+  @media (max-width: 719px) {
+    .setup {
+      grid-template-columns: minmax(0, 1fr);
+    }
   }
 </style>

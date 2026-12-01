@@ -1,6 +1,12 @@
+<script lang="ts" module>
+  /** The side of a place on which a new place goes. */
+  export type InsertionSide = "before" | "after";
+</script>
+
 <script lang="ts">
   // One place of the itinerary. The closed card is one line with the name, the dates and the
   // stay. The open card adds the settings of the place.
+  import { confirmPress } from "../confirm-press";
   import type {
     PlaceStay,
     PlaceWindowOverride,
@@ -18,14 +24,15 @@
     stayLabel,
     stayNights,
   } from "../itinerary";
-  import { expandTransition, rowEnter, rowExit } from "../motion";
+  import { stackIn, stackOut, unfold, type StackEntrance } from "../motion";
   import Icon from "./Icon.svelte";
   import TimeWindowOverrideField from "./TimeWindowOverrideField.svelte";
-  import { fly, slide } from "svelte/transition";
+  import type { Snippet } from "svelte";
 
   let {
     row,
     index,
+    placeCount,
     lineAbove,
     lineBelow,
     selected,
@@ -36,10 +43,17 @@
     onReorder,
     draggedIndex = null,
     onDragChange,
-    enterDelay,
+    touchDropIndex = null,
+    onTouchDropChange,
+    onInsert,
+    insertionSide = null,
+    insertionSearch,
+    entrance,
   }: {
     row: PlaceRow;
     index: number;
+    /** The number of places in the itinerary, which decides whether the place can move down. */
+    placeCount: number;
     /** The leg that arrives here, whose colour draws the spine above the glyph. */
     lineAbove: LegLine | null;
     /** The leg that leaves here, whose colour draws the spine below the glyph. */
@@ -57,8 +71,18 @@
     draggedIndex?: number | null;
     /** Reports the start and end of dragging this row. */
     onDragChange?: (draggedIndex: number | null) => void;
-    /** Staggers the enter transition of the rows of a freshly opened trip. */
-    enterDelay: number;
+    /** The index of the row under the finger during a touch drag, or `null`. */
+    touchDropIndex?: number | null;
+    /** Reports the row under the finger during a touch drag of this row. */
+    onTouchDropChange?: (dropIndex: number | null) => void;
+    /** Opens the search for a new place on one side of this place, or closes it. */
+    onInsert?: (side: InsertionSide) => void;
+    /** The side of this place on which the open search adds a place, or `null`. */
+    insertionSide?: InsertionSide | null;
+    /** The search for the new place, which exists while the search is open. */
+    insertionSearch?: Snippet;
+    /** How the row enters the list, see `stackIn`. */
+    entrance: StackEntrance;
   } = $props();
 
   /** Whether the settings of the place are open. */
@@ -66,7 +90,7 @@
   let dropTarget = $state(false);
   // A place dragged down lands after this row, and one dragged up lands before it.
   const dropPosition = $derived(
-    !dropTarget || draggedIndex === null || draggedIndex === index
+    !(dropTarget || touchDropIndex === index) || draggedIndex === null || draggedIndex === index
       ? null
       : draggedIndex < index
         ? "after"
@@ -120,6 +144,149 @@
     onEdit?.({ SetPlaceWindowOverride: { place_id: placeId, window_override: windowOverride } });
   }
 
+  /** The sides of the card that have a button for adding a place. */
+  const insertionSides: InsertionSide[] = ["before", "after"];
+
+  /**
+   * Whether the main pointer is a finger. The browser then starts a drag only after a long press,
+   * which also selects text, so the row is not draggable and the grip starts a touch drag.
+   */
+  const coarsePointer = typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
+
+  /** Changes the name of the place. An empty name keeps the old one. */
+  function renamePlace(field: HTMLInputElement) {
+    const name = field.value.trim();
+    if (name === "") {
+      field.value = row.place.name;
+    } else if (name !== row.place.name) {
+      onEdit?.({ RenamePlace: { place_id: placeId, name } });
+    }
+  }
+
+  /** The state of a touch drag of this row, which starts on the grip. See `coarsePointer`. */
+  let touchDrag: {
+    pointerId: number;
+    startY: number;
+    lastY: number;
+    scroller: HTMLElement | null;
+    startScrollTop: number;
+    frame: number;
+  } | null = $state(null);
+  /** The distance in pixels by which the dragged row follows the finger. */
+  let touchOffset = $state(0);
+  let rowElement: HTMLLIElement | undefined = $state();
+
+  /** The nearest ancestor of the row that scrolls, which scrolls when the finger is at its edge. */
+  function scrollingAncestor(element: HTMLElement): HTMLElement | null {
+    for (let parent = element.parentElement; parent !== null; parent = parent.parentElement) {
+      const overflow = getComputedStyle(parent).overflowY;
+      if ((overflow === "auto" || overflow === "scroll") && parent.scrollHeight > parent.clientHeight) {
+        return parent;
+      }
+    }
+    return document.scrollingElement as HTMLElement | null;
+  }
+
+  /** The index of the place row under a point, or `null` when the point is outside the list. */
+  function placeIndexAt(clientX: number, clientY: number): number | null {
+    const rowUnderPoint = document.elementFromPoint(clientX, clientY)?.closest(".place-row");
+    const indexText = rowUnderPoint?.getAttribute("data-index");
+    return indexText === undefined || indexText === null ? null : Number(indexText);
+  }
+
+  /**
+   * Moves the dragged row to the finger and marks the row where the place will land. Between two
+   * place rows, such as over a leg, the last marked row stays marked.
+   */
+  function followTouch(clientX: number) {
+    if (touchDrag === null) {
+      return;
+    }
+    const scrolled = (touchDrag.scroller?.scrollTop ?? 0) - touchDrag.startScrollTop;
+    touchOffset = touchDrag.lastY - touchDrag.startY + scrolled;
+    // The dragged row is under the finger, so the hit test skips it for one moment.
+    if (rowElement !== undefined) {
+      rowElement.style.pointerEvents = "none";
+    }
+    const dropIndex = placeIndexAt(clientX, touchDrag.lastY);
+    if (rowElement !== undefined) {
+      rowElement.style.pointerEvents = "";
+    }
+    if (dropIndex !== null) {
+      onTouchDropChange?.(dropIndex);
+    }
+  }
+
+  /** Scrolls the list while the finger is near its top or bottom edge. */
+  function scrollNearEdge(clientX: number) {
+    if (touchDrag === null || touchDrag.scroller === null) {
+      return;
+    }
+    const edgeSize = 48;
+    const bounds =
+      touchDrag.scroller === document.scrollingElement
+        ? { top: 0, bottom: innerHeight }
+        : touchDrag.scroller.getBoundingClientRect();
+    const step =
+      touchDrag.lastY < bounds.top + edgeSize
+        ? -8
+        : touchDrag.lastY > bounds.bottom - edgeSize
+          ? 8
+          : 0;
+    if (step !== 0) {
+      touchDrag.scroller.scrollTop += step;
+      followTouch(clientX);
+    }
+    touchDrag.frame = requestAnimationFrame(() => scrollNearEdge(clientX));
+  }
+
+  function startTouchDrag(event: PointerEvent) {
+    if (event.pointerType === "mouse" || onReorder === undefined || rowElement === undefined) {
+      return;
+    }
+    event.preventDefault();
+    (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+    const scroller = scrollingAncestor(rowElement);
+    touchDrag = {
+      pointerId: event.pointerId,
+      startY: event.clientY,
+      lastY: event.clientY,
+      scroller,
+      startScrollTop: scroller?.scrollTop ?? 0,
+      frame: 0,
+    };
+    touchOffset = 0;
+    onDragChange?.(index);
+    onTouchDropChange?.(index);
+    touchDrag.frame = requestAnimationFrame(() => scrollNearEdge(event.clientX));
+  }
+
+  function moveTouchDrag(event: PointerEvent) {
+    if (touchDrag === null || event.pointerId !== touchDrag.pointerId) {
+      return;
+    }
+    touchDrag.lastY = event.clientY;
+    cancelAnimationFrame(touchDrag.frame);
+    followTouch(event.clientX);
+    touchDrag.frame = requestAnimationFrame(() => scrollNearEdge(event.clientX));
+  }
+
+  /** Ends a touch drag. The place moves only when the drag ends on another row. */
+  function endTouchDrag(event: PointerEvent, dropped: boolean) {
+    if (touchDrag === null || event.pointerId !== touchDrag.pointerId) {
+      return;
+    }
+    cancelAnimationFrame(touchDrag.frame);
+    const dropIndex = touchDropIndex;
+    touchDrag = null;
+    touchOffset = 0;
+    onTouchDropChange?.(null);
+    onDragChange?.(null);
+    if (dropped && dropIndex !== null && dropIndex !== index) {
+      onReorder?.(placeId, dropIndex);
+    }
+  }
+
   function dropPlace(event: DragEvent) {
     event.preventDefault();
     dropTarget = false;
@@ -131,13 +298,17 @@
 </script>
 
 <li
+  bind:this={rowElement}
   class="place-row"
+  class:touch-dragged={touchDrag !== null}
+  style:transform={touchDrag === null ? undefined : `translateY(${touchOffset}px)`}
+  data-index={index}
   class:drop-before={dropPosition === "before"}
   class:drop-after={dropPosition === "after"}
   class:selected
-  draggable={onReorder !== undefined}
-  in:fly={rowEnter(enterDelay)}
-  out:fly={rowExit()}
+  draggable={onReorder !== undefined && !coarsePointer}
+  in:stackIn|global={entrance}
+  out:stackOut
   ondragstart={(event) => {
     event.dataTransfer?.setData("text/plain", String(placeId));
     onDragChange?.(index);
@@ -169,11 +340,45 @@
       ></div>
     {/if}
   </div>
-  <div class="place-card">
+  {#if insertionSide === "before"}
+    <div class="insertion before" transition:unfold={{ contentFrom: 0.8 }}>
+      {@render insertionSearch?.()}
+    </div>
+    {#if lineAbove !== null}
+      <div class="spine-fill before" aria-hidden="true">
+        <div class="line" class:night={lineAbove.night} style:--line-colour={lineAbove.colour}></div>
+      </div>
+    {/if}
+  {/if}
+  <div class="place-card" class:ticket={!(expanded && hasSettings)}>
+    {#if onInsert !== undefined}
+      {#each insertionSides as side (side)}
+        <button
+          type="button"
+          class={`add-place ${side}`}
+          class:on={insertionSide === side}
+          aria-pressed={insertionSide === side}
+          aria-label={`Add a place ${side} ${row.place.name}`}
+          title={`Add a place ${side} ${row.place.name}`}
+          onclick={() => onInsert?.(side)}
+        >
+          <Icon name="plus" size={12} />
+        </button>
+      {/each}
+    {/if}
     <div class="head">
       {#if onReorder !== undefined}
-        <!-- The grip shows that the whole row can be dragged to another position. -->
-        <span class="grip" title="Drag to move this place in the route" aria-hidden="true">
+        <!-- The grip shows that the row can be dragged to another position. On a touch screen,
+             only the grip starts a drag. -->
+        <span
+          class="grip"
+          title="Drag to move this place in the route"
+          aria-hidden="true"
+          onpointerdown={startTouchDrag}
+          onpointermove={moveTouchDrag}
+          onpointerup={(event) => endTouchDrag(event, true)}
+          onpointercancel={(event) => endTouchDrag(event, false)}
+        >
           <Icon name="grip" />
         </span>
       {/if}
@@ -210,8 +415,24 @@
     </div>
 
     {#if expanded && hasSettings}
-      <div class="settings" id={`place-settings-${placeId}`} transition:slide={expandTransition()}>
+      <div class="settings perforation" id={`place-settings-${placeId}`} transition:unfold>
         <div class="fields">
+          {#if onEdit !== undefined}
+            <label class="field">
+              <span class="label">Name</span>
+              <input
+                class="name-field"
+                type="text"
+                value={row.place.name}
+                onchange={(event) => renamePlace(event.currentTarget)}
+                onkeydown={(event) => {
+                  if (event.key === "Enter") {
+                    event.currentTarget.blur();
+                  }
+                }}
+              />
+            </label>
+          {/if}
           {#if row.stay !== null}
             <label class="field">
               <span class="label">Stay</span>
@@ -275,10 +496,37 @@
               Stations within {formatDistance(row.place.station_search_radius)}. Drag the ring on the map to
               change it.
             </p>
+            <!-- The buttons move the place by one position, which is easier than a drag on a
+                 small touch screen. -->
+            {#if onReorder !== undefined}
+              <span class="move-buttons">
+                <button
+                  type="button"
+                  class="icon-button"
+                  aria-label="Move place up"
+                  title="Move place up"
+                  disabled={index === 0}
+                  onclick={() => onReorder?.(placeId, index - 1)}
+                >
+                  <Icon name="chevron" turned />
+                </button>
+                <button
+                  type="button"
+                  class="icon-button"
+                  aria-label="Move place down"
+                  title="Move place down"
+                  disabled={index === placeCount - 1}
+                  onclick={() => onReorder?.(placeId, index + 1)}
+                >
+                  <Icon name="chevron" />
+                </button>
+              </span>
+            {/if}
             <button
               type="button"
               class="icon-button danger-hover"
               aria-label="Remove place"
+              {@attach confirmPress("Press again to remove")}
               title="Remove place"
               onclick={() => onEdit?.({ RemovePlace: placeId })}
             >
@@ -289,6 +537,16 @@
       </div>
     {/if}
   </div>
+  {#if insertionSide === "after"}
+    <div class="insertion after" transition:unfold={{ contentFrom: 0.8 }}>
+      {@render insertionSearch?.()}
+    </div>
+    {#if lineBelow !== null}
+      <div class="spine-fill after" aria-hidden="true">
+        <div class="line" class:night={lineBelow.night} style:--line-colour={lineBelow.colour}></div>
+      </div>
+    {/if}
+  {/if}
 </li>
 
 <style>
@@ -296,13 +554,64 @@
   .place-row {
     position: relative;
     display: grid;
-    grid-template-columns: 34px 1fr;
+    grid-template-columns: 34px minmax(0, 1fr);
     column-gap: var(--space-3);
     list-style: none;
   }
 
+  /* The spine, the card and the two search rows share the columns of the row. The search rows
+     have no height while their search is closed. */
   .spine {
     position: relative;
+    grid-column: 1;
+    grid-row: 2;
+  }
+
+  .place-card {
+    grid-column: 2;
+    grid-row: 2;
+  }
+
+  /* The side margin leaves room for the focus ring of the search, which a scrolling list clips. */
+  .insertion {
+    grid-column: 2;
+    margin: 0 2px var(--space-3);
+  }
+
+  .insertion.before {
+    grid-row: 1;
+  }
+
+  .insertion.after {
+    grid-row: 3;
+  }
+
+  /* The line of the leg continues beside an open search, because the new place goes there. */
+  .spine-fill {
+    position: relative;
+    grid-column: 1;
+  }
+
+  .spine-fill.before {
+    grid-row: 1;
+  }
+
+  .spine-fill.after {
+    grid-row: 3;
+  }
+
+  .spine-fill .line {
+    top: 0;
+    bottom: 0;
+    background: var(--line-colour);
+  }
+
+  .spine-fill .line.night {
+    background: repeating-linear-gradient(
+      to bottom,
+      var(--line-colour) 0 8px,
+      transparent 8px 13px
+    );
   }
 
   .line {
@@ -353,6 +662,7 @@
   }
 
   .place-card {
+    position: relative;
     margin-bottom: var(--space-3);
     background: var(--color-surface);
     border: 1px solid var(--color-border);
@@ -361,6 +671,7 @@
   }
 
   .place-row.selected .place-card {
+    --ticket-edge: var(--color-accent);
     border-color: var(--color-accent);
     box-shadow: 0 0 0 1px var(--color-accent);
   }
@@ -410,12 +721,30 @@
     cursor: grab;
   }
 
+  /* The row that follows the finger during a touch drag is above the other rows. */
+  .place-row.touch-dragged {
+    z-index: 2;
+  }
+
+  .place-row.touch-dragged .place-card {
+    box-shadow: 0 8px 24px rgb(0 0 0 / 0.18);
+  }
+
   .title {
     display: flex;
     flex: 1;
     align-items: baseline;
     gap: var(--space-3);
     min-width: 0;
+  }
+
+  /* A narrow list, such as on a phone, has the dates under the name. */
+  @container itinerary (max-width: 480px) {
+    .title {
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 0;
+    }
   }
 
   .name {
@@ -442,7 +771,6 @@
     gap: var(--space-3);
     margin-top: var(--space-3);
     padding-top: var(--space-3);
-    border-top: 1px solid var(--color-border);
   }
 
   .fields {
@@ -467,6 +795,91 @@
     width: 3em;
   }
 
+  .field input.name-field {
+    flex: 1;
+    width: auto;
+    min-width: 8em;
+  }
+
+  /* A small round button on the top and bottom edge of the card adds a place on that side. It is
+     visible while the pointer is over the row or the card has focus. A touch screen has no hover,
+     so the buttons are always visible, but faint. */
+  .add-place {
+    position: absolute;
+    /* The button is centred without a transform, because the shared style of a pressed button
+       sets one and would move this button for as long as it is pressed. */
+    left: calc(50% - 10px);
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    min-height: 0;
+    padding: 0;
+    border-radius: 50%;
+    color: var(--color-text-muted);
+    background: var(--color-surface);
+    border: 1px solid var(--color-border);
+    opacity: 0;
+    transition: opacity 130ms ease;
+  }
+
+  .add-place:active:not(:disabled) {
+    transform: none;
+  }
+
+  .add-place.before {
+    top: -10px;
+  }
+
+  .add-place.after {
+    bottom: -10px;
+  }
+
+  /* The visible circle is small, but the area that takes a tap is 32 pixels wide. */
+  .add-place::before {
+    content: "";
+    position: absolute;
+    inset: -6px;
+  }
+
+  .place-row:hover .add-place,
+  .add-place:focus-visible,
+  .add-place.on {
+    opacity: 1;
+  }
+
+  .place-card .add-place:hover,
+  .place-card .add-place.on {
+    color: var(--color-accent);
+    border-color: var(--color-accent);
+  }
+
+  /* The button grows for a moment when its search opens, then returns to its size. */
+  .place-card .add-place.on {
+    background: color-mix(in srgb, var(--color-accent) 12%, var(--color-surface));
+    animation: add-place-pulse 300ms ease-out;
+  }
+
+  @keyframes add-place-pulse {
+    50% {
+      transform: scale(1.35);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .place-card .add-place.on {
+      animation: none;
+    }
+  }
+
+  @media (hover: none) {
+    .add-place {
+      opacity: 0.7;
+    }
+  }
+
   .hint {
     color: var(--color-text-muted);
   }
@@ -482,5 +895,36 @@
     margin: 0;
     color: var(--color-text-muted);
     font-size: var(--text-small);
+  }
+
+  .move-buttons {
+    display: none;
+    gap: var(--space-2);
+    margin-left: auto;
+  }
+
+  /* A touch screen. The grip is the handle of a touch drag, so it is larger and the browser
+     does not scroll or select text when a finger moves on it. The other words on the closed card
+     are not selected by a long press either. */
+  @media (pointer: coarse) {
+    .move-buttons {
+      display: flex;
+    }
+
+    .grip {
+      align-self: stretch;
+      align-items: center;
+      padding: 0 4px 0 var(--space-2);
+      margin-left: calc(-1 * var(--space-4));
+      margin-block: calc(-1 * var(--space-3));
+      opacity: 1;
+      touch-action: none;
+    }
+
+    .head {
+      -webkit-user-select: none;
+      user-select: none;
+      -webkit-touch-callout: none;
+    }
   }
 </style>
