@@ -104,6 +104,8 @@ npm run check
 npm test
 ```
 
+The builder compiles DuckDB from source, which takes about 15 minutes on a cold build. CI links the prebuilt library instead. To do the same locally, add `--no-default-features` and set `DUCKDB_DOWNLOAD_LIB=1`, for example `DUCKDB_DOWNLOAD_LIB=1 cargo test -p btt-builder --no-default-features`.
+
 ### Code structure
 
 The Rust code is a workspace of small crates, and the frontend is an npm workspace of three packages.
