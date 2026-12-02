@@ -30,7 +30,7 @@ console_error_panic_hook = "0.1.7"
 futures-channel = { version = "0.3.31", default-features = false, features = ["std"] }
 futures-util = { version = "0.3.31", default-features = false, features = ["alloc"] }
 flate2 = { version = "1.1.10", default-features = false, features = ["rust_backend"] }
-duckdb = { version = "1.10505.0", features = ["bundled", "json", "parquet"] }
+duckdb = { version = "1.10505.0" }
 gloo-timers = "0.3.0"
 governor = "0.10.4"
 memmap2 = "0.9.11"

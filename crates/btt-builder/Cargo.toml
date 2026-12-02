@@ -7,6 +7,14 @@ rust-version.workspace = true
 publish.workspace = true
 license-file.workspace = true
 
+[features]
+default = ["bundled"]
+# Compiles DuckDB from source, which takes about 15 minutes. Without this feature the crate links
+# a prebuilt `libduckdb` that has the JSON and Parquet extensions built in. The action
+# `.github/actions/prebuilt-duckdb` downloads the library for CI. Locally, the variable
+# `DUCKDB_DOWNLOAD_LIB=1` makes the build script download it.
+bundled = ["duckdb/bundled", "duckdb/json", "duckdb/parquet"]
+
 [dependencies]
 btt-model.workspace = true
 btt-timetable.workspace = true

@@ -65,9 +65,12 @@ jobs:
                 touch "build-cache/output/$tag.bundle"
               done
 
+      # The builder links the prebuilt DuckDB library, as the checks of `ci.yml` do. The `bundled`
+      # feature would compile DuckDB from source and take about 15 minutes more on a cold cache.
+      - uses: ./.github/actions/prebuilt-duckdb
       - name: Build the bundle
         run: |
-          cargo run --release -p btt-builder -- \
+          cargo run --release -p btt-builder --no-default-features -- \
             --memory-limit 8GB \
             --download-base-url "https://github.com/$GITHUB_REPOSITORY/releases/download"
 
