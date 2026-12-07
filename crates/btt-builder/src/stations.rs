@@ -56,9 +56,12 @@ pub fn match_stations(
         .display()
         .to_string()
         .replace('\\', "/");
+    // Some rows of the Trainline file have no field for the last column. `null_padding` reads
+    // the missing fields as NULL instead of failing the build.
     database.run(&format!(
         "CREATE TABLE trainline_raw AS
-         SELECT * FROM read_csv({}, delim = ';', header = true, all_varchar = true, quote = '\"');
+         SELECT * FROM read_csv({}, delim = ';', header = true, all_varchar = true, quote = '\"',
+                                null_padding = true);
          SET VARIABLE stopword_pattern = {};
          SET VARIABLE match_radius_meters = {MATCH_RADIUS_METERS};
          SET VARIABLE code_match_radius_meters = {CODE_MATCH_RADIUS_METERS};
