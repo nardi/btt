@@ -1,0 +1,24 @@
+name: Tauri libraries
+description: Installs the system libraries that Tauri needs on Linux, with the downloaded packages stored in the Actions cache.
+runs:
+  using: composite
+  steps:
+    # The key contains the week and the Ubuntu release. The mirror removes old package versions,
+    # so a cache from an earlier week is only a starting point, and `apt-get` downloads the
+    # packages that changed.
+    - id: key
+      shell: bash
+      run: echo "key=tauri-libraries-$(lsb_release -rs)-$RUNNER_ARCH-$(date +%G-%V)" >> "$GITHUB_OUTPUT"
+    - uses: actions/cache@v4
+      with:
+        path: ~/apt-archives/*.deb
+        key: ${{ steps.key.outputs.key }}
+        restore-keys: tauri-libraries-
+    - shell: bash
+      run: |
+        mkdir -p "$HOME/apt-archives/partial"
+        sudo apt-get update
+        sudo apt-get install -y \
+          -o Dir::Cache::Archives="$HOME/apt-archives" \
+          -o APT::Keep-Downloaded-Packages=true \
+          libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
