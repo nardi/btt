@@ -82,12 +82,40 @@ pub enum TransferTimeSetting {
 }
 
 /// The day on which tickets are assumed to be bought, which decides the booking window.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
+///
+/// The reader also accepts the form that `.btt` files of snapshot version 2 have. There the
+/// field was an optional date, so `null` reads as `Today` and a date string reads as `On`.
+/// Stored trips do not need this, because their migration rewrites the field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Type)]
 pub enum PurchaseDate {
     /// The tickets are bought on the day of the lookup.
     Today,
     /// The tickets are bought on this day.
     On(NaiveDate),
+}
+
+impl<'de> Deserialize<'de> for PurchaseDate {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        /// The current form of the field.
+        #[derive(Deserialize)]
+        enum Current {
+            Today,
+            On(NaiveDate),
+        }
+
+        /// Either form of the field. The untagged enum tries the current form first.
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Stored {
+            Current(Current),
+            Version2(Option<NaiveDate>),
+        }
+
+        Ok(match Stored::deserialize(deserializer)? {
+            Stored::Current(Current::Today) | Stored::Version2(None) => Self::Today,
+            Stored::Current(Current::On(date)) | Stored::Version2(Some(date)) => Self::On(date),
+        })
+    }
 }
 
 /// How tickets for the trip are chosen. The options are independent switches.
