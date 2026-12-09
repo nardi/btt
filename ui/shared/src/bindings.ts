@@ -1159,7 +1159,13 @@ export type ProblemReportView = {
 	map_zoom: number | null,
 };
 
-/**  The day on which tickets are assumed to be bought, which decides the booking window. */
+/**
+ *  The day on which tickets are assumed to be bought, which decides the booking window.
+ * 
+ *  The reader also accepts the form that `.btt` files of snapshot version 2 have. There the
+ *  field was an optional date, so `null` reads as `Today` and a date string reads as `On`.
+ *  Stored trips do not need this, because their migration rewrites the field.
+ */
 export type PurchaseDate = 
 /**  The tickets are bought on the day of the lookup. */
 "Today" | 
