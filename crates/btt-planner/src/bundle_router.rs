@@ -27,7 +27,7 @@ use smol_str::SmolStr;
 
 mod fare_samples;
 
-pub use fare_samples::FareSampleRide;
+pub use fare_samples::{FareSampleDesign, FareSampleRide, StationPairCount};
 
 use crate::chain::{ChainJourney, ChainStay, chain_through_costs};
 use crate::cost_model::LegCostModel;

@@ -95,7 +95,7 @@ pub async fn look_up(
 }
 
 /// Returns the name of a booking site for price sources.
-fn site_name(site: BookingSite) -> &'static str {
+pub fn site_name(site: BookingSite) -> &'static str {
     match site {
         BookingSite::Sbb => "SBB booking site",
         BookingSite::Db => "DB booking site",
