@@ -5,7 +5,12 @@ use super::*;
 
 /// The model at its prior, without the seed observations.
 fn prior_model() -> PriceModel {
-    PriceModel::from_files(crate::PRICE_MODEL_TOML, crate::OPERATORS_TOML).unwrap()
+    PriceModel::from_files(
+        crate::PRICE_MODEL_TOML,
+        crate::OPERATORS_TOML,
+        crate::TARIFFS_TOML,
+    )
+    .unwrap()
 }
 
 /// Returns a day of 2026 by its number in the year.
@@ -157,7 +162,8 @@ fn the_shape_carries_over_to_a_country_with_one_kind_observed() {
 #[test]
 fn many_observations_on_one_day_do_not_age_the_others() {
     let mut model = prior_model();
-    let rare = ride("pkp-intercity", "TLK", "PL", "PL", 300.0);
+    // No band tariff covers this category, so a live price changes its median.
+    let rare = ride("pkp-intercity", "EIC", "PL", "PL", 300.0);
     model.observe(&observation(&rare, median(&model, &rare) * 2.0, day(20)));
     let learned = median(&model, &rare);
     // Prices of another operator that match the model exactly change no mean, and on the same
@@ -174,7 +180,8 @@ fn many_observations_on_one_day_do_not_age_the_others() {
 #[test]
 fn forgetting_follows_the_days_that_pass() {
     let mut model = prior_model();
-    let rare = ride("pkp-intercity", "TLK", "PL", "PL", 300.0);
+    // No band tariff covers this category, so a live price changes its median.
+    let rare = ride("pkp-intercity", "EIC", "PL", "PL", 300.0);
     let prior = median(&model, &rare);
     for _ in 0..10 {
         model.observe(&observation(&rare, prior * 2.0, day(1)));
@@ -597,4 +604,40 @@ fn an_observation_without_a_fare_kind_has_an_unknown_kind() {
     line.as_object_mut().unwrap().remove("fare_kind");
     let observation: PriceObservation = serde_json::from_value(line).unwrap();
     assert_eq!(observation.fare_kind, FareKind::Unknown);
+}
+
+#[test]
+fn a_band_tariff_sets_the_estimate_of_a_fixed_fare() {
+    let mut model = prior_model();
+    // The basic tariff of Koleje Wielkopolskie has 29.70 zloty for 91 to 100 km.
+    let covered = ride(
+        "koleje-wielkopolskie",
+        "Koleje Wielkopolskie",
+        "PL",
+        "PL",
+        95.0,
+    );
+    let rates = crate::tariff::exchange_rates(crate::TARIFFS_TOML).unwrap();
+    let euro = 29.7 * rates.pln_to_eur;
+    // Live prices without station names change the noise and leave the median at the band price.
+    for price in [euro, 2.0 * euro] {
+        assert!(model.observe(&observation(&covered, price, day(1))));
+        let estimate = model.estimate(&[covered]).unwrap();
+        assert_eq!(estimate.basis, EstimateBasis::BandTariff);
+        assert!((estimate.median / euro - 1.0).abs() < 1e-9);
+    }
+    assert_eq!(model.observation_count(), 2);
+}
+
+#[test]
+fn a_run_without_a_covering_band_tariff_uses_the_terms() {
+    let abroad = ride(
+        "koleje-wielkopolskie",
+        "Koleje Wielkopolskie",
+        "PL",
+        "DE",
+        95.0,
+    );
+    let estimate = prior_model().estimate(&[abroad]).unwrap();
+    assert_eq!(estimate.basis, EstimateBasis::Terms);
 }
