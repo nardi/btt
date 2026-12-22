@@ -95,6 +95,9 @@ pub struct FeedConfig {
     pub station_code_prefix: String,
     /// How to read category and number of a train.
     pub train_label: TrainLabelRule,
+    /// The fields of `trips.txt` whose values are wrong in this feed. The builder reads them as
+    /// unknown.
+    pub ignored_trip_fields: Vec<TripAvailabilityField>,
     /// Format of the feed file.
     pub format: FeedFormat,
     /// Where to download the feed when it isn't on the Transitous mirror, which only serves
@@ -108,6 +111,26 @@ pub struct FeedConfig {
     pub license: Option<String>,
     /// Where the license of the feed is published. Used together with `license`.
     pub license_url: Option<String>,
+}
+
+/// A field of `trips.txt` that says whether a train takes bikes or wheelchairs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TripAvailabilityField {
+    /// `bikes_allowed`.
+    BikesAllowed,
+    /// `wheelchair_accessible`.
+    WheelchairAccessible,
+}
+
+impl TripAvailabilityField {
+    /// Returns the name of the column in `trips.txt`.
+    pub const fn column_name(self) -> &'static str {
+        match self {
+            Self::BikesAllowed => "bikes_allowed",
+            Self::WheelchairAccessible => "wheelchair_accessible",
+        }
+    }
 }
 
 /// Format of a feed file.
@@ -235,6 +258,8 @@ struct FeedConfigFile {
     #[serde(default)]
     station_code_prefix: String,
     train_label: TrainLabelFile,
+    #[serde(default)]
+    ignored_trip_fields: Vec<TripAvailabilityField>,
     #[serde(default)]
     format: FeedFormat,
     source_url: Option<String>,
@@ -377,6 +402,7 @@ impl TryFrom<FeedConfigFile> for FeedConfig {
                 category_field: file.train_label.category_field,
                 category_pattern,
             },
+            ignored_trip_fields: file.ignored_trip_fields,
             format: file.format,
             source_url: file.source_url,
             netex_brand_names: file.netex_brand_names,
@@ -440,6 +466,25 @@ mod tests {
         assert_eq!(
             feed.license_url.as_deref(),
             Some("https://example.org/license")
+        );
+    }
+
+    #[test]
+    fn reads_the_ignored_trip_fields() {
+        let feed = feed(
+            r#"
+            mirror_name = "at_Test"
+            ignored_trip_fields = ["wheelchair_accessible"]
+            [train_label]
+            field = "trip_short_name"
+            pattern = '^(?<number>\d+)$'
+            category_field = "route_short_name"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(
+            feed.ignored_trip_fields,
+            [TripAvailabilityField::WheelchairAccessible]
         );
     }
 

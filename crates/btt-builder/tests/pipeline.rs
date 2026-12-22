@@ -805,3 +805,46 @@ fn bike_and_wheelchair_values_reach_the_bundle() {
         Availability::Unknown
     );
 }
+
+#[test]
+fn an_ignored_trip_field_stays_unknown_in_the_bundle() {
+    let feed = with_files(
+        FEED_A,
+        &[(
+            "trips.txt",
+            "route_id,service_id,trip_id,trip_short_name,bikes_allowed,wheelchair_accessible\n\
+             ice,daily,ice-105,0105,2,2\n\
+             regional,daily,rb-1,4711,2,2\n\
+             bus,daily,bus-1,1,2,2\n",
+        )],
+    );
+    let config = CONFIG.replace(
+        "mirror_name = \"de_TestA\"\n",
+        "mirror_name = \"de_TestA\"\nignored_trip_fields = [\"wheelchair_accessible\"]\n",
+    );
+    let outcome = run_fixture_pipeline(
+        "pipeline_ignored_field",
+        &config,
+        &[
+            FixtureFeed {
+                files: &feed,
+                country_file_name: "de.json",
+                country_config: TRANSITOUS_DE,
+            },
+            FixtureFeed {
+                files: FEED_B,
+                country_file_name: "at.json",
+                country_config: TRANSITOUS_AT,
+            },
+        ],
+        TRAINLINE_STATIONS,
+    );
+    let bundle = LoadedTimetableBundle::from_bundle(&outcome.bundle).unwrap();
+    // The bike value of the same trip still reaches the bundle.
+    let regional = BundleTripIndex(bundle.route(RaptorRouteIndex(0)).first_trip_index);
+    assert_eq!(bundle.trip_bike_carriage(regional), Availability::No);
+    assert_eq!(
+        bundle.trip_wheelchair_access(regional),
+        Availability::Unknown
+    );
+}

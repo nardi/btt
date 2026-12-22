@@ -53,6 +53,9 @@ category_field = "route_short_name"
 [[feed]]
 mirror_name = "at_Railway-Current-Reference-Data-2026"
 # Platforms carry their station as parent_station, such as Pat:44:46500.
+# The feed marks every trip as not wheelchair accessible, Railjets included, so the value says
+# nothing about a train.
+ignored_trip_fields = ["wheelchair_accessible"]
 [feed.train_label]
 field = "trip_short_name"
 pattern = '^(?<category>[A-Za-z]+)\s*(?<number>\d+)$'

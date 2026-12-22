@@ -3,7 +3,7 @@
 use chrono::NaiveDate;
 
 use crate::BuildError;
-use crate::config::{FeedConfig, FeedStationCodeScheme, StationKeyRule};
+use crate::config::{FeedConfig, FeedStationCodeScheme, StationKeyRule, TripAvailabilityField};
 use crate::database::{WorkDatabase, sql_string};
 use crate::feed_archive::{FeedArchive, column_or_null};
 
@@ -43,6 +43,14 @@ pub fn load_feed(
     let agency_columns = archive.columns("agency.txt")?;
     let route_columns = archive.columns("routes.txt")?;
     let trip_columns = archive.columns("trips.txt")?;
+    // An ignored field reads like a column that the feed does not have.
+    let availability_column = |field: TripAvailabilityField| {
+        if feed.ignored_trip_fields.contains(&field) {
+            "NULL".to_owned()
+        } else {
+            column_or_null(&trip_columns, field.column_name())
+        }
+    };
     let stop_time_columns = archive.columns("stop_times.txt")?;
     let stop_columns = archive.columns("stops.txt")?;
 
@@ -73,8 +81,8 @@ pub fn load_feed(
         routes = csv("routes.txt")?,
         trip_short_name = column_or_null(&trip_columns, "trip_short_name"),
         trip_headsign = column_or_null(&trip_columns, "trip_headsign"),
-        bikes_allowed = column_or_null(&trip_columns, "bikes_allowed"),
-        wheelchair_accessible = column_or_null(&trip_columns, "wheelchair_accessible"),
+        bikes_allowed = availability_column(TripAvailabilityField::BikesAllowed),
+        wheelchair_accessible = availability_column(TripAvailabilityField::WheelchairAccessible),
         trips = csv("trips.txt")?,
     ))?;
 
