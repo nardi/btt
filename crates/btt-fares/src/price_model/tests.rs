@@ -630,6 +630,24 @@ fn a_band_tariff_sets_the_estimate_of_a_fixed_fare() {
 }
 
 #[test]
+fn a_live_price_of_a_covered_run_changes_the_price_table() {
+    let mut model = prior_model();
+    let covered = ride("polregio", "R", "PL", "PL", 100.0);
+    assert_eq!(
+        model.estimate(&[covered]).unwrap().basis,
+        EstimateBasis::BandTariff
+    );
+    let row_constant =
+        |model: &PriceModel| model.route_row("polregio", "R", false, Some("PL")).constant;
+    let before = row_constant(&model);
+    for day_number in 1..=5 {
+        model.observe(&observation(&covered, 60.0, day(day_number)));
+    }
+    let after = row_constant(&model);
+    assert!(after > before + 0.5, "{before} and {after}");
+}
+
+#[test]
 fn a_run_without_a_covering_band_tariff_uses_the_terms() {
     let abroad = ride(
         "koleje-wielkopolskie",

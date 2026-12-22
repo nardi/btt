@@ -476,12 +476,8 @@ impl PriceModel {
         }
     }
 
-    /// Returns the terms of a run with their values. A run with a band price has no terms,
-    /// because the band price replaces them.
+    /// Returns the terms of a run with their values.
     fn features_of(&self, summary: &RunSummary<'_>) -> Vec<(Feature, f64)> {
-        if summary.band_log_price.is_some() {
-            return Vec::new();
-        }
         let shift = self.config.shift_kilometres(summary.country.as_deref());
         let distance = ((summary.kilometres.max(0.0) + shift)
             / (self.config.reference_kilometres + shift))
@@ -570,10 +566,19 @@ impl PriceModel {
             .map_or(0, |&index| self.observation_counts[index])
     }
 
-    /// Estimates the log price of a run from the weights alone, without the live prices of other
-    /// runs, or returns `None` for an empty run.
+    /// Estimates the log price of a run without the live prices of other runs, or returns `None`
+    /// for an empty run. The mean is the band price, or comes from the weights when no band
+    /// tariff covers the run.
     fn log_estimate<'a>(&self, rides: &[RideFacts<'a>]) -> Option<LogEstimate<'a>> {
         let summary = self.run_summary(rides)?;
+        if let Some(band_log_price) = summary.band_log_price {
+            return Some(LogEstimate {
+                mean: band_log_price,
+                parameter_variance: 0.0,
+                noise_variance: self.noise_variance(&summary),
+                summary,
+            });
+        }
         let mut known = Vec::new();
         let mut prior_mean = 0.0;
         let mut prior_variance = 0.0;
@@ -591,7 +596,7 @@ impl PriceModel {
         let (known_mean, known_variance) = self.posterior.moments(&known);
         let noise_variance = self.noise_variance(&summary);
         Some(LogEstimate {
-            mean: summary.band_log_price.unwrap_or(0.0) + known_mean + prior_mean,
+            mean: known_mean + prior_mean,
             parameter_variance: known_variance + prior_variance,
             noise_variance,
             summary,
@@ -848,11 +853,8 @@ impl PriceModel {
             .map(|(feature, value)| (self.index_of(feature), value))
             .collect();
         let log_price = euro.ln();
-        // The posterior holds the weights of the terms alone, so it learns from the part of the
-        // log price that the band price does not cover.
-        let target = log_price - summary.band_log_price.unwrap_or(0.0);
         let (predicted, parameter_variance) = self.posterior.moments(&sparse);
-        let residual = target - predicted;
+        let residual = log_price - predicted;
         // The largest squared residual that counts in full.
         let limit = self.config.outlier_limit.powi(2) * (noise_variance + parameter_variance);
         let squared_residual = residual * residual;
@@ -862,17 +864,26 @@ impl PriceModel {
         } else {
             noise_variance
         };
-        self.posterior.observe(&sparse, target, effective_variance);
-        // The noise learns from the residual after the update, which no longer carries the
+        // A price with a band price teaches the terms as well, because the rows of the price table
+        // of the search contain the terms and no band price.
+        self.posterior
+            .observe(&sparse, log_price, effective_variance);
+        // The noise of a run with a band price learns from the residual of that price. The noise of
+        // every other run learns from the residual after the update, which no longer carries the
         // error of a prior that the data have since corrected. That residual is smaller than the
         // noise by the share of the observation the weights took up, its leverage, so it is
         // scaled back up.
-        let (updated, updated_variance) = self.posterior.moments(&sparse);
-        let leverage = (updated_variance / effective_variance).min(0.95);
-        let noise_part = (target - updated).powi(2) / (1.0 - leverage);
+        let noise_part = if let Some(band_log_price) = summary.band_log_price {
+            let band_limit = self.config.outlier_limit.powi(2) * noise_variance;
+            (log_price - band_log_price).powi(2).min(band_limit)
+        } else {
+            let (updated, updated_variance) = self.posterior.moments(&sparse);
+            let leverage = (updated_variance / effective_variance).min(0.95);
+            ((log_price - updated).powi(2) / (1.0 - leverage)).min(limit)
+        };
         for group in groups {
             let noise = self.noise.entry(group).or_default();
-            noise.squared_residuals += noise_part.min(limit);
+            noise.squared_residuals += noise_part;
             noise.weight += 1.0;
         }
         for &(index, _) in &sparse {
