@@ -54,7 +54,7 @@ pub use tickets::{
     ForeignAmount, LiveQuote, LiveQuoteRequest, PassOptionSummary, PassScenario, PassScenarioLeg,
     Price, PriceKind, PriceObservation, PriceSource, PriceTotal, RideDescription, RunDescription,
     ScenarioPass, SimilarTrip, SiteSearch, StrategyKind, TicketItem, TicketLeg, TicketPlan,
-    TicketProduct, TicketRide, TicketStrategy, UnorderedEuroRangeError,
+    TicketProduct, TicketRide, TicketStrategy, UnorderedEuroRangeError, is_peak_departure,
 };
 pub use time::{
     DailyTimeWindow, DailyWindowLength, DurationMinutes, LocalTimeOfDay, TravelDayWindows,

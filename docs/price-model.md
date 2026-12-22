@@ -25,7 +25,7 @@ The kind comes from `data/fares/price_model.toml`, which lists the categories of
 
 ### Pricing classes
 
-Each run also has a pricing class, which is fixed or dynamic. A fixed fare comes from a tariff, so every lookup of the same route gives the same price on any day until the tariff changes. A dynamic fare changes with the day of travel and with the demand. The class belongs to the operator and the category, because most operators sell both. Trenitalia, for example, sells fixed regional fares on `REG` trains and dynamic fares on `FR` trains.
+Each run also has a pricing class, which is fixed or dynamic. A fixed fare comes from a tariff, so every lookup of the same route in the same direction gives the same price on any day until the tariff changes. A dynamic fare changes with the day of travel and with the demand. The class belongs to the operator and the category, because most operators sell both. Trenitalia, for example, sells fixed regional fares on `REG` trains and dynamic fares on `FR` trains.
 
 The `[[pricing_rule]]` entries in `data/fares/price_model.toml` set the class from the operator and the category of the longest ride. The first rule that matches counts, and a rule without categories matches every category of its operators. A run that no rule matches is dynamic. A category that sells a saver fare beside the full fare on the same train, such as SBB `IC`, is dynamic as well.
 
@@ -212,7 +212,7 @@ Runs of another day or without a common train change nothing. A later price for 
 
 ### Last price of a route
 
-A fixed fare has the same price on every lookup of the same route. The model therefore keeps the last live price of each route with a fixed fare. The key of a route is the operator of the longest ride and the names of the two end stations, in either direction. When a run with a fixed fare has such a price, that price is the median of its estimate. The range follows from a standard deviation of 0.02 on the log price (`[route]` in `price_model.toml`), which leaves room for a small change of the tariff. Such a run does not use the runs that share its trains, because the price of its own route says more.
+A fixed fare has the same price on every lookup of the same route in the same direction, until the tariff changes. The model therefore keeps the last live price of each route with a fixed fare. The key of a route is the operator of the longest ride and the names of the two end stations, in either direction. When a run with a fixed fare has such a price, that price is the median of its estimate. The range follows from a standard deviation of 0.02 on the log price (`[route]` in `price_model.toml`), which leaves room for a small change of the tariff. Such a run does not use the runs that share its trains, because the price of its own route says more.
 
 ### Start of the app
 
@@ -226,9 +226,19 @@ Each source goes through the same update as a live price. A change of the priors
 
 ## The seed
 
-A new install has no live prices of its own. The seed gives the model observations for the countries the app has live prices for, before the traveller has looked anything up. The seed run is a mode of the app. With `BTT_PRICE_SEED_OUT` set to a file, the app picks rides across the timetable bundle, prices each through the same live lookups as the Tickets screen, writes every price as a line of JSON and exits. `BTT_PRICE_SEED_RIDES` sets the number of rides per operator, `BTT_PRICE_SEED_OPERATORS` the operators, `BTT_PRICE_SEED_DAYS` the days ahead of the departures and `BTT_PRICE_SEED_RANDOM` the seed of the random choice.
+A new install has no live prices of its own. The seed gives the model observations for the countries the app has live prices for, before the traveller has looked anything up. The seed run is a mode of the app. With `BTT_PRICE_SEED_OUT` set to a file, the app picks rides across the timetable bundle, prices each through the same live lookups as the Tickets screen, writes every price as a line of JSON and exits. `BTT_PRICE_SEED_RIDES` sets the number of rides per operator, `BTT_PRICE_SEED_OPERATORS` the operators, `BTT_PRICE_SEED_DAYS` the days ahead of the departures and `BTT_PRICE_SEED_RANDOM` the seed of the random choice. `BTT_PRICE_SEED_DESIGN` sets how the run picks the rides.
 
-The rides are single trains of the operators that a booking site with live prices sells. Each ride goes from a random stop to a later stop of a random trip and departs 3, 10, 21 or 40 days after the run, unless set otherwise. The random generator has a fixed seed by default, so the same bundle gives the same rides and another seed gives other rides. The operators take turns, because a site that fails once refuses requests for fifteen minutes. A ride whose site is paused waits for it and is tried up to three times, and meanwhile the other operators go on. The run leaves the app database alone, so the seed and the traveller's own prices stay apart. It runs by hand, outside the build of the timetable, because live prices change between runs and the build has to be reproducible. After a change of tariffs it is enough to run it again.
+| Design | Rides |
+|---|---|
+| `stop-patterns` | A random stop pattern and then one of its trips, from a random stop to a later stop. This is the default. |
+| `trips` | A random trip, so a line with more trains gets more rides. |
+| `station-pairs` | Routes with different end stations, with one ride each. |
+| `neighbouring-stations` | Routes between two stations that follow each other on a trip, with one ride each. |
+| `fare-audit` | Four rides per route, to test whether its fare is fixed. `BTT_PRICE_SEED_RIDES` then sets the number of routes. |
+
+`BTT_PRICE_SEED_SITES` limits the run to the booking sites that it names, such as `NS fares`. A cross-border train can lead to the booking site of another operator than the one that `BTT_PRICE_SEED_OPERATORS` names. Set this variable when the terms of some sites forbid automated lookups.
+
+The rides are single trains of the operators that a booking site with live prices sells. Each ride departs 3, 10, 21 or 40 days after the run, unless set otherwise. The random generator has a fixed seed by default, so the same bundle gives the same rides and another seed gives other rides. The operators take turns, because a site that fails once refuses requests for fifteen minutes. A ride whose site is paused waits for it and is tried up to three times, and meanwhile the other operators go on. The run leaves the app database alone, so the seed and the traveller's own prices stay apart. It runs by hand, outside the build of the timetable, because live prices change between runs and the build has to be reproducible. After a change of tariffs it is enough to run it again.
 
 The seed in the repository holds 1374 prices of 32 operators. Nearly all of the first 1198 were looked up on 8 October 2026, in runs over all operators and in runs for the Netherlands, Switzerland, Poland and the operators with mostly fixed fares. The other 176 were looked up on 28 November 2026, for regional trains of MÁV, DB Regio, Trenitalia, Renfe and SNCF. Austria and Italo have almost nothing, because their booking sites failed during the runs.
 
@@ -324,6 +334,30 @@ No range is narrow without the classes. On a route that the model has a live pri
 
 The band tariffs give most of the gain in Poland. In Hungary, the MÁV table lowers the median error from 1.151 to 1.111 and makes the range 29 percent narrower. The range still holds 81 percent of the Hungarian prices. The mean error of the log price rises from 0.262 to 0.288 with the table, because a few live prices of MÁV are far below the published tariff.
 
+### Exact share of fixed fares
+
+A fixed fare follows from a tariff, so an estimate is right or wrong and the median error says little about it. `cargo run --release -p btt-fares --example fixed_fare_models -- <prices.jsonl> [pairs.csv]` therefore reports the share of fixed fares that a model predicts exactly, which means within 1 percent or 1 cent. It compares the shipped model with two simpler ones. The first takes the price of the ride of the same operator with the nearest distance. The second fits a step function of the distance per operator.
+
+The table shows the result on the 1116 fixed fares of the seed. With folds by route, both directions of a route are in the same fold. With folds by station, no training price starts or ends at a station of the tested route.
+
+| Model | Exact, by route | Within 5 percent, by route | Exact, by station | Within 5 percent, by station |
+|---|---|---|---|---|
+| Shipped | 15 percent | 38 percent | 13 percent | 35 percent |
+| Nearest price | 25 percent | 35 percent | 24 percent | 33 percent |
+| Distance steps | 26 percent | 35 percent | 25 percent | 33 percent |
+
+Half of the training prices already give the two simpler models an exact share of 22 percent by route. More prices of random routes therefore add little to these models. No model comes near an exact share that would replace a table of prices.
+
+A table with the price of every route needs one lookup per station pair and direction. `cargo run --release -p btt-planner --example station_pair_counts -- <bundle>` counts the pairs that each operator connects without a change, and writes the file `pairs.csv` that `fixed_fare_models` reads.
+
+### Audit of fixed fares
+
+`cargo run -p btt-fares --example fare_audit -- <prices.jsonl>` checks the pricing rules on prices from the design `fare-audit`. For each operator, it reports how many routes have the same price on two travel days, at two times of day and in both directions.
+
+The audit of 22 December 2026 asked the NS site for the fares of `ns`, `arriva`, `blauwnet`, `rrreis` and `r-net`. All routes had the same price 14 and 42 days ahead. The two directions had different prices on 8 of 164 routes, all of Arriva and Blauwnet. The difference was at most 1.2 percent on six of these routes, and 15 and 30 percent on the other two. The site asks for a day and not for a time, so the audit does not show whether these fares depend on the time of day.
+
+A second run compared 24 December 2026 with 2 February 2027 on 28 routes. The four routes of `ns` kept their price. Most routes of the other four operators cost 4 to 6 percent more in 2027. The seed prices of these operators are from before that change.
+
 ### Other kinds of model
 
 Perhaps the regression is too stiff, and a more flexible learner would find structure that it misses. `cargo run --release -p btt-fares --example price_model_families -- <prices.jsonl>` tests this. It compares the regression with learners that read more inputs than it does, on the first 1198 prices of the seed in five folds by route. The regression is fitted in one batch with the terms of the model. The other models learn from its residuals. Those residuals come from an inner cross-validation, so that they are as large as the residuals on unseen prices.
@@ -364,7 +398,7 @@ The pricing rules are set by hand from the categories of the seed and the fare r
 
 ### Prices of routes
 
-The last price of a route does not expire. After a change of the tariff, the estimate stays at the old price until the app looks up the route again. The published bands and the terms do not correct it. The key uses the names of the end stations. Two stations with the same name can therefore share a price, and a station with two names in the timetable has two prices. The key also leaves out the path, so two paths with different fares between the same stations share one price.
+The last price of a route does not expire. After a change of the tariff, the estimate stays at the old price until the app looks up the route again. The published bands and the terms do not correct it. The key uses the names of the end stations. Two stations with the same name can therefore share a price, and a station with two names in the timetable has two prices. The key also leaves out the path, so two paths with different fares between the same stations share one price. The same holds for the two directions of a route, although some tariffs give them different prices. "Audit of fixed fares" shows how often that happens in the Netherlands.
 
 ### Night trains
 

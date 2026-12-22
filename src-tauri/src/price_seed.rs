@@ -5,7 +5,11 @@
 //! exits when the run is done. `BTT_PRICE_SEED_RIDES` sets the rides per operator, 20 by
 //! default, and `BTT_PRICE_SEED_OPERATORS` can name the operators as a comma-separated list.
 //! `BTT_PRICE_SEED_DAYS` sets the days ahead of the departures and `BTT_PRICE_SEED_RANDOM` the
-//! seed of the random choice of rides.
+//! seed of the random choice of rides. `BTT_PRICE_SEED_DESIGN` names how the rides are picked, by
+//! the names of `FareSampleDesign::from_text`. `BTT_PRICE_SEED_SITES` can name the booking sites to
+//! ask, as a comma-separated list of the names that `site_name` returns. The run then sends no
+//! request to any other site. Without it, a cross-border train can lead to the booking site of
+//! another operator than the one that `BTT_PRICE_SEED_OPERATORS` names.
 //! The run does not touch the app's database, so the seed and the traveller's own prices stay
 //! apart.
 
@@ -17,13 +21,14 @@ use std::time::{Duration, Instant};
 use btt_model::{
     LiveQuoteRequest, PriceObservation, StrategyKind, TicketPreferences, TicketProduct, TripPlaceId,
 };
-use btt_planner::{FareSampleRide, LegPlanningBackend};
+use btt_planner::{FareSampleDesign, FareSampleRide, LegPlanningBackend};
 use rustc_hash::FxHashMap;
 use smol_str::SmolStr;
 use tauri::{AppHandle, Manager as _};
 
+use crate::booking_links::BookingSite;
 use crate::state::AppState;
-use crate::ticket_report::LiveQuoteOutcome;
+use crate::ticket_report::{LiveQuoteOutcome, site_name};
 
 /// Environment variable that names the output file and starts the run.
 const OUTPUT_VARIABLE: &str = "BTT_PRICE_SEED_OUT";
@@ -41,6 +46,13 @@ const DAYS_VARIABLE: &str = "BTT_PRICE_SEED_DAYS";
 /// Environment variable with the seed of the random choice of rides, so a second run can pick
 /// other rides than the first.
 const RANDOM_SEED_VARIABLE: &str = "BTT_PRICE_SEED_RANDOM";
+
+/// Environment variable with the design that picks the rides, `stop-patterns` by default.
+const DESIGN_VARIABLE: &str = "BTT_PRICE_SEED_DESIGN";
+
+/// Environment variable with the names of the booking sites that the run can ask, as a
+/// comma-separated list. All sites by default.
+const SITES_VARIABLE: &str = "BTT_PRICE_SEED_SITES";
 
 /// Operators whose trains a booking site with live prices sells, by the ids of
 /// `data/operators.toml` or, for operators the file does not list, the name the app derives from
@@ -86,6 +98,65 @@ const MAXIMUM_ATTEMPTS: u8 = 3;
 /// minutes after a failure.
 const PAUSE_WAIT: Duration = Duration::from_mins(16);
 
+/// What the environment variables set for a seed run.
+struct SeedRunSettings {
+    /// How the rides are picked.
+    design: FareSampleDesign,
+    /// The number of rides per operator, or of routes in the design `FareAudit`.
+    per_operator: usize,
+    /// The operators to sample.
+    operators: Vec<String>,
+    /// The names of the booking sites that the run can ask. When empty, it can ask all sites.
+    sites: Vec<String>,
+    /// The days between today and the departures.
+    days_ahead: Vec<u64>,
+    /// The seed of the random choice of rides.
+    random_seed: u64,
+}
+
+impl SeedRunSettings {
+    /// Reads the settings, or returns `None` when the design is not known.
+    fn from_environment() -> Option<Self> {
+        // Returns the entries of a variable with a comma-separated list.
+        let list = |variable: &str| -> Vec<String> {
+            std::env::var(variable)
+                .unwrap_or_default()
+                .split(',')
+                .map(|entry| entry.trim().to_owned())
+                .filter(|entry| !entry.is_empty())
+                .collect()
+        };
+        let mut operators = list(OPERATORS_VARIABLE);
+        if operators.is_empty() {
+            operators = DEFAULT_OPERATORS.iter().map(|&id| id.to_owned()).collect();
+        }
+        let mut days_ahead: Vec<u64> = list(DAYS_VARIABLE)
+            .iter()
+            .filter_map(|days| days.parse().ok())
+            .collect();
+        if days_ahead.is_empty() {
+            days_ahead = DAYS_AHEAD.to_vec();
+        }
+        Some(Self {
+            design: match std::env::var(DESIGN_VARIABLE) {
+                Ok(name) => FareSampleDesign::from_text(&name)?,
+                Err(_) => FareSampleDesign::StopPatterns,
+            },
+            per_operator: std::env::var(RIDES_VARIABLE)
+                .ok()
+                .and_then(|rides| rides.parse().ok())
+                .unwrap_or(20),
+            operators,
+            sites: list(SITES_VARIABLE),
+            days_ahead,
+            random_seed: std::env::var(RANDOM_SEED_VARIABLE)
+                .ok()
+                .and_then(|seed| seed.parse().ok())
+                .unwrap_or(0x5EED),
+        })
+    }
+}
+
 /// Starts the seed run when `BTT_PRICE_SEED_OUT` is set.
 pub fn start(app: &AppHandle) {
     let Some(path) = std::env::var_os(OUTPUT_VARIABLE) else {
@@ -104,34 +175,25 @@ async fn run_seed(app: AppHandle, path: std::ffi::OsString) {
         app.exit(1);
         return;
     };
-    let per_operator = std::env::var(RIDES_VARIABLE)
-        .ok()
-        .and_then(|rides| rides.parse().ok())
-        .unwrap_or(20);
-    let named = std::env::var(OPERATORS_VARIABLE).unwrap_or_default();
-    let operators: Vec<&str> = if named.is_empty() {
-        DEFAULT_OPERATORS.to_vec()
-    } else {
-        named.split(',').map(str::trim).collect()
+    let Some(settings) = SeedRunSettings::from_environment() else {
+        tracing::error!("seed run: the design is not known");
+        app.exit(1);
+        return;
     };
     let today = crate::commands::today_utc();
-    let days_ahead: Vec<u64> = std::env::var(DAYS_VARIABLE).ok().map_or_else(
-        || DAYS_AHEAD.to_vec(),
-        |list| {
-            list.split(',')
-                .filter_map(|days| days.trim().parse().ok())
-                .collect()
-        },
-    );
-    let days: Vec<_> = days_ahead
+    let days: Vec<_> = settings
+        .days_ahead
         .iter()
         .filter_map(|&days| today.checked_add_days(chrono::Days::new(days)))
         .collect();
-    let random_seed = std::env::var(RANDOM_SEED_VARIABLE)
-        .ok()
-        .and_then(|seed| seed.parse().ok())
-        .unwrap_or(0x5EED);
-    let samples = router.fare_sample_rides(&operators, per_operator, &days, random_seed);
+    let operators: Vec<&str> = settings.operators.iter().map(String::as_str).collect();
+    let samples = router.fare_sample_rides(
+        settings.design,
+        &operators,
+        settings.per_operator,
+        &days,
+        settings.random_seed,
+    );
     tracing::info!(rides = samples.len(), "seed run: picked rides");
     let Ok(mut output) = std::fs::OpenOptions::new()
         .create(true)
@@ -143,6 +205,7 @@ async fn run_seed(app: AppHandle, path: std::ffi::OsString) {
         return;
     };
     let mut queue = lookup_queue(&state, &samples, today);
+    queue.retain(|(_, request, _)| is_site_allowed(&request.booking_link, &settings.sites));
     // The moment until which the site of each operator pauses requests.
     let mut paused_until: FxHashMap<SmolStr, Instant> = FxHashMap::default();
     let (mut asked, mut priced) = (0, 0);
@@ -192,6 +255,13 @@ async fn run_seed(app: AppHandle, path: std::ffi::OsString) {
     }
     tracing::info!(asked, priced, "seed run: done");
     app.exit(0);
+}
+
+/// Returns whether the run can ask the booking site of a link. An empty list allows every site.
+fn is_site_allowed(booking_link: &str, sites: &[String]) -> bool {
+    sites.is_empty()
+        || BookingSite::of(booking_link)
+            .is_some_and(|site| sites.iter().any(|name| name == site_name(site)))
 }
 
 /// Logs the planned trip and what the site answered when a lookup ends without a price, to find
@@ -274,4 +344,20 @@ fn lookup_queue(
         }
     }
     queue
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_site_allowed;
+
+    #[test]
+    fn a_run_asks_only_the_sites_that_it_names() {
+        let ns = "https://www.ns.nl/en/tickets/order/buy-tickets?travelDate=2027-01-05";
+        let db = "https://int.bahn.de/en/buchung/fahrplan/suche#sts=true";
+        let sites = ["NS fares".to_owned()];
+        assert!(is_site_allowed(ns, &sites));
+        assert!(!is_site_allowed(db, &sites));
+        assert!(!is_site_allowed("https://example.org", &sites));
+        assert!(is_site_allowed(db, &[]));
+    }
 }
