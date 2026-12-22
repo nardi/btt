@@ -713,6 +713,9 @@ pattern = '^Lakes Limited$'
 
 [[feed]]
 mirror_name = "us_TestI"
+station_key = "stop_name"
+station_name_noise_pattern = ' STOP [ab]$'
+station_name_case = "capitals"
 [feed.train_label]
 field = "trip_short_name"
 pattern = '^(?<number>\d+)$'
@@ -720,10 +723,10 @@ category_field = "agency_name"
 
 [[station]]
 name = "Metropolis Union Station"
-stations = [{ feed = "us_TestH", key = "MET" }, { feed = "us_TestI", key = "9" }]
+stations = [{ feed = "us_TestH", key = "MET" }, { feed = "us_TestI", key = "Metropolis Terminal" }]
 
 [[separate_stations]]
-stations = [{ feed = "us_TestH", key = "EAST" }, { feed = "us_TestI", key = "8" }]
+stations = [{ feed = "us_TestH", key = "EAST" }, { feed = "us_TestI", key = "O'neil-West River" }]
 "#;
 
 /// Feed H runs train 7 from New York to Metropolis, which is in another time zone than the
@@ -765,7 +768,8 @@ const FEED_H: &[(&str, &str)] = &[
 ];
 
 /// Feed I runs a local train between a station across the river from `EAST` and a platform of
-/// Metropolis that lies 300 m from the one of feed H.
+/// Metropolis that lies 300 m from the one of feed H. Each direction has its own stop at the
+/// station across the river.
 const FEED_I: &[(&str, &str)] = &[
     (
         "agency.txt",
@@ -778,19 +782,23 @@ const FEED_I: &[(&str, &str)] = &[
     ),
     (
         "trips.txt",
-        "route_id,service_id,trip_id,trip_short_name\nlocal,daily,i-1,1\n",
+        "route_id,service_id,trip_id,trip_short_name\nlocal,daily,i-1,1\n\
+         local,daily,i-2,2\n",
     ),
     (
         "stops.txt",
         "stop_id,stop_name,stop_lat,stop_lon\n\
-         8,West River,43.1090,-79.0630\n\
-         9,Metropolis Terminal,41.8814,-87.6394\n",
+         7,O'NEIL-WEST RIVER STOP a,43.1091,-79.0630\n\
+         8,O'NEIL-WEST RIVER STOP b,43.1090,-79.0630\n\
+         9,METROPOLIS TERMINAL,41.8814,-87.6394\n",
     ),
     (
         "stop_times.txt",
         "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n\
          i-1,10:00:00,10:00:00,9,1\n\
-         i-1,20:00:00,20:00:00,8,2\n",
+         i-1,20:00:00,20:00:00,8,2\n\
+         i-2,10:00:00,10:00:00,7,1\n\
+         i-2,20:00:00,20:00:00,9,2\n",
     ),
     (
         "calendar.txt",
@@ -815,14 +823,15 @@ fn station_rules_and_stop_time_zones_shape_the_stations() {
         NO_TRAINLINE_STATIONS,
     );
     let bundle = LoadedTimetableBundle::from_bundle(&outcome.bundle).unwrap();
-    // The two stations of Metropolis are one, and the border marker is gone.
+    // The two stations of Metropolis are one, the border marker is gone, and the two stops across
+    // the river are one station.
     assert_eq!(bundle.station_count(), 3);
     let metropolis = station(&bundle, "Metropolis Union Station");
     let east = station(&bundle, "East River");
-    let west = station(&bundle, "West River");
+    let west = station(&bundle, "O'neil-West River");
     assert_eq!(bundle.station_time_zone(metropolis), "America/Chicago");
     assert_eq!(bundle.station_time_zone(east), "America/New_York");
-    // East River and West River lie 650 m apart, and the configuration keeps them separate.
+    // East River and O'neil-West River lie 650 m apart, and the configuration keeps them separate.
     assert_eq!(bundle.footpaths_from(east).count(), 0);
     assert_eq!(bundle.footpaths_from(west).count(), 0);
 
@@ -837,4 +846,63 @@ fn station_rules_and_stop_time_zones_shape_the_stations() {
         .filter(|&trip| bundle.trip_offers_berths(BundleTripIndex(u32::try_from(trip).unwrap())))
         .count();
     assert_eq!(berth_trip_count, 1);
+}
+
+const NETEX_CONFIG: &str = r#"
+validity_window_days = 14
+
+[[feed]]
+mirror_name = "fr_TestJ"
+format = "netex"
+station_code = "uic8_in_stop_id"
+[feed.train_label]
+field = "trip_short_name"
+pattern = '^(?<number>\d+)$'
+category_field = "route_short_name"
+"#;
+
+/// Feed J is a NeTEx file with one train from Paris to Lyon on two days.
+const FEED_J: &[(&str, &str)] = &[(
+    "feed.xml",
+    r#"<?xml version="1.0" encoding="UTF-8"?>
+<PublicationDelivery xmlns="http://www.netex.org.uk/netex"><dataObjects><GeneralFrame id="g"><members>
+  <StopPlace id="paris"><Name>Paris Gare de Lyon</Name><Centroid><Location><Longitude>2.373</Longitude><Latitude>48.844</Latitude></Location></Centroid></StopPlace>
+  <StopPlace id="lyon"><Name>Lyon Part-Dieu</Name><Centroid><Location><Longitude>4.859</Longitude><Latitude>45.760</Latitude></Location></Centroid></StopPlace>
+  <PassengerStopAssignment id="a1"><ScheduledStopPointRef ref="stop:1"/><StopPlaceRef ref="paris"/></PassengerStopAssignment>
+  <PassengerStopAssignment id="a2"><ScheduledStopPointRef ref="stop:2"/><StopPlaceRef ref="lyon"/></PassengerStopAssignment>
+  <Line id="line"><Name>Paris - Lyon</Name><TransportMode>rail</TransportMode></Line>
+  <ServiceJourneyPattern id="p"><RouteView><LineRef ref="line"/></RouteView><pointsInSequence>
+    <StopPointInJourneyPattern id="p:1" order="1"><ScheduledStopPointRef ref="stop:1"/></StopPointInJourneyPattern>
+    <StopPointInJourneyPattern id="p:2" order="2"><ScheduledStopPointRef ref="stop:2"/></StopPointInJourneyPattern>
+  </pointsInSequence></ServiceJourneyPattern>
+  <DayType id="dt"/>
+  <UicOperatingPeriod id="op"><FromDate>2026-10-21T00:00:00</FromDate><ToDate>2026-10-22T23:59:59</ToDate><ValidDayBits>11</ValidDayBits></UicOperatingPeriod>
+  <DayTypeAssignment id="dta"><OperatingPeriodRef ref="op"/><DayTypeRef ref="dt"/></DayTypeAssignment>
+  <ServiceJourney id="sj"><Name>6611</Name><TransportMode>rail</TransportMode>
+    <dayTypes><DayTypeRef ref="dt"/></dayTypes><JourneyPatternRef ref="p"/><LineRef ref="line"/>
+    <passingTimes>
+      <TimetabledPassingTime><PointInJourneyPatternRef ref="p:1"/><DepartureTime>08:00:00</DepartureTime></TimetabledPassingTime>
+      <TimetabledPassingTime><PointInJourneyPatternRef ref="p:2"/><ArrivalTime>10:00:00</ArrivalTime></TimetabledPassingTime>
+    </passingTimes></ServiceJourney>
+</members></GeneralFrame></dataObjects></PublicationDelivery>"#,
+)];
+
+#[test]
+fn a_netex_feed_becomes_a_bundle() {
+    let outcome = run_fixture_pipeline(
+        "netex",
+        NETEX_CONFIG,
+        &[FixtureFeed {
+            files: FEED_J,
+            country_file_name: "fr.json",
+            country_config: r#"{"sources": []}"#,
+        }],
+        NO_TRAINLINE_STATIONS,
+    );
+    let bundle = LoadedTimetableBundle::from_bundle(&outcome.bundle).unwrap();
+    assert_eq!(bundle.station_count(), 2);
+    station(&bundle, "Paris Gare de Lyon");
+    station(&bundle, "Lyon Part-Dieu");
+    assert_eq!(bundle.trip_count(), 1);
+    assert_eq!(bundle.trip_train_label(BundleTripIndex(0)).1, "6611");
 }

@@ -34,6 +34,9 @@ pub enum ConfigError {
     /// A station code pattern has no single capture group.
     #[error("the station code pattern of feed {0} needs exactly one capture group")]
     StationCodeGroupCount(String),
+    /// A feed takes the station key from the stop name and from a pattern over the stop ID.
+    #[error("feed {0} has both `station_key = \"stop_name\"` and a `station_key_pattern`")]
+    TwoStationKeyRules(String),
     /// A train label pattern has no `number` group.
     #[error("the train label pattern of feed {0} has no `number` group")]
     MissingNumberGroup(String),
@@ -159,6 +162,8 @@ pub struct FeedConfig {
     /// Pattern of the part of a stop name that says nothing about the place, such as
     /// " Amtrak Station" at the end. The builder removes it from the name.
     pub station_name_noise_pattern: Option<String>,
+    /// How the feed writes the names of its stops.
+    pub station_name_case: StationNameCase,
     /// How to read category and number of a train.
     pub train_label: TrainLabelRule,
     /// Picks further trains with couchettes or sleepers, for a feed whose categories do not tell
@@ -215,6 +220,22 @@ pub enum StationKeyRule {
     /// `parent_station`. DHID-style IDs such as `de:05315:11201:7:71` need this, because their
     /// platforms often have no parent.
     StopIdPattern(String),
+    /// Use the name of the stop, without the part that `station_name_noise_pattern` matches. For
+    /// feeds that list each platform as a separate stop and have no parent stations. Every
+    /// station of the feed must have a unique name.
+    StopName,
+}
+
+/// How a feed writes the names of its stops.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StationNameCase {
+    /// The names have the case that a reader expects.
+    #[default]
+    Mixed,
+    /// The names consist of capitals. The builder keeps the first letter of each word and
+    /// changes the other letters to lowercase.
+    Capitals,
 }
 
 /// How a feed's stops carry an official station code, if at all.
@@ -244,6 +265,10 @@ pub enum TrainLabelField {
     TripShortName,
     /// `trips.txt` `trip_headsign`, which some feeds fill with the train number.
     TripHeadsign,
+    /// `trips.txt` `trip_id`, which some feeds build from the train number.
+    TripId,
+    /// `trips.txt` `block_id`, which NJ Transit fills with the train number.
+    BlockId,
     /// `routes.txt` `route_short_name`.
     RouteShortName,
     /// `routes.txt` `route_id`, which Trenitalia France sets to the train number.
@@ -261,6 +286,19 @@ pub enum TrainLabelField {
     FirstStopId,
 }
 
+/// The feeds in which a train number names the same train.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrainNumberScope {
+    /// Railways in several feeds agree on the numbers, so equal numbers at the same station and
+    /// time are one train. The numbers of cross-border trains in Europe work like this.
+    #[default]
+    AllFeeds,
+    /// The railway gives out its numbers alone, and another railway can use them for other
+    /// trains. The trips do not merge with or join trips by number.
+    ThisFeed,
+}
+
 /// How to read category and number of a train from a trip.
 #[derive(Debug)]
 pub struct TrainLabelRule {
@@ -272,6 +310,8 @@ pub struct TrainLabelRule {
     /// Whether the number is the name of a line shared by many trips instead of a train number.
     /// Such trips don't merge with copies in other feeds or join across borders by number.
     pub number_is_line: bool,
+    /// The feeds in which the train number names the same train.
+    pub number_scope: TrainNumberScope,
     /// Pattern with a `number` group and an optional `category` group.
     pub pattern: Regex,
     /// Field that holds the category when the pattern has no `category` group or it does not
@@ -320,6 +360,8 @@ struct FeedConfigFile {
     mirror_name: String,
     #[serde(default)]
     requirement: FeedRequirement,
+    #[serde(default)]
+    station_key: StationKeyFile,
     station_key_pattern: Option<String>,
     station_key_namespace: Option<String>,
     #[serde(default)]
@@ -330,6 +372,8 @@ struct FeedConfigFile {
     #[serde(default)]
     excluded_station_keys: Vec<String>,
     station_name_noise_pattern: Option<String>,
+    #[serde(default)]
+    station_name_case: StationNameCase,
     train_label: TrainLabelFile,
     night_train: Option<NightTrainFile>,
     #[serde(default)]
@@ -339,6 +383,14 @@ struct FeedConfigFile {
     netex_brand_names: std::collections::BTreeMap<String, String>,
     license: Option<String>,
     license_url: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum StationKeyFile {
+    #[default]
+    ParentStation,
+    StopName,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -362,6 +414,8 @@ struct TrainLabelFile {
     fallback_field: Option<TrainLabelField>,
     #[serde(default)]
     number_is_line: bool,
+    #[serde(default)]
+    number_scope: TrainNumberScope,
     pattern: String,
     category_field: TrainLabelField,
     category_pattern: Option<String>,
@@ -454,14 +508,18 @@ impl TryFrom<FeedConfigFile> for FeedConfig {
             feed: file.mirror_name.clone(),
             source,
         };
-        let station_key = match file.station_key_pattern {
-            Some(pattern) => {
+        let station_key = match (file.station_key, file.station_key_pattern) {
+            (StationKeyFile::StopName, Some(_)) => {
+                return Err(ConfigError::TwoStationKeyRules(file.mirror_name));
+            }
+            (StationKeyFile::StopName, None) => StationKeyRule::StopName,
+            (StationKeyFile::ParentStation, Some(pattern)) => {
                 // DuckDB checks the pattern again with RE2, which accepts the same syntax for
                 // the simple patterns station keys need.
                 Regex::new(&pattern).map_err(pattern_error)?;
                 StationKeyRule::StopIdPattern(pattern)
             }
-            None => StationKeyRule::ParentStation,
+            (StationKeyFile::ParentStation, None) => StationKeyRule::ParentStation,
         };
         let station_code_pattern = match file.station_code_pattern {
             Some(pattern) => {
@@ -511,6 +569,7 @@ impl TryFrom<FeedConfigFile> for FeedConfig {
             requirement: file.requirement,
             excluded_station_keys: file.excluded_station_keys,
             station_name_noise_pattern: file.station_name_noise_pattern,
+            station_name_case: file.station_name_case,
             night_train_pattern,
             station_key,
             station_key_namespace: file.station_key_namespace,
@@ -528,6 +587,7 @@ impl TryFrom<FeedConfigFile> for FeedConfig {
                 field: file.train_label.field,
                 fallback_field: file.train_label.fallback_field,
                 number_is_line: file.train_label.number_is_line,
+                number_scope: file.train_label.number_scope,
                 pattern,
                 category_field: file.train_label.category_field,
                 category_pattern,
