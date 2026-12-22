@@ -47,13 +47,14 @@ pub fn learn_from_lookup(
     let run = request.run.as_ref()?;
     let rides = RideFacts::of_run(run);
     let estimate = state.fare_data.price_model.read().price(&rides);
-    if let LiveQuoteOutcome::Quoted { price } = outcome {
+    if let LiveQuoteOutcome::Quoted { price, fare_kind } = outcome {
         let observation = PriceObservation {
             run: run.clone(),
             price: price.low,
             original: price.original.clone(),
             looked_up_on: crate::commands::today_utc(),
             source: price.source.name.clone(),
+            fare_kind: *fare_kind,
         };
         match state.storage.store_price_observation(&observation) {
             Ok(true) => {
@@ -106,7 +107,7 @@ pub fn replay_observations(state: &AppState) {
 #[cfg(test)]
 mod tests {
     use btt_fares::FareData;
-    use btt_model::{EuroCents, RideDescription};
+    use btt_model::{EuroCents, FareKind, RideDescription};
     use chrono::NaiveDate;
 
     use super::*;
@@ -138,6 +139,7 @@ mod tests {
             original: None,
             looked_up_on: departure_day.pred_opt().unwrap(),
             source: "DB booking site".into(),
+            fare_kind: FareKind::Unknown,
         });
         assert!(price_book.price_run(&RideFacts::of_run(&run)).high > estimate.high);
         assert_eq!(first_estimates.find_or_create(&run, &price_book), estimate);

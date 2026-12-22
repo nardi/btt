@@ -59,6 +59,7 @@ fn observation(ride: &RideFacts<'_>, euro: f64, looked_up_on: NaiveDate) -> Pric
         original: None,
         looked_up_on,
         source: "Test".into(),
+        fare_kind: FareKind::Unknown,
     }
 }
 
@@ -575,4 +576,25 @@ fn a_ride_without_station_names_has_no_route() {
         .estimate(&[ride("ns", "Intercity", "NL", "NL", 80.0)])
         .unwrap();
     assert_eq!(estimate.basis, EstimateBasis::Terms);
+}
+
+#[test]
+fn a_saver_fare_on_a_fixed_route_keeps_the_last_fixed_price() {
+    let mut model = prior_model();
+    model.observe(&intercity_observation(19.4, day(10)));
+    let mut saver = intercity_observation(9.7, day(11));
+    saver.fare_kind = FareKind::Saver;
+    assert!(model.observe(&saver));
+    let estimate = model
+        .estimate(&[intercity_between("Utrecht Centraal", "Zwolle")])
+        .unwrap();
+    assert!((estimate.median - 19.4).abs() < 1e-9, "{}", estimate.median);
+}
+
+#[test]
+fn an_observation_without_a_fare_kind_has_an_unknown_kind() {
+    let mut line = serde_json::to_value(intercity_observation(19.4, day(10))).unwrap();
+    line.as_object_mut().unwrap().remove("fare_kind");
+    let observation: PriceObservation = serde_json::from_value(line).unwrap();
+    assert_eq!(observation.fare_kind, FareKind::Unknown);
 }
