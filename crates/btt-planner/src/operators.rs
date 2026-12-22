@@ -145,6 +145,11 @@ mod tests {
             "oebb"
         );
         assert_eq!(
+            table.operator_of("Österreichische Bundesbahnen", "ICE"),
+            "oebb"
+        );
+        assert_eq!(table.operator_of("MÁV Személyszállítási Zrt.", "IC"), "mav");
+        assert_eq!(
             table.operator_of("Italo - Nuovo Trasporto Viaggiatori", "Italo"),
             "italo"
         );

@@ -175,7 +175,8 @@ pub async fn invoke(command: String, arguments_json: String) -> Result<String, S
     let backend = backend()?;
     let arguments = Arguments::parse(&arguments_json)?;
     let outcome = if command == "export_problem_report" {
-        backend.export_problem_report(&arguments).await
+        // The future is large, so it is allocated on the heap (see `clippy::large_futures`).
+        Box::pin(backend.export_problem_report(&arguments)).await
     } else {
         backend.run(&command, &arguments)
     };

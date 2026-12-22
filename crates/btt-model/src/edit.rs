@@ -10,12 +10,11 @@ use thiserror::Error;
 use crate::coordinates::GeoCoordinates;
 use crate::history::TripHistoryState;
 use crate::itinerary::{
-    Itinerary, ItineraryRoute, LegTravelMode, PlaceStay, PlaceWindowOverride, StationSearchRadius,
-    TripPlace, TripPlaceId, ViaPlace,
+    Itinerary, ItineraryRoute, LegTravelMode, MobilityMode, MobilityModeChange, PlaceStay,
+    PlaceWindowOverride, StationSearchRadius, TripPlace, TripPlaceId, ViaPlace,
 };
 use crate::plan::JourneyChoice;
-use crate::time::DurationMinutes;
-use crate::trip::{ChosenJourney, LegTransferOverride, Trip, TripPreferences};
+use crate::trip::{ChosenJourney, LegTransferOverride, TransferTimeSetting, Trip, TripPreferences};
 
 /// Largest number of places in one itinerary.
 pub const MAXIMUM_PLACE_COUNT: usize = 255;
@@ -106,6 +105,14 @@ pub enum TripEdit {
         /// The new travel mode.
         travel_mode: LegTravelMode,
     },
+    /// Changes the mobility mode of the legs that leave a place. The change has no effect on the
+    /// destination, because no leg leaves it.
+    SetMobilityMode {
+        /// Place from which the changed legs leave.
+        place_id: TripPlaceId,
+        /// The new mode, or `Keep` to use the mode of the leg that arrives at the place.
+        change: MobilityModeChange,
+    },
     /// Replaces the trip-wide preferences.
     SetTripPreferences(TripPreferences),
     /// Picks a journey for the leg that arrives at a place, or goes back to the planner's pick.
@@ -121,8 +128,8 @@ pub enum TripEdit {
     SetLegMinimumTransferTime {
         /// Place at which the leg arrives.
         arrival_place_id: TripPlaceId,
-        /// The leg's own minimum transfer time, or `None` for the trip-wide time.
-        minimum_transfer_time: Option<DurationMinutes>,
+        /// The leg's own minimum transfer time, or `TripDefault` for the trip-wide time.
+        setting: TransferTimeSetting,
     },
 }
 
@@ -173,6 +180,22 @@ impl TripEdit {
             Self::SetLegTravelMode {
                 arrival_place_id, ..
             } => format!("Travel to {} by day", place_name(arrival_place_id)),
+            Self::SetMobilityMode {
+                place_id,
+                change: MobilityModeChange::Keep,
+            } => format!("Keep the mobility mode at {}", place_name(place_id)),
+            Self::SetMobilityMode {
+                place_id,
+                change: MobilityModeChange::Switch(mode),
+            } => {
+                let means = match mode {
+                    MobilityMode::Foot => "on foot",
+                    MobilityMode::Bike => "by bike",
+                    MobilityMode::FoldingBike => "by folding bike",
+                    MobilityMode::Wheelchair => "by wheelchair",
+                };
+                format!("Leave {} {means}", place_name(place_id))
+            }
             Self::SetTripPreferences(_) => "Change the preferences".to_owned(),
             Self::ChooseJourney {
                 arrival_place_id,
@@ -187,14 +210,14 @@ impl TripEdit {
             ),
             Self::SetLegMinimumTransferTime {
                 arrival_place_id,
-                minimum_transfer_time: Some(_),
+                setting: TransferTimeSetting::Minutes(_),
             } => format!(
                 "Change the transfer time to {}",
                 place_name(arrival_place_id)
             ),
             Self::SetLegMinimumTransferTime {
                 arrival_place_id,
-                minimum_transfer_time: None,
+                setting: TransferTimeSetting::TripDefault,
             } => format!(
                 "Use the default transfer time to {}",
                 place_name(arrival_place_id)
@@ -345,14 +368,17 @@ impl Trip {
                 set_entry(&mut layout.leg_travel_modes, leg_key, travel_mode);
                 Ok(self.replace_itinerary(&layout))
             }
+            TripEdit::SetMobilityMode { place_id, change } => {
+                self.update_place(place_id, |place| place.departing_mobility_mode = change)
+            }
             TripEdit::ChooseJourney {
                 arrival_place_id,
                 choice,
             } => self.choose_journey(arrival_place_id, choice),
             TripEdit::SetLegMinimumTransferTime {
                 arrival_place_id,
-                minimum_transfer_time,
-            } => self.set_leg_minimum_transfer_time(arrival_place_id, minimum_transfer_time),
+                setting,
+            } => self.set_leg_minimum_transfer_time(arrival_place_id, setting),
         }
     }
 
@@ -392,12 +418,12 @@ impl Trip {
     fn set_leg_minimum_transfer_time(
         &mut self,
         arrival_place_id: TripPlaceId,
-        minimum_transfer_time: Option<DurationMinutes>,
+        setting: TransferTimeSetting,
     ) -> Result<TripEditNotices, TripEditError> {
         let departure_place_id = self.departure_place_id_of_leg(arrival_place_id)?;
         self.leg_transfer_overrides
             .retain(|leg| leg.arrival_place_id != arrival_place_id);
-        if let Some(minimum_transfer_time) = minimum_transfer_time {
+        if let TransferTimeSetting::Minutes(minimum_transfer_time) = setting {
             self.leg_transfer_overrides.push(LegTransferOverride {
                 departure_place_id,
                 arrival_place_id,
@@ -458,6 +484,7 @@ impl Trip {
                 coordinates: new_place.coordinates,
                 station_search_radius: new_place.station_search_radius,
                 window_override: None,
+                departing_mobility_mode: crate::itinerary::MobilityModeChange::Keep,
             },
         );
         self.next_place_id = next_place_id;
@@ -656,6 +683,7 @@ fn least_added_distance_index(places: &[TripPlace], coordinates: GeoCoordinates)
 mod tests {
     use super::*;
     use crate::itinerary::tests::overnight;
+    use crate::time::DurationMinutes;
 
     fn new_place(name: &str, latitude: f64, longitude: f64) -> NewTripPlace {
         NewTripPlace {
@@ -753,7 +781,7 @@ mod tests {
         let default = trip.preferences.minimum_transfer_time;
         trip.apply_edit(TripEdit::SetLegMinimumTransferTime {
             arrival_place_id: berlin,
-            minimum_transfer_time: Some(DurationMinutes(25)),
+            setting: TransferTimeSetting::Minutes(DurationMinutes(25)),
         })
         .unwrap();
         assert_eq!(
@@ -765,7 +793,7 @@ mod tests {
         // A second override for the same leg replaces the first.
         trip.apply_edit(TripEdit::SetLegMinimumTransferTime {
             arrival_place_id: berlin,
-            minimum_transfer_time: Some(DurationMinutes(5)),
+            setting: TransferTimeSetting::Minutes(DurationMinutes(5)),
         })
         .unwrap();
         assert_eq!(trip.leg_transfer_overrides.len(), 1);
@@ -786,12 +814,12 @@ mod tests {
         let berlin = id_of(&trip, "Berlin");
         trip.apply_edit(TripEdit::SetLegMinimumTransferTime {
             arrival_place_id: berlin,
-            minimum_transfer_time: Some(DurationMinutes(25)),
+            setting: TransferTimeSetting::Minutes(DurationMinutes(25)),
         })
         .unwrap();
         trip.apply_edit(TripEdit::SetLegMinimumTransferTime {
             arrival_place_id: berlin,
-            minimum_transfer_time: None,
+            setting: TransferTimeSetting::TripDefault,
         })
         .unwrap();
         assert_eq!(
@@ -801,7 +829,7 @@ mod tests {
         assert_eq!(
             trip.apply_edit(TripEdit::SetLegMinimumTransferTime {
                 arrival_place_id: amsterdam,
-                minimum_transfer_time: None,
+                setting: TransferTimeSetting::TripDefault,
             }),
             Err(TripEditError::PlaceHasNoArrivingLeg(amsterdam))
         );
@@ -988,6 +1016,48 @@ mod tests {
                 name: "Berlin Hbf".into(),
             }),
             "Rename Berlin to Berlin Hbf"
+        );
+        assert_eq!(
+            describe(TripEdit::SetMobilityMode {
+                place_id: berlin,
+                change: MobilityModeChange::Switch(MobilityMode::Bike),
+            }),
+            "Leave Berlin by bike"
+        );
+    }
+
+    #[test]
+    fn mobility_mode_applies_to_following_legs_and_moves_with_its_place() {
+        let mut trip = trip_with_places(&[
+            ("Amsterdam", 52.37, 4.90),
+            ("Berlin", 52.52, 13.37),
+            ("Prague", 50.08, 14.43),
+            ("Vienna", 48.21, 16.37),
+        ]);
+        let berlin = trip.itinerary.trip_places().nth(1).unwrap().id;
+        trip.apply_edit(TripEdit::SetMobilityMode {
+            place_id: berlin,
+            change: MobilityModeChange::Switch(MobilityMode::Bike),
+        })
+        .unwrap();
+        let modes = |trip: &Trip| {
+            trip.itinerary
+                .legs()
+                .map(|leg| leg.mobility_mode)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            modes(&trip),
+            [MobilityMode::Foot, MobilityMode::Bike, MobilityMode::Bike]
+        );
+        trip.apply_edit(TripEdit::ReorderPlace {
+            place_id: berlin,
+            new_index: 2,
+        })
+        .unwrap();
+        assert_eq!(
+            modes(&trip),
+            [MobilityMode::Foot, MobilityMode::Foot, MobilityMode::Bike]
         );
     }
 }

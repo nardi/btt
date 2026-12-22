@@ -72,6 +72,52 @@ pub enum FareType {
     Saver,
 }
 
+/// The minimum transfer time of one leg.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
+pub enum TransferTimeSetting {
+    /// The leg uses the trip-wide `minimum_transfer_time`.
+    TripDefault,
+    /// The leg uses its own time.
+    Minutes(DurationMinutes),
+}
+
+/// The day on which tickets are assumed to be bought, which decides the booking window.
+///
+/// The reader also accepts the form that `.btt` files of snapshot version 2 have. There the
+/// field was an optional date, so `null` reads as `Today` and a date string reads as `On`.
+/// Stored trips do not need this, because their migration rewrites the field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Type)]
+pub enum PurchaseDate {
+    /// The tickets are bought on the day of the lookup.
+    Today,
+    /// The tickets are bought on this day.
+    On(NaiveDate),
+}
+
+impl<'de> Deserialize<'de> for PurchaseDate {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        /// The current form of the field.
+        #[derive(Deserialize)]
+        enum Current {
+            Today,
+            On(NaiveDate),
+        }
+
+        /// Either form of the field. The untagged enum tries the current form first.
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Stored {
+            Current(Current),
+            Version2(Option<NaiveDate>),
+        }
+
+        Ok(match Stored::deserialize(deserializer)? {
+            Stored::Current(Current::Today) | Stored::Version2(None) => Self::Today,
+            Stored::Current(Current::On(date)) | Stored::Version2(Some(date)) => Self::On(date),
+        })
+    }
+}
+
 /// How tickets for the trip are chosen. The options are independent switches.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
@@ -87,9 +133,8 @@ pub struct TicketPreferences {
     /// Whether prices are looked up on the booking sites of operators. These sites are not
     /// meant to be read by programs, so the lookup is a choice.
     pub live_prices: bool,
-    /// The day tickets are assumed to be bought, which decides the booking window. `None` means
-    /// today.
-    pub assumed_purchase_date: Option<NaiveDate>,
+    /// The day tickets are assumed to be bought, which decides the booking window.
+    pub assumed_purchase_date: PurchaseDate,
 }
 
 impl Default for TicketPreferences {
@@ -100,7 +145,7 @@ impl Default for TicketPreferences {
             fare_type: FareType::Flexible,
             reserve_optional_seats: false,
             live_prices: true,
-            assumed_purchase_date: None,
+            assumed_purchase_date: PurchaseDate::Today,
         }
     }
 }
@@ -394,7 +439,7 @@ impl Trip {
 }
 
 /// Schema version that `StoredTrip` documents written by this build carry.
-pub const CURRENT_TRIP_SCHEMA_VERSION: u16 = 5;
+pub const CURRENT_TRIP_SCHEMA_VERSION: u16 = 7;
 
 /// A trip as it is stored and exported, with the schema version of its document.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]

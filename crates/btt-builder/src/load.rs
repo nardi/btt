@@ -3,7 +3,7 @@
 use chrono::NaiveDate;
 
 use crate::BuildError;
-use crate::config::{FeedConfig, FeedStationCodeScheme, StationKeyRule};
+use crate::config::{FeedConfig, FeedStationCodeScheme, StationKeyRule, TripAvailabilityField};
 use crate::database::{WorkDatabase, sql_string};
 use crate::feed_archive::{FeedArchive, column_or_null};
 
@@ -43,6 +43,14 @@ pub fn load_feed(
     let agency_columns = archive.columns("agency.txt")?;
     let route_columns = archive.columns("routes.txt")?;
     let trip_columns = archive.columns("trips.txt")?;
+    // An ignored field reads like a column that the feed does not have.
+    let availability_column = |field: TripAvailabilityField| {
+        if feed.ignored_trip_fields.contains(&field) {
+            "NULL".to_owned()
+        } else {
+            column_or_null(&trip_columns, field.column_name())
+        }
+    };
     let stop_time_columns = archive.columns("stop_times.txt")?;
     let stop_columns = archive.columns("stops.txt")?;
 
@@ -58,7 +66,8 @@ pub fn load_feed(
          WHERE {RAIL_ROUTE_TYPE_FILTER};
 
          INSERT INTO feed_trips
-         SELECT {feed_id}, trip_id, route_id, service_id, {trip_short_name}, {trip_headsign}
+         SELECT {feed_id}, trip_id, route_id, service_id, {trip_short_name}, {trip_headsign},
+                gtfs_availability({bikes_allowed}), gtfs_availability({wheelchair_accessible})
          FROM {trips}
          WHERE route_id IN (SELECT route_id FROM feed_routes WHERE feed_id = {feed_id});",
         agency_id = column_or_null(&agency_columns, "agency_id"),
@@ -72,6 +81,8 @@ pub fn load_feed(
         routes = csv("routes.txt")?,
         trip_short_name = column_or_null(&trip_columns, "trip_short_name"),
         trip_headsign = column_or_null(&trip_columns, "trip_headsign"),
+        bikes_allowed = availability_column(TripAvailabilityField::BikesAllowed),
+        wheelchair_accessible = availability_column(TripAvailabilityField::WheelchairAccessible),
         trips = csv("trips.txt")?,
     ))?;
 
@@ -104,7 +115,8 @@ pub fn load_feed(
     database.run(&format!(
         "INSERT INTO feed_stops
          SELECT {feed_id}, stop_id, {stop_name}, TRY_CAST(stop_lat AS DOUBLE),
-                TRY_CAST(stop_lon AS DOUBLE), {station_key}, {station_code}
+                TRY_CAST(stop_lon AS DOUBLE), {station_key}, {station_code},
+                gtfs_availability({wheelchair_boarding})
          FROM {stops};
 
          INSERT INTO feed_config
@@ -112,6 +124,7 @@ pub fn load_feed(
                 (SELECT any_value(agency_timezone) FROM feed_agencies WHERE feed_id = {feed_id}),
                 {namespace};",
         stop_name = column_or_null(&stop_columns, "stop_name"),
+        wheelchair_boarding = column_or_null(&stop_columns, "wheelchair_boarding"),
         stops = csv("stops.txt")?,
         scheme = sql_string(station_code_scheme_name(feed.station_code)),
         namespace = feed

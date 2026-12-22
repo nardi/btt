@@ -3,8 +3,8 @@
 mod common;
 
 use btt_model::{
-    Itinerary, LegPlanningResult, SNAPSHOT_SCHEMA_VERSION, StoredSnapshot, TravellerId, Trip,
-    TripFileError,
+    Itinerary, LegPlanningResult, PurchaseDate, SNAPSHOT_SCHEMA_VERSION, StoredSnapshot,
+    TravellerId, Trip, TripFileError,
 };
 use common::{demo_snapshot, stress_snapshot};
 
@@ -118,5 +118,55 @@ fn a_new_place_does_not_reuse_the_id_of_a_place_in_the_file() {
         trip.itinerary
             .trip_places()
             .all(|place| place.id.0 < trip.next_place_id)
+    );
+}
+
+/// Returns the JSON of a file in the form of version 2, in which the purchase date of the
+/// tickets is `null` for "today" or a plain date string.
+fn version_2_json_with_purchase_date(purchase_date: &str) -> String {
+    let trip = demo_trip();
+    let document = StoredSnapshot::of_trip(demo_snapshot(), &trip);
+    let mut value = serde_json::to_value(&document).unwrap();
+    value["schema_version"] = serde_json::Value::from(2);
+    let preferences = &mut value["editable_trip"]["preferences"]["ticket_preferences"];
+    assert_eq!(preferences["assumed_purchase_date"], "Today");
+    preferences["assumed_purchase_date"] = serde_json::from_str(purchase_date).unwrap();
+    value.to_string()
+}
+
+#[test]
+fn a_version_2_file_with_no_purchase_date_opens_with_today() {
+    let json = version_2_json_with_purchase_date("null");
+    let parsed: StoredSnapshot = serde_json::from_str(&json).unwrap();
+    let opened = parsed.into_editable_trip().unwrap();
+    assert_eq!(
+        opened.preferences.ticket_preferences.assumed_purchase_date,
+        PurchaseDate::Today
+    );
+}
+
+#[test]
+fn a_version_2_file_with_a_purchase_date_opens_with_that_date() {
+    let json = version_2_json_with_purchase_date("\"2026-12-01\"");
+    let parsed: StoredSnapshot = serde_json::from_str(&json).unwrap();
+    let opened = parsed.into_editable_trip().unwrap();
+    assert_eq!(
+        opened.preferences.ticket_preferences.assumed_purchase_date,
+        PurchaseDate::On(chrono::NaiveDate::from_ymd_opt(2026, 12, 1).unwrap())
+    );
+}
+
+#[test]
+fn a_file_of_the_current_version_keeps_its_purchase_date() {
+    let mut trip = demo_trip();
+    trip.preferences.ticket_preferences.assumed_purchase_date =
+        PurchaseDate::On(chrono::NaiveDate::from_ymd_opt(2026, 12, 1).unwrap());
+    let document = StoredSnapshot::of_trip(demo_snapshot(), &trip);
+    let parsed: StoredSnapshot =
+        serde_json::from_str(&serde_json::to_string(&document).unwrap()).unwrap();
+    let opened = parsed.into_editable_trip().unwrap();
+    assert_eq!(
+        opened.preferences.ticket_preferences.assumed_purchase_date,
+        trip.preferences.ticket_preferences.assumed_purchase_date
     );
 }
