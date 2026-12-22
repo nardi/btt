@@ -22,6 +22,9 @@ pub struct RideInput {
     pub to_name: SmolStr,
     /// Position of the boarding station.
     pub from_coordinates: GeoCoordinates,
+    /// The NUTS code of the region of the boarding station, as `btt_fares::region_at` returns
+    /// it.
+    pub from_region: SmolStr,
     /// Position of the alighting station.
     pub to_coordinates: GeoCoordinates,
     /// Departure.
@@ -136,6 +139,7 @@ pub fn ride_input(
         from_name: from.name.clone(),
         to_name: to.name.clone(),
         from_coordinates: from.coordinates,
+        from_region: btt_fares::region_at(from.coordinates),
         to_coordinates: to.coordinates,
         departure_time: ride.departure_time,
         arrival_time: ride.arrival_time,

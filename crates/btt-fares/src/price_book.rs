@@ -28,6 +28,9 @@ pub struct RideFacts<'a> {
     pub from_station: &'a str,
     /// Name of the alighting station. Empty when not known.
     pub to_station: &'a str,
+    /// The NUTS code of the region of the boarding station, as `region_at` returns it. Empty
+    /// when not known.
+    pub from_region: &'a str,
 }
 
 impl<'a> RideFacts<'a> {
@@ -45,6 +48,7 @@ impl<'a> RideFacts<'a> {
             date: None,
             from_station: "",
             to_station: "",
+            from_region: &ride.from_region,
         }
     }
 
@@ -166,6 +170,7 @@ mod tests {
             date: None,
             from_station: "",
             to_station: "",
+            from_region: "",
         }
     }
 

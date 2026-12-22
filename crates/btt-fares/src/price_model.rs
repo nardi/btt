@@ -70,6 +70,8 @@ enum Feature {
     BorderBase,
     /// The border surcharge of one operator.
     BorderOperator(SmolStr),
+    /// The offset of a kind of train in a region, by the NUTS code of the region.
+    RegionKind(SmolStr, TrainKind),
 }
 
 /// What the model reads from a run of trains.
@@ -94,6 +96,9 @@ struct RunSummary<'a> {
     band_log_price: Option<f64>,
     /// The route of the run, when the rides name its end stations.
     route: Option<RouteKey>,
+    /// The NUTS code of the region of the boarding station of the longest ride, for a run
+    /// inside a country of `region_countries`. Empty otherwise.
+    region: SmolStr,
 }
 
 /// A route by its operator and its two end stations, in either direction.
@@ -209,6 +214,8 @@ struct StoredRide {
     offers_berths: bool,
     /// The train as category and number. Empty when not known.
     train: SmolStr,
+    /// The NUTS code of the region of the boarding station. Empty when not known.
+    from_region: SmolStr,
 }
 
 impl StoredRide {
@@ -225,6 +232,7 @@ impl StoredRide {
             date: None,
             from_station: "",
             to_station: "",
+            from_region: &self.from_region,
         }
     }
 }
@@ -407,6 +415,12 @@ impl PriceModel {
             rides.first()?.from_station,
             rides.last()?.to_station,
         );
+        let region = match &country {
+            Some(code) if !crosses_border && self.config.region_countries.contains(code) => {
+                SmolStr::from(longest.from_region)
+            }
+            _ => SmolStr::default(),
+        };
         Some(RunSummary {
             operator: longest.operator,
             category: longest.category.to_uppercase().into(),
@@ -417,6 +431,7 @@ impl PriceModel {
             pricing,
             band_log_price,
             route,
+            region,
         })
     }
 
@@ -473,6 +488,7 @@ impl PriceModel {
             Feature::CountryCategory(..) => (0.0, spread.country_category),
             Feature::BorderBase => (0.0, spread.border_base),
             Feature::BorderOperator(_) => (0.0, spread.border_operator),
+            Feature::RegionKind(..) => (0.0, spread.region_kind),
         }
     }
 
@@ -514,6 +530,12 @@ impl PriceModel {
             ));
             features.push((
                 Feature::Category(summary.operator.into(), summary.category.clone()),
+                1.0,
+            ));
+        }
+        if !summary.region.is_empty() {
+            features.push((
+                Feature::RegionKind(summary.region.clone(), summary.kind),
                 1.0,
             ));
         }
@@ -919,6 +941,7 @@ impl PriceModel {
                 kilometres: f64::from(ride.distance_metres) / 1000.0,
                 offers_berths: ride.offers_berths,
                 train: ride.train.clone(),
+                from_region: ride.from_region.clone(),
             })
             .collect();
         if rides.iter().all(|ride| ride.train.is_empty()) {

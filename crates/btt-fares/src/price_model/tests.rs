@@ -37,6 +37,7 @@ fn ride<'a>(
         date: None,
         from_station: "",
         to_station: "",
+        from_region: "",
     }
 }
 
@@ -58,6 +59,7 @@ fn observation(ride: &RideFacts<'_>, euro: f64, looked_up_on: NaiveDate) -> Pric
                 distance_metres,
                 offers_berths: ride.offers_berths,
                 train: ride.train.into(),
+                from_region: ride.from_region.into(),
             }],
         },
         price: EuroCents::from_euro(euro),
@@ -379,6 +381,7 @@ fn the_table_prices_single_rides_as_the_model_estimates_them() {
                 date: None,
                 from_station: "",
                 to_station: "",
+                from_region: "",
             }];
             let estimate = model.estimate(&facts).unwrap().median;
             let shift = f64::from(row.shift);
@@ -405,6 +408,7 @@ fn named_ride(train: &str, kilometres: f64, date: NaiveDate) -> RideFacts<'_> {
         date: Some(date),
         from_station: "",
         to_station: "",
+        from_region: "",
         ..ride("db-fernverkehr", "ICE", "DE", "DE", kilometres)
     }
 }
@@ -498,6 +502,7 @@ fn intercity_between<'a>(from_station: &'a str, to_station: &'a str) -> RideFact
     RideFacts {
         from_station,
         to_station,
+        from_region: "",
         ..ride("ns", "Intercity", "NL", "NL", 80.0)
     }
 }
@@ -658,4 +663,27 @@ fn a_run_without_a_covering_band_tariff_uses_the_terms() {
     );
     let estimate = prior_model().estimate(&[abroad]).unwrap();
     assert_eq!(estimate.basis, EstimateBasis::Terms);
+}
+
+#[test]
+fn prices_in_one_region_move_that_region_most() {
+    let mut model = prior_model();
+    let regional = |region| RideFacts {
+        from_region: region,
+        ..ride("trenitalia", "REG", "IT", "IT", 60.0)
+    };
+    let (lombardy, campania) = (regional("ITC4"), regional("ITF3"));
+    let prior = median(&model, &lombardy);
+    // Prices at the prior in Campania keep the terms of the country near the prior, so the
+    // difference between the two regions is left to the region terms.
+    for day_number in 1..=10 {
+        model.observe(&observation(&lombardy, prior * 1.5, day(day_number)));
+        model.observe(&observation(&campania, prior, day(day_number)));
+    }
+    let lombardy_shift = (median(&model, &lombardy) / prior).ln();
+    let campania_shift = (median(&model, &campania) / prior).ln();
+    assert!(
+        lombardy_shift > campania_shift + 0.1,
+        "{lombardy_shift} and {campania_shift}"
+    );
 }

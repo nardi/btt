@@ -63,6 +63,7 @@ $$
 & + (a_k + b_k\,u) && \text{kind } k \\
 & + d_{c,k} && \text{kind } k \text{ in country } c \\
 & + g_{\text{op},\text{cat}} + h_{c,\text{cat}} && \text{category of the operator and of the country} \\
+& + j_{r,k} && \text{kind } k \text{ in region } r \\
 & + (s\,v + t_\text{op}) \cdot \text{border} + \varepsilon.
 \end{aligned}
 $$
@@ -91,6 +92,16 @@ A table covers a fixed run when every ride is of one of its operators and catego
 
 The line length is not always the tariff distance. A tariff can count a shorter path than the line that the train takes, and the run then falls into a band that is too high. Koleje Mazowieckie, SNCB and ZSSK have no table. NS has no table either, because its fares follow tariff units that the line length does not give.
 
+### Regional levels
+
+In Italy and France, each region sets the fares of its regional trains, and in Spain the prices of the seed also differ per region. For a run inside a country of `region_countries` in `price_model.toml`, the model therefore adds an offset per region and kind of train, $j_{r,k}$. A region without prices keeps the level of its country.
+
+The region is the NUTS code of the boarding station of the longest ride. `data/fares/regions.geojson` contains the NUTS 1 regions of France and Germany and the NUTS 2 regions of Italy and Spain, from the NUTS 2021 file of GISCO at a scale of 1:20 million. These are the levels of the French régions, the German states, the Italian regioni and the Spanish comunidades autónomas. At this scale, a station on a coast or at a border can be outside every region, and its run then has no regional offset.
+
+The GISCO terms do not permit commercial use of the boundaries, and they require an acknowledgement of the source. The notice is "© EuroGeographics for the administrative boundaries", and the About page of the app shows it.
+
+Italy, France and Spain are in `region_countries`. Germany is not, because the regional offsets do not lower the error of its prices. A live price that the app stored before it recorded regions has no region, so it changes the terms of the country and the operator only.
+
 ### Priors
 
 Every weight has a normal prior, independent of the others:
@@ -113,6 +124,7 @@ Every weight has a normal prior, independent of the others:
 | Kind in a country $d_{c,k}$ | 0 | 0.2 |
 | Category of the operator $g_{\text{op},\text{cat}}$ | 0 | 0.14 |
 | Category of the country $h_{c,\text{cat}}$ | 0 | 0.4 |
+| Kind in a region $j_{r,k}$ | 0 | 0.15 |
 | Border base fare $s$ | 0 | 1.0 |
 | Border offset of the operator $t_\text{op}$ | 0 | 0.42 |
 
@@ -148,7 +160,7 @@ The timetable holds hundreds of categories, and most of them never get a live pr
 
 The planner's search prices millions of rides, and running the full model for each would cost more than the rest of the search. At the start of a plan the app therefore builds a `PriceTable` from the posterior mean of the model. The table has one row per class of ride. A class is the operator, the category, whether the trains have berths and the country of the boarding station. A row holds the coefficients of the log price, `constant + distance·u + curve·u² + base·b`. Here `u` is the log distance and `b` the base term, both of a ride length in kilometres. Pricing a ride then takes a few multiplications and one exponential.
 
-The rows leave out the border surcharge, because the search prices a ride by the station it boards at. They also leave out the band prices and the last prices of routes, because a row contains terms only. Some prices in the search are therefore a little off. The ranking prices every journey the search returns with the exact cover, so the final order is still right.
+The rows leave out the border surcharge, because the search prices a ride by the station it boards at. They also leave out the band prices, the last prices of routes and the regional offsets, because a row contains only the terms of its class. Some prices in the search are therefore a little off. The ranking prices every journey the search returns with the exact cover, so the final order is still right.
 
 Even a logarithm and an exponential add up when the search asks for about ten million prices per leg. Each row therefore also stores its price at every whole kilometre, up to twice the longest route that uses the row, and the search interpolates between two kilometres. The result differs from the formula by at most a cent for a ride of 5 km or more. A distance past the stored prices falls back to the formula.
 
@@ -287,7 +299,7 @@ The experiments in this section and the next use the reference model of the prev
 
 Dutch and Polish fares follow published tariffs, and the model learns them to within a few percent. The terms for the base fare and the price per kilometre of each operator matter most there, because each regional operator sets its own. Why does the Dutch range of this table hold 94 percent instead of 80? Most Dutch prices hit the tariff almost exactly, and a few lie well off it. A normal range that is wide enough for the few then holds more than 80 percent of the rest.
 
-Italian regional fares are set by each region. A short trip in Lazio costs about one euro, and the Cinque Terre line has a tourist fare of eight euro. The model can only learn such fares per operator. Danish saver fares vary a lot from train to train.
+Italian regional fares are set by each region. A short trip in Lazio costs about one euro, and the Cinque Terre line has a tourist fare of eight euro. The model learns an offset for each region and kind of train, but not the fare of a single line. Danish saver fares vary a lot from train to train.
 
 Swiss fares are harder to explain. We tried the days ahead, the time of day, the weekend, a curve in the distance, a shift of 0, 5 or 20 km, hinges in the distance curve at 5, 15 and 40 km, and an offset per station or per region of about 25 km. None of them moves the error by more than the noise. All land between 1.19 and 1.24, with mean errors of the log price between 0.238 and 0.262. A fit on all prices leaves a spread of about 0.3 on the log price within every group of distance, days ahead, hour, category and operator. The error therefore comes from what the model does not see. Short Swiss trips cost the fare of the zones of a local tariff network, which does not follow the distance. And a saver fare can halve the price of a train when the site has one left.
 
@@ -299,7 +311,7 @@ The days ahead are the other obvious candidate. A saver fare opens and closes at
 
 `price_tuning` with the mode `groups` reports the scores per country, kind, operator and pricing class. Its column `width` is the mean width of the range on the log scale. Its column `narrow` is the share of ranges that the app shows as one amount, such as `~€10`. A range is narrow when its width in euros is at most 6 percent of its low end, with a minimum of 0.20 euro and a maximum of 4 euro. `BTT_FOLD_BY=route` puts each route in one fold only. `BTT_FOLD_BY=repeated` tests the latest lookup of each route that the seed has more than once, after the model has learned from all other prices.
 
-The first table compares the model with and without the pricing classes and what depends on them, on the 1374 prices of the seed. Without them, the terms price every run. Folds by route test each price three times, in three random splits.
+The first table compares the model with and without the pricing classes and what depends on them, on the 1374 prices of the seed. Without them, the terms price every run. Both sides leave out the regional levels. Folds by route test each price three times, in three random splits.
 
 | Prices | Folds | Count | Median error, without | Median error, with | Inside, without | Inside, with | Width, without | Width, with | Narrow, with |
 |---|---|---|---|---|---|---|---|---|---|
@@ -323,6 +335,16 @@ No range is narrow without the classes. On a route that the model has a live pri
 | France | 1.216 | 1.217 | 0.728 | 0.742 |
 
 The band tariffs give most of the gain in Poland. In Hungary, the MÁV table lowers the median error from 1.151 to 1.111 and makes the range 29 percent narrower. The range still holds 81 percent of the Hungarian prices. The mean error of the log price rises from 0.262 to 0.288 with the table, because a few live prices of MÁV are far below the published tariff.
+
+The regional levels lower the error in Italy, Spain and France. The next table compares the model with and without them, with the pricing classes on both sides and folds by route. The median error over all prices goes from 1.097 to 1.091. In France the range becomes wider.
+
+| Prices by route | Median error, without | Median error, with | Inside, without | Inside, with | Width, without | Width, with |
+|---|---|---|---|---|---|---|
+| Italy | 1.201 | 1.130 | 81 percent | 84 percent | 0.731 | 0.640 |
+| Spain | 1.149 | 1.114 | 74 percent | 81 percent | 0.546 | 0.505 |
+| France | 1.217 | 1.188 | 77 percent | 77 percent | 0.742 | 0.812 |
+
+With Germany in `region_countries`, the median error of the German prices goes from 1.240 to 1.265.
 
 ### Other kinds of model
 

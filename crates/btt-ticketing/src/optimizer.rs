@@ -314,6 +314,7 @@ impl<'a> Problem<'a> {
                                 date: Some(ride.departure_date),
                                 from_station: &ride.from_name,
                                 to_station: &ride.to_name,
+                                from_region: &ride.from_region,
                             })
                             .collect();
                         scaled(&book.price_run(&facts), settings.single_ticket_percent)
@@ -964,6 +965,7 @@ impl<'a> Problem<'a> {
                     distance_metres: (ride.distance_kilometres * 1000.0).round() as u32,
                     offers_berths: ride.offers_berths,
                     train: ride.train_name().into(),
+                    from_region: ride.from_region.clone(),
                 })
                 .collect(),
         })

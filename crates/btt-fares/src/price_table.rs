@@ -26,8 +26,8 @@ pub struct RouteClass {
 /// `kilometres` is `exp(constant + distance·u + curve·u² + base·b)`, where `u` is the log of
 /// the kilometres over the reference distance and `b` fades with the distance the way the
 /// model's base term does. The border surcharge is left out, because the search prices a ride
-/// by the station it boards at. The band prices and the last prices of routes are left out as
-/// well, because a row contains terms only.
+/// by the station it boards at. The band prices, the last prices of routes and the regional
+/// offsets are left out as well, because a row contains only the terms of its class.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PriceRow {
     /// The log price at the reference distance, with every offset of the class.

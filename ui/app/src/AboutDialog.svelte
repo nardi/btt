@@ -165,6 +165,15 @@
     <a href="https://openfreemap.org" rel="noopener noreferrer" target="_blank">OpenFreeMap</a>.
   </p>
 
+  <h2>Regions</h2>
+  <p>
+    The price estimates use the NUTS regions of <a
+      href="https://ec.europa.eu/eurostat/web/gisco/geodata/statistical-units/territorial-units-statistics"
+      rel="noopener noreferrer"
+      target="_blank">Eurostat GISCO</a
+    >. © EuroGeographics for the administrative boundaries.
+  </p>
+
   {#if features.dataLocation}
     <h2>Data location</h2>
     {#if locationStatus === null}
