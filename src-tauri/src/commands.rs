@@ -289,7 +289,7 @@ async fn quote_ticket(state: &AppState, request: &LiveQuoteRequest) -> Option<Li
     .await;
     let model_estimate = crate::price_learning::learn_from_lookup(state, request, &outcome);
     let quote = match &outcome {
-        crate::ticket_report::LiveQuoteOutcome::Quoted { price } => {
+        crate::ticket_report::LiveQuoteOutcome::Quoted { price, .. } => {
             Some(LiveQuote::Priced(price.clone()))
         }
         crate::ticket_report::LiveQuoteOutcome::NotSold => Some(LiveQuote::Unavailable),

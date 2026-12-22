@@ -173,7 +173,8 @@ async fn run_seed(app: AppHandle, path: std::ffi::OsString) {
             queue.push_back((operator, request, attempts + 1));
             continue;
         }
-        let (LiveQuoteOutcome::Quoted { price }, Some(run)) = (outcome, request.run) else {
+        let (LiveQuoteOutcome::Quoted { price, fare_kind }, Some(run)) = (outcome, request.run)
+        else {
             continue;
         };
         let observation = PriceObservation {
@@ -182,6 +183,7 @@ async fn run_seed(app: AppHandle, path: std::ffi::OsString) {
             original: price.original,
             looked_up_on: today,
             source: price.source.name,
+            fare_kind,
         };
         if let Ok(line) = serde_json::to_string(&observation) {
             let _ = writeln!(output, "{line}");
