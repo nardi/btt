@@ -116,6 +116,21 @@
           "url": "https://www.ouigo.com/*"
         },
         {
+          "url": "https://www.amtrak.com/*"
+        },
+        {
+          "url": "https://www.viarail.ca/*"
+        },
+        {
+          "url": "https://www.gobrightline.com/*"
+        },
+        {
+          "url": "https://www.gotransit.com/*"
+        },
+        {
+          "url": "https://www.mbta.com/*"
+        },
+        {
           "url": "https://www.vagonweb.cz/*"
         }
       ]

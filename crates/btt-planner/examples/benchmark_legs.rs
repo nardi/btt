@@ -76,10 +76,11 @@ impl JourneyPricer for TicketingPricer {
             .map(|class| {
                 let country = btt_fares::country_of_time_zone(&class.time_zone);
                 btt_planner::RidePassRow {
-                    takes: self
-                        .data
-                        .reservations
-                        .pass_accepted(&class.category, &class.operator),
+                    takes: self.data.reservations.pass_accepted(
+                        &class.category,
+                        &class.operator,
+                        country,
+                    ),
                     cents: btt_ticketing::pass_cents_for_class(
                         &class.category,
                         &class.operator,

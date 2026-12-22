@@ -124,6 +124,16 @@ fn a_week_of_long_rides_is_cheaper_on_a_pass() {
 }
 
 #[test]
+fn a_trip_in_north_america_offers_no_pass() {
+    let rides = (0..7)
+        .map(|day| ride(day, ("US", "US"), "Acela", 600.0, false))
+        .collect();
+    let plan = plan(rides, Some(&adult("NL")));
+    assert_eq!(plan.strategies.len(), 1);
+    assert_eq!(plan.strategies[0].kind, StrategyKind::SingleTickets);
+}
+
+#[test]
 fn a_mandatory_reservation_adds_to_the_pass_day() {
     let rides = (0..4)
         .map(|day| ride(day, ("FR", "FR"), "TGV INOUI", 700.0, false))

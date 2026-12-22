@@ -2,6 +2,10 @@
 
 /// Returns the English name of the country that a time zone belongs to, or `None` for a time
 /// zone outside the table.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the function is one table from time zones to countries"
+)]
 pub fn country_of_time_zone(time_zone: chrono_tz::Tz) -> Option<&'static str> {
     // Each arm holds the IANA names and aliases of one country.
     let country = match time_zone.name() {
@@ -14,6 +18,35 @@ pub fn country_of_time_zone(time_zone: chrono_tz::Tz) -> Option<&'static str> {
         "Europe/Sofia" => "Bulgaria",
         "Europe/Zagreb" => "Croatia",
         "Asia/Famagusta" | "Asia/Nicosia" | "Europe/Nicosia" => "Cyprus",
+        "America/Atikokan"
+        | "America/Blanc-Sablon"
+        | "America/Cambridge_Bay"
+        | "America/Creston"
+        | "America/Dawson"
+        | "America/Dawson_Creek"
+        | "America/Edmonton"
+        | "America/Fort_Nelson"
+        | "America/Glace_Bay"
+        | "America/Goose_Bay"
+        | "America/Halifax"
+        | "America/Inuvik"
+        | "America/Iqaluit"
+        | "America/Moncton"
+        | "America/Montreal"
+        | "America/Nipigon"
+        | "America/Pangnirtung"
+        | "America/Rainy_River"
+        | "America/Rankin_Inlet"
+        | "America/Regina"
+        | "America/Resolute"
+        | "America/St_Johns"
+        | "America/Swift_Current"
+        | "America/Thunder_Bay"
+        | "America/Toronto"
+        | "America/Vancouver"
+        | "America/Whitehorse"
+        | "America/Winnipeg"
+        | "America/Yellowknife" => "Canada",
         "Europe/Prague" => "Czechia",
         "Europe/Copenhagen" => "Denmark",
         "Europe/Tallinn" => "Estonia",
@@ -56,6 +89,38 @@ pub fn country_of_time_zone(time_zone: chrono_tz::Tz) -> Option<&'static str> {
         "Asia/Istanbul" | "Europe/Istanbul" => "Turkey",
         "Europe/Kiev" | "Europe/Kyiv" | "Europe/Uzhgorod" | "Europe/Zaporozhye" => "Ukraine",
         "Europe/Belfast" | "Europe/London" => "United Kingdom",
+        "America/Adak"
+        | "America/Anchorage"
+        | "America/Boise"
+        | "America/Chicago"
+        | "America/Denver"
+        | "America/Detroit"
+        | "America/Fort_Wayne"
+        | "America/Indiana/Indianapolis"
+        | "America/Indiana/Knox"
+        | "America/Indiana/Marengo"
+        | "America/Indiana/Petersburg"
+        | "America/Indiana/Tell_City"
+        | "America/Indiana/Vevay"
+        | "America/Indiana/Vincennes"
+        | "America/Indiana/Winamac"
+        | "America/Indianapolis"
+        | "America/Juneau"
+        | "America/Kentucky/Louisville"
+        | "America/Kentucky/Monticello"
+        | "America/Los_Angeles"
+        | "America/Louisville"
+        | "America/Menominee"
+        | "America/Metlakatla"
+        | "America/New_York"
+        | "America/Nome"
+        | "America/North_Dakota/Beulah"
+        | "America/North_Dakota/Center"
+        | "America/North_Dakota/New_Salem"
+        | "America/Phoenix"
+        | "America/Sitka"
+        | "America/Yakutat"
+        | "Pacific/Honolulu" => "United States",
         "Europe/Vatican" => "Vatican City",
         _ => return None,
     };
@@ -79,6 +144,18 @@ mod tests {
         assert_eq!(
             country_of_time_zone(chrono_tz::Europe::Busingen),
             Some("Germany")
+        );
+    }
+
+    #[test]
+    fn zones_of_one_continent_are_in_two_countries() {
+        assert_eq!(
+            country_of_time_zone(chrono_tz::America::Vancouver),
+            Some("Canada")
+        );
+        assert_eq!(
+            country_of_time_zone(chrono_tz::America::Los_Angeles),
+            Some("United States")
         );
     }
 

@@ -35,3 +35,5 @@ second = "A second class pass is valid in second class only."
 not_accepted_categories = ["OUIGO", "ITALO", "FLX", "FLIXTRAIN"]
 # Operators, as `data/operators.toml` names them, whose trains an Interrail pass does not cover.
 not_accepted_operators = ["italo", "flixtrain"]
+# Countries of the timetable in which no Interrail pass is valid.
+countries_without_pass = ["CA", "US"]

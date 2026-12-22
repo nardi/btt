@@ -279,3 +279,34 @@ id = "irish-rail"
 name = "Irish Rail"
 country = "IE"
 agency = 'Irish Rail'
+
+# North America.
+[[operator]]
+id = "amtrak"
+name = "Amtrak"
+country = "US"
+agency = '^Amtrak'
+
+[[operator]]
+id = "via-rail"
+name = "VIA Rail"
+country = "CA"
+agency = '^VIA Rail'
+
+[[operator]]
+id = "brightline"
+name = "Brightline"
+country = "US"
+agency = '^Brightline'
+
+[[operator]]
+id = "go-transit"
+name = "GO Transit"
+country = "CA"
+agency = '^GO Transit'
+
+[[operator]]
+id = "mbta"
+name = "MBTA"
+country = "US"
+agency = '^(MBTA|Massachusetts Bay|Cape Cod Regional)'

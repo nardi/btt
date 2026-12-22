@@ -99,6 +99,31 @@ const OWN_TICKET_OPERATORS: &[OwnTicketOperator] = &[
         shop: "iryo.eu",
         shop_url: "https://iryo.eu/en/",
     },
+    OwnTicketOperator {
+        id: "amtrak",
+        shop: "amtrak.com",
+        shop_url: "https://www.amtrak.com/home.html",
+    },
+    OwnTicketOperator {
+        id: "via-rail",
+        shop: "viarail.ca",
+        shop_url: "https://www.viarail.ca/en",
+    },
+    OwnTicketOperator {
+        id: "brightline",
+        shop: "gobrightline.com",
+        shop_url: "https://www.gobrightline.com/",
+    },
+    OwnTicketOperator {
+        id: "go-transit",
+        shop: "gotransit.com",
+        shop_url: "https://www.gotransit.com/en",
+    },
+    OwnTicketOperator {
+        id: "mbta",
+        shop: "mbta.com",
+        shop_url: "https://www.mbta.com/fares",
+    },
 ];
 
 /// Returns the operator of a run that sells its own tickets, or `None` when the run has none.
@@ -570,9 +595,11 @@ impl<'a> Problem<'a> {
         let accepted: Vec<bool> = rides
             .iter()
             .map(|ride| {
-                self.data
-                    .reservations
-                    .pass_accepted(&ride.train_label.category, &ride.train_label.operator)
+                self.data.reservations.pass_accepted(
+                    &ride.train_label.category,
+                    &ride.train_label.operator,
+                    ride.from_country.as_deref(),
+                )
             })
             .collect();
         let Some(residence) = self.settings.residence_country else {
@@ -670,12 +697,16 @@ impl<'a> Problem<'a> {
         }
     }
 
-    /// Returns the cheapest use of each pass that the traveller can buy, one for each pass.
+    /// Returns the cheapest use of each pass that the traveller can buy, one for each pass. The
+    /// result is empty when a pass covers none of the rides.
     fn pass_choices(&self, singles_by_day: &[Cover]) -> Vec<PassChoice<'a>> {
         let Some(age_group) = PriceAgeGroup::of(self.settings.age_group) else {
             return Vec::new();
         };
         let covered = self.pass_covers_ride();
+        if !covered.contains(&true) {
+            return Vec::new();
+        }
         let mut starts: Vec<NaiveDate> = self
             .days
             .iter()

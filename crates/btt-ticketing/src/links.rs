@@ -36,6 +36,8 @@ pub fn shop_link(country: Option<&str>) -> BookingLink {
         Some("DK") => ("Open the DSB shop", "https://www.dsb.dk/en/"),
         Some("SE") => ("Open the SJ shop", "https://www.sj.se/en"),
         Some("NO") => ("Open the Vy shop", "https://www.vy.no/en"),
+        Some("US") => ("Open Amtrak", "https://www.amtrak.com/home.html"),
+        Some("CA") => ("Open VIA Rail", "https://www.viarail.ca/en"),
         Some("GB") => ("Open National Rail", "https://www.nationalrail.co.uk/"),
         _ => ("Open Trainline", "https://www.thetrainline.com/"),
     };
@@ -596,7 +598,7 @@ mod tests {
         .unwrap();
         let countries = [
             "DE", "AT", "CH", "FR", "IT", "ES", "NL", "BE", "CZ", "PL", "HU", "SK", "DK", "SE",
-            "NO", "GB",
+            "NO", "GB", "US", "CA",
         ];
         let mut urls: Vec<String> = countries
             .iter()
