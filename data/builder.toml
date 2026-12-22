@@ -5,8 +5,8 @@
 validity_window_days = 90
 
 # Categories of trains with couchettes or sleepers, compared without regard to case. A train
-# also counts when any feed gives it the GTFS route type 105, and when any feed's copy of a
-# merged train does.
+# also counts when any feed gives it the GTFS route type 105, when it matches the `night_train`
+# pattern of its feed, and when any feed's copy of a merged train does.
 night_train_categories = [
     "NJ",
     "Nightjet",
@@ -436,3 +436,155 @@ field = "trip_short_name"
 pattern = '^(?<number>.+)$'
 category_field = "agency_name"
 number_is_line = true
+
+# North America. The feeds are optional, so that a failed download of one of them does not stop
+# the build of the European timetable.
+[[feed]]
+mirror_name = "us_Amtrak"
+requirement = "optional"
+# The marker of the border crossing at Niagara Falls, where no traveller gets on or off.
+excluded_station_keys = ["CBN"]
+station_name_noise_pattern = ' Amtrak(?: Sta(?:tion)?)?$'
+# Amtrak publishes this file without a license statement.
+license = "Amtrak GTFS, no license stated"
+license_url = "https://content.amtrak.com/content/gtfs/GTFS.zip"
+[feed.train_label]
+field = "trip_short_name"
+pattern = '^0*(?<number>\d+)$'
+# The long name of a route is the name of the train, such as "Empire Builder".
+category_field = "route_long_name"
+[feed.night_train]
+field = "route_long_name"
+pattern = '^(Auto Train|California Zephyr|Capitol Limited|Cardinal|City of New Orleans|Coast Starlight|Crescent|Empire Builder|Floridian|Lake Shore Limited|Silver Meteor|Silver Star|Southwest Chief|Sunset Limited|Texas Eagle)$'
+
+[[feed]]
+mirror_name = "ca_Viarail"
+requirement = "optional"
+license = "Open Government Licence - Canada"
+license_url = "https://open.canada.ca/en/open-government-licence-canada"
+[feed.train_label]
+field = "trip_short_name"
+# The Maple Leaf is "97-64" here, because VIA Rail and Amtrak give it different numbers. The
+# second one is the Amtrak number, which makes the copies of the two feeds merge.
+pattern = '^(?:\d+-)?0*(?<number>\d+)$'
+category_field = "agency_name"
+[feed.night_train]
+# The Canadian, the Ocean and the Hudson Bay, which have sleepers. The feed names no trains.
+field = "route_long_name"
+pattern = '^(Vancouver - Toronto|Montréal - Halifax|Winnipeg - Churchill)$'
+
+[[feed]]
+mirror_name = "us_Brightline"
+requirement = "optional"
+# Brightline publishes this feed without a license statement.
+license = "Brightline GTFS, no license stated"
+license_url = "https://www.gobrightline.com/"
+[feed.train_label]
+field = "trip_short_name"
+pattern = '^0*(?<number>\d+)$'
+category_field = "agency_name"
+
+[[feed]]
+mirror_name = "us-ma_MBTA"
+requirement = "optional"
+license = "MassDOT Developers License Agreement"
+license_url = "https://www.mass.gov/files/documents/2017/10/27/develop_license_agree_0.pdf"
+[feed.train_label]
+field = "trip_short_name"
+pattern = '^0*(?<number>.+)$'
+category_field = "agency_name"
+
+[[feed]]
+mirror_name = "ca-on_Metrolinx-gotransit"
+requirement = "optional"
+station_name_noise_pattern = ' GO$'
+license = "Open Government Licence - Ontario"
+license_url = "https://www.ontario.ca/page/open-government-licence-ontario"
+[feed.train_label]
+# The trips have no train numbers, so the label shows the line, such as "LW".
+field = "route_short_name"
+pattern = '^(?<number>.+)$'
+category_field = "agency_name"
+number_is_line = true
+
+# Stations that get other details than those of their feeds. The stations of one table become one
+# station, also when their feeds place them so far apart that the builder does not join them.
+[[station]]
+name = "Vancouver Pacific Central"
+stations = [{ feed = "ca_Viarail", key = "8" }, { feed = "us_Amtrak", key = "VAC" }]
+
+[[station]]
+stations = [{ feed = "ca_Viarail", key = "366" }, { feed = "us_Amtrak", key = "UCA" }]
+
+[[station]]
+stations = [
+    { feed = "ca_Viarail", key = "185" },
+    { feed = "ca-on_Metrolinx-gotransit", key = "SCTH" },
+]
+
+[[station]]
+stations = [
+    { feed = "ca_Viarail", key = "322" },
+    { feed = "ca-on_Metrolinx-gotransit", key = "BR" },
+]
+
+[[station]]
+stations = [{ feed = "ca_Viarail", key = "70" }, { feed = "ca-on_Metrolinx-gotransit", key = "GL" }]
+
+[[station]]
+name = "New York Penn Station"
+stations = [{ feed = "us_Amtrak", key = "NYP" }, { feed = "ca_Viarail", key = "120" }]
+
+[[station]]
+name = "Boston South Station"
+stations = [{ feed = "us_Amtrak", key = "BOS" }, { feed = "us-ma_MBTA", key = "place-sstat" }]
+
+[[station]]
+name = "Boston Back Bay"
+stations = [{ feed = "us_Amtrak", key = "BBY" }, { feed = "us-ma_MBTA", key = "place-bbsta" }]
+
+[[station]]
+name = "Boston North Station"
+stations = [{ feed = "us_Amtrak", key = "BON" }, { feed = "us-ma_MBTA", key = "place-north" }]
+
+[[station]]
+name = "New Haven State Street"
+stations = [{ feed = "us_Amtrak", key = "STS" }]
+
+# Canadian stations that have the time zone of New York in their feeds. The planner reads the
+# country from the time zone.
+[[station]]
+name = "Toronto Union Station"
+time_zone = "America/Toronto"
+stations = [
+    { feed = "ca_Viarail", key = "119" },
+    { feed = "us_Amtrak", key = "TWO" },
+    { feed = "ca-on_Metrolinx-gotransit", key = "UN" },
+]
+
+[[station]]
+name = "Montréal Central Station"
+time_zone = "America/Toronto"
+stations = [{ feed = "ca_Viarail", key = "226" }, { feed = "us_Amtrak", key = "MTR" }]
+
+[[station]]
+time_zone = "America/Toronto"
+stations = [{ feed = "ca_Viarail", key = "343" }, { feed = "us_Amtrak", key = "SLQ" }]
+
+[[station]]
+name = "Niagara Falls Ontario"
+time_zone = "America/Toronto"
+stations = [
+    { feed = "ca_Viarail", key = "346" },
+    { feed = "us_Amtrak", key = "NFS" },
+    { feed = "ca-on_Metrolinx-gotransit", key = "NI" },
+]
+
+# Stations on two sides of a river that is the border between Canada and the United States. The
+# distance is short enough for a footpath, but no traveller can walk it within the time that the
+# builder estimates.
+[[separate_stations]]
+stations = [{ feed = "ca_Viarail", key = "341" }, { feed = "us_Amtrak", key = "PTH" }]
+
+[[separate_stations]]
+stations = [{ feed = "ca_Viarail", key = "346" }, { feed = "us_Amtrak", key = "NFL" }]

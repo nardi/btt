@@ -103,7 +103,10 @@ pub fn resolve_trips(
             header.route_type,
             &train_label.category,
             night_train_categories,
-        );
+        ) || feed
+            .night_train_pattern
+            .as_ref()
+            .is_some_and(|rule| rule.pattern.is_match(field_text(header, rule.field).trim()));
         for (service_days, trip_stops) in resolve_to_utc(stops, days, header.time_zone, window) {
             resolved.push(ResolvedTrip {
                 feed_index: trip_key.0,
@@ -245,10 +248,9 @@ fn offers_berths(route_type: i32, category: &str, night_train_categories: &[Stri
             .any(|night_category| night_category.to_lowercase() == category)
 }
 
-/// Reads a trip's train category and number with the feed's rule. Returns the number for
-/// deduplication and the label for the bundle.
-fn train_label(rule: &TrainLabelRule, header: &FeedTripHeader) -> (String, TrainLabelInput) {
-    let field_text = |field: TrainLabelField| match field {
+/// Returns the text of a field of a trip, or an empty text when the feed leaves it out.
+fn field_text(header: &FeedTripHeader, field: TrainLabelField) -> &str {
+    match field {
         TrainLabelField::TripShortName => header.trip_short_name.as_deref().unwrap_or(""),
         TrainLabelField::TripHeadsign => header.trip_headsign.as_deref().unwrap_or(""),
         TrainLabelField::RouteShortName => header.route_short_name.as_deref().unwrap_or(""),
@@ -258,7 +260,13 @@ fn train_label(rule: &TrainLabelRule, header: &FeedTripHeader) -> (String, Train
         TrainLabelField::RouteType => route_type_category(header.route_type),
         TrainLabelField::AgencyName => header.agency_name.as_str(),
         TrainLabelField::FirstStopId => header.first_stop_id.as_deref().unwrap_or(""),
-    };
+    }
+}
+
+/// Reads a trip's train category and number with the feed's rule. Returns the number for
+/// deduplication and the label for the bundle.
+fn train_label(rule: &TrainLabelRule, header: &FeedTripHeader) -> (String, TrainLabelInput) {
+    let field_text = |field: TrainLabelField| field_text(header, field);
     // The fallback field is only read when the first field does not match the pattern.
     let first_text = field_text(rule.field).trim();
     let text = match rule.fallback_field.map(|field| field_text(field).trim()) {

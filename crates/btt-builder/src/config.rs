@@ -53,6 +53,12 @@ pub enum ConfigError {
         /// What is wrong with the line.
         reason: &'static str,
     },
+    /// A `station` table has fewer stations than its purpose needs.
+    #[error("A station correction needs two stations, or one station and a name or time zone.")]
+    IncompleteStationCorrection,
+    /// The configuration refers to a feed that it does not list.
+    #[error("a station rule names the feed {0}, which the configuration does not list")]
+    UnknownFeed(String),
     /// The validity window is empty or too long.
     #[error("validity_window_days must be between 1 and 128, not {0}")]
     InvalidValidityWindow(u16),
@@ -70,6 +76,55 @@ pub struct BuilderConfig {
     /// Train categories that stand for trains with couchettes or sleepers, such as "NJ",
     /// compared without regard to case.
     pub night_train_categories: Vec<String>,
+    /// Corrections to the stations that the feeds give.
+    pub station_rules: StationRules,
+}
+
+/// Corrections to the stations that the feeds give, for stations that the automatic matching
+/// does not join, name or separate correctly.
+#[derive(Debug, Default)]
+pub struct StationRules {
+    /// Stations that become one station or get other details.
+    pub corrections: Vec<StationCorrection>,
+    /// Pairs of stations that get no footpath, because no traveller can walk between them.
+    pub separate_pairs: Vec<[FeedStationReference; 2]>,
+}
+
+/// Details of one bundle station. Its feed stations become one station, however far apart they
+/// are.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StationCorrection {
+    /// The name of the bundle station. Without it, the station gets its name in the same way as
+    /// every other station.
+    pub name: Option<String>,
+    /// The time zone of the bundle station. The planner reads the country of a station from its
+    /// time zone, so a feed that gives an American zone to a Canadian station needs a correction.
+    pub time_zone: Option<String>,
+    /// The feed stations.
+    pub stations: Vec<FeedStationReference>,
+}
+
+/// A station of a feed. A reference to a station that the feed does not have has no effect,
+/// because feeds change from week to week.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FeedStationReference {
+    /// The mirror name of the feed.
+    pub feed: String,
+    /// The station key, which the `StationKeyRule` of the feed defines.
+    pub key: String,
+}
+
+/// Whether a build can go on without a feed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FeedRequirement {
+    /// A failed download stops the build.
+    #[default]
+    Required,
+    /// A failed download leaves the feed out of the bundle, with a warning in the log.
+    Optional,
 }
 
 /// How to read one feed.
@@ -79,6 +134,8 @@ pub struct FeedConfig {
     /// The part before the first underscore is the country file of the Transitous feed
     /// configuration, the rest is the source name in it.
     pub mirror_name: String,
+    /// Whether the build stops when the feed cannot be downloaded.
+    pub requirement: FeedRequirement,
     /// How to find the station a stop belongs to.
     pub station_key: StationKeyRule,
     /// Name of a key scheme that several feeds share, such as `dhid`. Feeds with the same
@@ -93,8 +150,17 @@ pub struct FeedConfig {
     /// Digits put before the code that the pattern picks, such as the country code `54` that
     /// Czech stop IDs leave out.
     pub station_code_prefix: String,
+    /// Station keys that stand for no real station, such as a marker of a border crossing. Trains
+    /// have no stop there in the bundle.
+    pub excluded_station_keys: Vec<String>,
+    /// Pattern of the part of a stop name that says nothing about the place, such as
+    /// " Amtrak Station" at the end. The builder removes it from the name.
+    pub station_name_noise_pattern: Option<String>,
     /// How to read category and number of a train.
     pub train_label: TrainLabelRule,
+    /// Picks further trains with couchettes or sleepers, for a feed whose categories do not tell
+    /// them apart. `BuilderConfig::night_train_categories` applies to every feed.
+    pub night_train_pattern: Option<NightTrainPattern>,
     /// Format of the feed file.
     pub format: FeedFormat,
     /// Where to download the feed when it isn't on the Transitous mirror, which only serves
@@ -213,6 +279,15 @@ pub struct TrainLabelRule {
     pub category_pattern: Option<Regex>,
 }
 
+/// Picks the trains with couchettes or sleepers in one feed.
+#[derive(Debug)]
+pub struct NightTrainPattern {
+    /// Field the pattern reads.
+    pub field: TrainLabelField,
+    /// Pattern that matches the field of a train with couchettes or sleepers.
+    pub pattern: Regex,
+}
+
 /// The configuration file as written.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -221,12 +296,25 @@ struct BuilderConfigFile {
     #[serde(default)]
     night_train_categories: Vec<String>,
     feed: Vec<FeedConfigFile>,
+    #[serde(default)]
+    station: Vec<StationCorrection>,
+    #[serde(default)]
+    separate_stations: Vec<SeparateStationsFile>,
+}
+
+/// Two stations without a footpath between them.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SeparateStationsFile {
+    stations: [FeedStationReference; 2],
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FeedConfigFile {
     mirror_name: String,
+    #[serde(default)]
+    requirement: FeedRequirement,
     station_key_pattern: Option<String>,
     station_key_namespace: Option<String>,
     #[serde(default)]
@@ -234,7 +322,11 @@ struct FeedConfigFile {
     station_code_pattern: Option<String>,
     #[serde(default)]
     station_code_prefix: String,
+    #[serde(default)]
+    excluded_station_keys: Vec<String>,
+    station_name_noise_pattern: Option<String>,
     train_label: TrainLabelFile,
+    night_train: Option<NightTrainFile>,
     #[serde(default)]
     format: FeedFormat,
     source_url: Option<String>,
@@ -270,6 +362,13 @@ struct TrainLabelFile {
     category_pattern: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NightTrainFile {
+    field: TrainLabelField,
+    pattern: String,
+}
+
 /// The stopword file as written.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -296,13 +395,48 @@ impl BuilderConfig {
             .feed
             .into_iter()
             .map(FeedConfig::try_from)
-            .collect::<Result<_, _>>()?;
+            .collect::<Result<Vec<_>, _>>()?;
+        let station_rules = StationRules {
+            corrections: file.station,
+            separate_pairs: file
+                .separate_stations
+                .into_iter()
+                .map(|separate| separate.stations)
+                .collect(),
+        };
+        station_rules.check(&feeds)?;
         Ok(Self {
             validity_window_days: file.validity_window_days,
             feeds,
             station_name_stopwords: stopwords.stopwords,
             night_train_categories: file.night_train_categories,
+            station_rules,
         })
+    }
+}
+
+impl StationRules {
+    /// Checks that every correction has an effect and that every rule names a feed of the
+    /// configuration.
+    fn check(&self, feeds: &[FeedConfig]) -> Result<(), ConfigError> {
+        for correction in &self.corrections {
+            let has_details = correction.name.is_some() || correction.time_zone.is_some();
+            let least_stations = if has_details { 1 } else { 2 };
+            if correction.stations.len() < least_stations {
+                return Err(ConfigError::IncompleteStationCorrection);
+            }
+        }
+        let corrected_stations = self
+            .corrections
+            .iter()
+            .flat_map(|correction| &correction.stations);
+        let unknown = corrected_stations
+            .chain(self.separate_pairs.iter().flatten())
+            .find(|station| !feeds.iter().any(|feed| feed.mirror_name == station.feed));
+        match unknown {
+            Some(station) => Err(ConfigError::UnknownFeed(station.feed.clone())),
+            None => Ok(()),
+        }
     }
 }
 
@@ -356,7 +490,22 @@ impl TryFrom<FeedConfigFile> for FeedConfig {
             }
             None => None,
         };
+        if let Some(pattern) = &file.station_name_noise_pattern {
+            // DuckDB checks the pattern again, as it does for the station keys.
+            Regex::new(pattern).map_err(pattern_error)?;
+        }
+        let night_train_pattern = match file.night_train {
+            Some(night_train) => Some(NightTrainPattern {
+                field: night_train.field,
+                pattern: Regex::new(&night_train.pattern).map_err(pattern_error)?,
+            }),
+            None => None,
+        };
         Ok(Self {
+            requirement: file.requirement,
+            excluded_station_keys: file.excluded_station_keys,
+            station_name_noise_pattern: file.station_name_noise_pattern,
+            night_train_pattern,
             station_key,
             station_key_namespace: file.station_key_namespace,
             station_code_pattern,
@@ -441,6 +590,47 @@ mod tests {
             feed.license_url.as_deref(),
             Some("https://example.org/license")
         );
+    }
+
+    #[test]
+    fn a_feed_is_required_unless_the_configuration_says_otherwise() {
+        let label = r#"
+            [train_label]
+            field = "trip_short_name"
+            pattern = '^(?<number>\d+)$'
+            category_field = "agency_name"
+            "#;
+        let required = feed(&format!("mirror_name = \"us_Amtrak\"\n{label}")).unwrap();
+        assert_eq!(required.requirement, FeedRequirement::Required);
+        let optional = feed(&format!(
+            "mirror_name = \"us_Amtrak\"\nrequirement = \"optional\"\n{label}"
+        ))
+        .unwrap();
+        assert_eq!(optional.requirement, FeedRequirement::Optional);
+    }
+
+    #[test]
+    fn rejects_station_rules_without_effect() {
+        let reference = |feed: &str| FeedStationReference {
+            feed: feed.to_owned(),
+            key: "1".to_owned(),
+        };
+        let correction = |name: Option<&str>, stations| StationRules {
+            corrections: vec![StationCorrection {
+                time_zone: None,
+                name: name.map(str::to_owned),
+                stations,
+            }],
+            separate_pairs: Vec::new(),
+        };
+        assert!(matches!(
+            correction(None, vec![reference("us_Amtrak")]).check(&[]),
+            Err(ConfigError::IncompleteStationCorrection)
+        ));
+        assert!(matches!(
+            correction(Some("Union Station"), vec![reference("us_Amtrak")]).check(&[]),
+            Err(ConfigError::UnknownFeed(feed)) if feed == "us_Amtrak"
+        ));
     }
 
     #[test]
