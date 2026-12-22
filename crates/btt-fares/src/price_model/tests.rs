@@ -30,6 +30,8 @@ fn ride<'a>(
         offers_berths: false,
         train: "",
         date: None,
+        from_station: "",
+        to_station: "",
     }
 }
 
@@ -367,6 +369,8 @@ fn the_table_prices_single_rides_as_the_model_estimates_them() {
                 offers_berths,
                 train: "",
                 date: None,
+                from_station: "",
+                to_station: "",
             }];
             let estimate = model.estimate(&facts).unwrap().median;
             let shift = f64::from(row.shift);
@@ -391,6 +395,8 @@ fn named_ride(train: &str, kilometres: f64, date: NaiveDate) -> RideFacts<'_> {
     RideFacts {
         train,
         date: Some(date),
+        from_station: "",
+        to_station: "",
         ..ride("db-fernverkehr", "ICE", "DE", "DE", kilometres)
     }
 }
@@ -477,4 +483,96 @@ fn a_price_for_the_same_trains_and_day_replaces_the_earlier_one() {
     model.observe(&observation(&seen, 250.0, day(99)));
     model.observe(&observation(&seen, 240.0, day(100)));
     assert_eq!(model.live_runs.len(), 1);
+}
+
+/// A ride of a Dutch intercity between two named stations.
+fn intercity_between<'a>(from_station: &'a str, to_station: &'a str) -> RideFacts<'a> {
+    RideFacts {
+        from_station,
+        to_station,
+        ..ride("ns", "Intercity", "NL", "NL", 80.0)
+    }
+}
+
+/// A live price of the intercity between Utrecht and Zwolle.
+fn intercity_observation(euro: f64, looked_up_on: NaiveDate) -> PriceObservation {
+    let mut live = observation(
+        &ride("ns", "Intercity", "NL", "NL", 80.0),
+        euro,
+        looked_up_on,
+    );
+    live.run.from_station = "Utrecht Centraal".into();
+    live.run.to_station = "Zwolle".into();
+    live
+}
+
+#[test]
+fn the_pricing_class_follows_the_first_matching_rule() {
+    let model = prior_model();
+    assert_eq!(model.pricing_of("ns", "Intercity"), PricingClass::Fixed);
+    assert_eq!(model.pricing_of("ns", "ICE"), PricingClass::Dynamic);
+    assert_eq!(model.pricing_of("ns", "ice"), PricingClass::Dynamic);
+    assert_eq!(
+        model.pricing_of("some-new-operator", "Intercity"),
+        PricingClass::Dynamic
+    );
+}
+
+#[test]
+fn the_last_live_price_of_a_fixed_route_sets_its_estimate() {
+    let mut model = prior_model();
+    let route = intercity_between("Utrecht Centraal", "Zwolle");
+    let before = model.estimate(&[route]).unwrap();
+    assert_eq!(before.pricing, PricingClass::Fixed);
+    assert_eq!(before.basis, EstimateBasis::Terms);
+    model.observe(&intercity_observation(18.9, day(10)));
+    model.observe(&intercity_observation(19.4, day(11)));
+    let after = model.estimate(&[route]).unwrap();
+    assert_eq!(after.basis, EstimateBasis::LastRoutePrice);
+    assert!((after.median - 19.4).abs() < 1e-9, "{}", after.median);
+    assert!(log_width(&after) < 0.2 * log_width(&before));
+    // The route key has no direction, so the way back has the same price.
+    let back = model
+        .estimate(&[intercity_between("Zwolle", "Utrecht Centraal")])
+        .unwrap();
+    assert_eq!(back.basis, EstimateBasis::LastRoutePrice);
+    // Another route of the operator only learns through the terms.
+    let other = model
+        .estimate(&[intercity_between("Utrecht Centraal", "Amersfoort Centraal")])
+        .unwrap();
+    assert_eq!(other.basis, EstimateBasis::Terms);
+}
+
+#[test]
+fn a_live_price_of_a_dynamic_fare_does_not_set_its_route() {
+    let mut model = prior_model();
+    let mut live = intercity_observation(19.4, day(10));
+    live.run.rides[0].category = "ICE".into();
+    assert!(model.observe(&live));
+    let route = RideFacts {
+        category: "ICE",
+        ..intercity_between("Utrecht Centraal", "Zwolle")
+    };
+    assert_eq!(
+        model.estimate(&[route]).unwrap().basis,
+        EstimateBasis::Terms
+    );
+    // The regional train of the same operator on that route has no fixed price yet.
+    assert_eq!(
+        model
+            .estimate(&[intercity_between("Utrecht Centraal", "Zwolle")])
+            .unwrap()
+            .basis,
+        EstimateBasis::Terms
+    );
+}
+
+#[test]
+fn a_ride_without_station_names_has_no_route() {
+    let mut model = prior_model();
+    model.observe(&intercity_observation(19.4, day(10)));
+    let estimate = model
+        .estimate(&[ride("ns", "Intercity", "NL", "NL", 80.0)])
+        .unwrap();
+    assert_eq!(estimate.basis, EstimateBasis::Terms);
 }

@@ -27,7 +27,7 @@ reference_kilometres = 100.0
 # noise of a kind of train in every country starts from it, and the prior weight is the number of
 # observations it counts as. The noise of that kind in one country starts from the kind's noise
 # with the kind weight, and the noise of an operator starts from its country's with the operator
-# weight.
+# weight. Fixed and dynamic fares have separate noise at each of these levels.
 [noise]
 standard_deviation = 0.3
 prior_weight = 20.0
@@ -41,6 +41,12 @@ operator_weight = 10.0
 [shared_trains]
 common_share = 0.9
 kept_runs = 64
+
+# The last live price of a route sets the estimate of a run with a fixed fare on that route. The
+# operator and the names of the two end stations identify a route, in either direction. The
+# standard deviation of the log price around the last price allows for a change of the tariff.
+[route]
+standard_deviation = 0.02
 
 # The level that every country starts from: the price per kilometre of a slope of 1, so
 # `euro_per_kilometre × (km + shift)`. This is a lowest fare between a saver fare and a regional
@@ -268,3 +274,76 @@ categories = ["NJ", "EN", "Nightjet", "EuroNight", "INTERCITÉS de nuit"]
 [[kind_rule]]
 kind = "bus"
 categories = ["Bus", "EV", "SEV", "Drempelvrije bus"]
+
+# The pricing class of a train from its operator and category, compared without regard to case.
+# A fixed fare comes from a tariff and is the same on every lookup of the same route. A dynamic
+# fare changes with the day and the demand. The first rule that matches counts, a rule without
+# categories matches every category of its operators, and a train no rule matches is dynamic.
+# A category that sells a saver fare beside the full fare on the same train is dynamic.
+[[pricing_rule]]
+pricing = "dynamic"
+operators = ["ns"]
+categories = ["Eurocity Direct", "ICE", "EC", "IC"]
+
+[[pricing_rule]]
+pricing = "dynamic"
+operators = ["sncb"]
+categories = ["EC", "ICE"]
+
+[[pricing_rule]]
+pricing = "dynamic"
+operators = ["mav", "gysev"]
+categories = ["EC", "RJX"]
+
+[[pricing_rule]]
+pricing = "fixed"
+operators = [
+    "ns", "arriva", "blauwnet-arriva", "blauwnet-keolis", "rrreis-arriva", "rrreis-keolis",
+    "r-net-qbuzz", "sncb", "koleje-mazowieckie", "koleje-wielkopolskie", "polregio", "mav",
+    "gysev", "zssk", "db-regio", "laenderbahn",
+]
+
+[[pricing_rule]]
+pricing = "fixed"
+operators = ["sbb", "bls", "sob", "rhb", "thurbo"]
+categories = ["S", "R", "RE", "PE"]
+
+[[pricing_rule]]
+pricing = "fixed"
+operators = ["pkp-intercity"]
+categories = ["TLK", "IC"]
+
+[[pricing_rule]]
+pricing = "fixed"
+operators = ["cd"]
+categories = ["Os", "Sp", "R"]
+
+[[pricing_rule]]
+pricing = "fixed"
+operators = ["db-fernverkehr"]
+categories = ["RE"]
+
+[[pricing_rule]]
+pricing = "fixed"
+operators = ["oebb"]
+categories = ["S", "R", "REX", "CJX"]
+
+[[pricing_rule]]
+pricing = "fixed"
+operators = ["trenitalia"]
+categories = ["REG", "RV"]
+
+[[pricing_rule]]
+pricing = "fixed"
+operators = ["sncf"]
+categories = ["TER"]
+
+[[pricing_rule]]
+pricing = "fixed"
+operators = ["renfe"]
+categories = ["Cercanías", "MD", "REGIONAL", "REG.EXP."]
+
+[[pricing_rule]]
+pricing = "fixed"
+operators = ["dsb"]
+categories = ["DSB S-tog"]

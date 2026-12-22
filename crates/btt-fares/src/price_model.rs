@@ -19,7 +19,7 @@ use smol_str::SmolStr;
 use crate::FareDataError;
 use crate::price_book::{RideFacts, TicketPriceSource};
 use config::ModelConfig;
-pub use config::TrainKind;
+pub use config::{PricingClass, TrainKind};
 use posterior::Posterior;
 
 /// Live prices below this many euro are left out, because their logarithm says nothing about
@@ -84,17 +84,52 @@ struct RunSummary<'a> {
     kilometres: f64,
     /// Whether the rides touch more than one country.
     crosses_border: bool,
+    /// The pricing class of the longest ride.
+    pricing: PricingClass,
+    /// The route of the run, when the rides name its end stations.
+    route: Option<RouteKey>,
 }
 
-/// A group of runs that shares an estimate of the noise.
+/// A route by its operator and its two end stations, in either direction.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct RouteKey {
+    /// The operator of the longest ride.
+    operator: SmolStr,
+    /// The end station whose name sorts first.
+    first_station: SmolStr,
+    /// The other end station.
+    second_station: SmolStr,
+}
+
+impl RouteKey {
+    /// Returns the key of a route between two stations, or `None` when a name is not known.
+    fn new(operator: &str, from_station: &str, to_station: &str) -> Option<Self> {
+        if from_station.is_empty() || to_station.is_empty() {
+            return None;
+        }
+        let (first, second) = if from_station <= to_station {
+            (from_station, to_station)
+        } else {
+            (to_station, from_station)
+        };
+        Some(Self {
+            operator: operator.into(),
+            first_station: first.into(),
+            second_station: second.into(),
+        })
+    }
+}
+
+/// A group of runs that shares an estimate of the noise. Runs with a fixed fare and runs with a
+/// dynamic fare are in separate groups.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum NoiseGroup {
     /// The runs of one kind of train in every country.
-    Kind(TrainKind),
+    Kind(TrainKind, PricingClass),
     /// The runs of one kind of train in one country, empty when not known.
-    CountryKind(SmolStr, TrainKind),
+    CountryKind(SmolStr, TrainKind, PricingClass),
     /// The runs of one operator.
-    Operator(SmolStr),
+    Operator(SmolStr, PricingClass),
 }
 
 /// The running estimate of the noise of one group of runs.
@@ -134,6 +169,19 @@ pub struct PriceEstimate {
     /// The trains of the run that a live price for the same day also covers, such as `ICE 848`.
     /// The estimate leans on that price. Empty when no such price is known.
     pub shared_trains: Vec<SmolStr>,
+    /// The pricing class of the longest ride of the run.
+    pub pricing: PricingClass,
+    /// What the median and the range come from.
+    pub basis: EstimateBasis,
+}
+
+/// What an estimate of the fare of a run comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EstimateBasis {
+    /// The terms of the model.
+    Terms,
+    /// The last live price of the same route, for a run with a fixed fare.
+    LastRoutePrice,
 }
 
 /// One ride of a run that a live price covered, kept to compare with other runs.
@@ -167,6 +215,8 @@ impl StoredRide {
             offers_berths: self.offers_berths,
             train: &self.train,
             date: None,
+            from_station: "",
+            to_station: "",
         }
     }
 }
@@ -217,8 +267,8 @@ pub struct PriceModel {
     posterior: Posterior,
     /// The number of observations that involved each term, by index.
     observation_counts: Vec<u32>,
-    /// The noise of each kind of train in each country. Countries differ a lot here, from the
-    /// fixed fares of the Netherlands to the saver and zone fares of Switzerland.
+    /// The noise of each group of runs. Countries differ a lot here, from the fixed fares of the
+    /// Netherlands to the saver and zone fares of Switzerland.
     noise: HashMap<NoiseGroup, NoiseEstimate>,
     /// The day the posterior holds for, which is the day of the latest observation or later.
     current_day: Option<NaiveDate>,
@@ -226,6 +276,8 @@ pub struct PriceModel {
     interval_half_width: f64,
     /// The latest runs with named trains that a live price covered, oldest first.
     live_runs: Vec<LiveRun>,
+    /// The log of the last live price in euro of each route with a fixed fare.
+    route_prices: HashMap<RouteKey, f64>,
 }
 
 impl PriceModel {
@@ -246,6 +298,7 @@ impl PriceModel {
             current_day: None,
             interval_half_width,
             live_runs: Vec::new(),
+            route_prices: HashMap::new(),
         })
     }
 
@@ -317,6 +370,11 @@ impl PriceModel {
         } else {
             first_country.map(SmolStr::from)
         };
+        let route = RouteKey::new(
+            longest.operator,
+            rides.first()?.from_station,
+            rides.last()?.to_station,
+        );
         Some(RunSummary {
             operator: longest.operator,
             category: longest.category.to_uppercase().into(),
@@ -324,6 +382,8 @@ impl PriceModel {
             kind,
             kilometres: rides.iter().map(|ride| ride.distance_kilometres).sum(),
             crosses_border,
+            pricing: self.config.pricing_of(longest.operator, longest.category),
+            route,
         })
     }
 
@@ -446,17 +506,22 @@ impl PriceModel {
         let mut variance = prior.standard_deviation * prior.standard_deviation;
         let mut weight = prior.prior_weight;
         if prior.kind_weight > 0.0 {
-            variance = estimate(NoiseGroup::Kind(summary.kind)).variance(variance, weight);
+            variance = estimate(NoiseGroup::Kind(summary.kind, summary.pricing))
+                .variance(variance, weight);
             weight = prior.kind_weight;
         }
         variance = estimate(NoiseGroup::CountryKind(
             summary.country.clone().unwrap_or_default(),
             summary.kind,
+            summary.pricing,
         ))
         .variance(variance, weight);
         if prior.operator_weight > 0.0 && !summary.operator.is_empty() {
-            variance = estimate(NoiseGroup::Operator(summary.operator.into()))
-                .variance(variance, prior.operator_weight);
+            variance = estimate(NoiseGroup::Operator(
+                summary.operator.into(),
+                summary.pricing,
+            ))
+            .variance(variance, prior.operator_weight);
         }
         variance
     }
@@ -552,21 +617,49 @@ impl PriceModel {
         })
     }
 
+    /// Returns the log of the last live price of the route of a run, when the run has a fixed fare
+    /// and the model has learned from such a price.
+    fn last_route_price(&self, summary: &RunSummary<'_>) -> Option<f64> {
+        match summary.pricing {
+            PricingClass::Fixed => self.route_prices.get(summary.route.as_ref()?).copied(),
+            PricingClass::Dynamic => None,
+        }
+    }
+
     /// Estimates the lowest fare of a run, or returns `None` for an empty run.
+    ///
+    /// The last live price of the same route sets the estimate of a fixed fare. Every other
+    /// estimate comes from the terms and from a live price of a run on the same trains and day.
     pub fn estimate(&self, rides: &[RideFacts<'_>]) -> Option<PriceEstimate> {
         let log = self.log_estimate(rides)?;
-        let adjustment = self.shared_adjustment(rides, &log);
-        let (shift, noise_reduction, shared_trains) =
-            adjustment.map_or((0.0, 0.0, Vec::new()), |adjustment| {
-                (
-                    adjustment.shift,
-                    adjustment.noise_reduction,
-                    adjustment.trains,
-                )
-            });
-        let mean = log.mean + shift;
-        let noise_variance = log.noise_variance - noise_reduction;
-        let spread = (log.parameter_variance + noise_variance).sqrt() * self.interval_half_width;
+        let (mean, variance, shared_trains, basis) = if let Some(last_log_price) =
+            self.last_route_price(&log.summary)
+        {
+            (
+                last_log_price,
+                self.config.route.standard_deviation.powi(2),
+                Vec::new(),
+                EstimateBasis::LastRoutePrice,
+            )
+        } else {
+            let variance = log.parameter_variance + log.noise_variance;
+            let (shift, noise_reduction, trains) =
+                self.shared_adjustment(rides, &log)
+                    .map_or((0.0, 0.0, Vec::new()), |adjustment| {
+                        (
+                            adjustment.shift,
+                            adjustment.noise_reduction,
+                            adjustment.trains,
+                        )
+                    });
+            (
+                log.mean + shift,
+                variance - noise_reduction,
+                trains,
+                EstimateBasis::Terms,
+            )
+        };
+        let spread = variance.sqrt() * self.interval_half_width;
         let summary = log.summary;
         Some(PriceEstimate {
             median: mean.exp(),
@@ -579,7 +672,14 @@ impl PriceModel {
             }),
             country: summary.country,
             shared_trains,
+            pricing: summary.pricing,
+            basis,
         })
+    }
+
+    /// Returns the pricing class of a train from its operator and its category.
+    pub fn pricing_of(&self, operator: &str, category: &str) -> PricingClass {
+        self.config.pricing_of(operator, category)
     }
 
     /// Prices a run as a range, or returns `None` for an empty run.
@@ -604,7 +704,9 @@ impl PriceModel {
         } else {
             "It has no live prices for this country yet, so the range is wide.".to_owned()
         };
-        let basis = if estimate.shared_trains.is_empty() {
+        let basis = if estimate.basis == EstimateBasis::LastRoutePrice {
+            "It has a live price of this route, whose fare is fixed.".to_owned()
+        } else if estimate.shared_trains.is_empty() {
             basis
         } else {
             format!(
@@ -724,6 +826,15 @@ impl PriceModel {
             self.observation_counts[index] += 1;
         }
         self.keep_live_run(observation, log_price);
+        if summary.pricing == PricingClass::Fixed
+            && let Some(route) = RouteKey::new(
+                summary.operator,
+                &observation.run.from_station,
+                &observation.run.to_station,
+            )
+        {
+            self.route_prices.insert(route, log_price);
+        }
         true
     }
 
@@ -780,11 +891,18 @@ fn base_term(kilometres: f64) -> f64 {
 /// Returns the groups whose noise estimates a run feeds.
 fn noise_groups(summary: &RunSummary<'_>) -> Vec<NoiseGroup> {
     let mut groups = vec![
-        NoiseGroup::Kind(summary.kind),
-        NoiseGroup::CountryKind(summary.country.clone().unwrap_or_default(), summary.kind),
+        NoiseGroup::Kind(summary.kind, summary.pricing),
+        NoiseGroup::CountryKind(
+            summary.country.clone().unwrap_or_default(),
+            summary.kind,
+            summary.pricing,
+        ),
     ];
     if !summary.operator.is_empty() {
-        groups.push(NoiseGroup::Operator(summary.operator.into()));
+        groups.push(NoiseGroup::Operator(
+            summary.operator.into(),
+            summary.pricing,
+        ));
     }
     groups
 }
