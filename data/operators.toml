@@ -122,7 +122,7 @@ agency = '^Rhätische Bahn'
 id = "oebb"
 name = "ÖBB"
 country = "AT"
-agency = '^(OEBB|ÖBB)'
+agency = '^(OEBB|ÖBB|Österreichische Bundesbahnen)'
 
 [[operator]]
 id = "westbahn"
@@ -241,7 +241,7 @@ agency = '^Železničná spoločnosť Slovensko'
 id = "mav"
 name = "MÁV"
 country = "HU"
-agency = '^(MÁV|MAV)$'
+agency = '^(MÁV|MAV|MÁV Személyszállítási Zrt\.)$'
 
 [[operator]]
 id = "pkp-intercity"

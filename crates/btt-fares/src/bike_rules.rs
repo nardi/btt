@@ -145,6 +145,32 @@ mod tests {
     }
 
     #[test]
+    fn brands_of_one_operator_have_their_own_rules() {
+        let rules = FareData::bundled().unwrap().bike_rules;
+        let mode = |operator, category| rules.for_train(operator, category).unwrap().mode;
+        assert_eq!(
+            mode("ouigo", "OUIGO Train Classique"),
+            BikeCarriageMode::Reservation
+        );
+        assert_eq!(mode("sncf", "INTERCITES"), BikeCarriageMode::Reservation);
+        assert_eq!(
+            mode("sncf", "INTERCITES de nuit"),
+            BikeCarriageMode::Reservation
+        );
+        assert_eq!(mode("sj", "SJ"), BikeCarriageMode::BaggedOnly);
+        assert_eq!(mode("sj", "SJ Nord"), BikeCarriageMode::Ticket);
+    }
+
+    #[test]
+    fn the_ns_day_ticket_covers_no_international_category() {
+        let rules = FareData::bundled().unwrap().bike_rules;
+        for category in ["Eurocity Direct", "EuroCity", "ICE", "Nightjet", "Eurostar"] {
+            assert_ne!(rules.for_train("ns", category).unwrap().id, "nl-ns");
+        }
+        assert_eq!(rules.for_train("ns", "Intercity").unwrap().id, "nl-ns");
+    }
+
+    #[test]
     fn a_rule_with_inverted_fees_is_rejected() {
         let text = r#"
             [[rule]]
