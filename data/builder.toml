@@ -527,6 +527,7 @@ license_url = "https://www.mass.gov/files/documents/2017/10/27/develop_license_a
 [feed.train_label]
 field = "trip_short_name"
 pattern = '^0*(?<number>.+)$'
+number_scope = "this_feed"
 category_field = "agency_name"
 
 [[feed]]
@@ -536,11 +537,301 @@ station_name_noise_pattern = ' GO$'
 license = "Open Government Licence - Ontario"
 license_url = "https://www.ontario.ca/page/open-government-licence-ontario"
 [feed.train_label]
-# The trips have no train numbers, so the label shows the line, such as "LW".
+# The train number is the last part of the trip, such as "20261211-LW-1635".
+field = "trip_id"
+pattern = '^\d+-\w+-0*(?<number>\w+)$'
+number_scope = "this_feed"
+category_field = "agency_name"
+
+[[feed]]
+mirror_name = "us-ny_LIRR"
+requirement = "optional"
+license = "MTA data feed terms"
+license_url = "https://www.mta.info/developers/terms-and-conditions"
+[feed.train_label]
+field = "trip_short_name"
+pattern = '^0*(?<number>.+)$'
+number_scope = "this_feed"
+category_field = "agency_name"
+
+[[feed]]
+mirror_name = "us-ny_MetroNorth"
+requirement = "optional"
+license = "MTA data feed terms"
+license_url = "https://www.mta.info/developers/terms-and-conditions"
+[feed.train_label]
+field = "trip_short_name"
+pattern = '^0*(?<number>.+)$'
+number_scope = "this_feed"
+category_field = "agency_name"
+
+[[feed]]
+mirror_name = "us-nj_NJ-Transit-Rail"
+requirement = "optional"
+station_name_noise_pattern = ' \[RR\]$'
+station_name_case = "capitals"
+license = "NJ TRANSIT developer terms"
+license_url = "https://developer.njtransit.com/terms/"
+[feed.train_label]
+# The trips have no short names, and the block of a trip is its train number.
+field = "block_id"
+pattern = '^0*(?<number>.+)$'
+number_scope = "this_feed"
+category_field = "agency_name"
+category_pattern = '^(?<category>NJ TRANSIT)'
+
+[[feed]]
+mirror_name = "us-pa_SEPTA-Rail"
+requirement = "optional"
+license = "SEPTA License Agreement"
+license_url = "https://www3.septa.org/developer/"
+[feed.train_label]
+# The letters before the number are the line, such as "AIR2411".
+field = "trip_short_name"
+pattern = '^[A-Z]*0*(?<number>\d+)$'
+number_scope = "this_feed"
+category_field = "agency_name"
+
+[[feed]]
+mirror_name = "us-md_MTA-marc"
+requirement = "optional"
+# Each direction of travel has its own stop, such as "BRUNSWICK MD MARC eb".
+station_key = "stop_name"
+station_name_noise_pattern = '(?: W VA| MD)? (?:RAIL STATION )?MARC(?: [ns]b| [ew]b| Washington)?$'
+station_name_case = "capitals"
+# The railway publishes this feed without a license statement.
+license = "MARC GTFS, no license stated"
+license_url = "https://www.mta.maryland.gov/developer-resources"
+[feed.train_label]
+field = "trip_short_name"
+pattern = '^(?:Train )?0*(?<number>.+)$'
+number_scope = "this_feed"
+category_field = "route_short_name"
+
+[[feed]]
+mirror_name = "us-va_virginia-railway-express"
+requirement = "optional"
+# The railway publishes this feed without a license statement.
+license = "VRE GTFS, no license stated"
+license_url = "https://www.vre.org/"
+[feed.train_label]
+field = "trip_short_name"
+pattern = '^0*(?<number>.+)$'
+number_scope = "this_feed"
+category_field = "agency_name"
+
+[[feed]]
+mirror_name = "us-ca_Metrolink"
+requirement = "optional"
+# The railway publishes this feed without a license statement.
+license = "Metrolink GTFS, no license stated"
+license_url = "https://metrolinktrains.com/about/gtfs/"
+[feed.train_label]
+field = "trip_short_name"
+pattern = '^0*(?<number>.+)$'
+number_scope = "this_feed"
+category_field = "agency_name"
+category_pattern = '^(?<category>Metrolink)'
+
+[[feed]]
+mirror_name = "us-ca_Caltrain"
+requirement = "optional"
+station_name_noise_pattern = '(?: Caltrain)? Station$'
+license = "Caltrain Developer License Agreement"
+license_url = "https://www.caltrain.com/developer-resources"
+[feed.train_label]
+field = "trip_short_name"
+pattern = '^0*(?<number>.+)$'
+number_scope = "this_feed"
+category_field = "agency_name"
+
+[[feed]]
+mirror_name = "ca-on_UP-Express"
+requirement = "optional"
+license = "Open Government Licence - Ontario"
+license_url = "https://www.ontario.ca/page/open-government-licence-ontario"
+[feed.train_label]
+field = "trip_id"
+pattern = '^\d+-0*(?<number>\w+)$'
+number_scope = "this_feed"
+category_field = "agency_name"
+
+[[feed]]
+mirror_name = "us-il_Metra"
+requirement = "optional"
+license = "Metra Developer License Agreement, BTT is not affiliated with Metra"
+license_url = "https://metra.com/developers"
+[feed.train_label]
+# The train number is in the middle of the trip, such as "BNSF_BN1201_V2_A".
+field = "trip_id"
+pattern = '^[A-Z-]+_[A-Z]+0*(?<number>\d+)_'
+number_scope = "this_feed"
+category_field = "agency_name"
+
+[[feed]]
+mirror_name = "us-in_Northern-Indiana-Commuter-Transportation-District"
+requirement = "optional"
+# The railway publishes this feed without a license statement.
+license = "South Shore Line GTFS, no license stated"
+license_url = "https://www.mysouthshoreline.com/"
+[feed.train_label]
+field = "trip_id"
+pattern = '^0*(?<number>\d+)$'
+number_scope = "this_feed"
+category_field = "route_long_name"
+
+[[feed]]
+mirror_name = "us-fl_sunrail"
+requirement = "optional"
+license = "SunRail GTFS, provided as is"
+license_url = "https://corporate.sunrail.com/about-sunrail/gtfs-data-download/"
+[feed.train_label]
+field = "trip_short_name"
+pattern = '^P?0*(?<number>\d+)$'
+number_scope = "this_feed"
+category_field = "route_long_name"
+
+[[feed]]
+mirror_name = "us-fl_tri-rail"
+requirement = "optional"
+station_name_noise_pattern = ' Station$'
+# The railway publishes this feed without a license statement.
+license = "Tri-Rail GTFS, no license stated"
+license_url = "https://www.tri-rail.com/"
+[feed.train_label]
+# The trips have no short names, and their IDs contain the train number, such as "P683X".
+field = "trip_id"
+pattern = '^[A-Z]*0*(?<number>\d+)X?$'
+number_scope = "this_feed"
+category_field = "agency_name"
+
+[[feed]]
+mirror_name = "us-ca_NCTD"
+requirement = "optional"
+# Each direction of travel has its own stop.
+station_key = "stop_name"
+station_name_noise_pattern = '(?: Station)?(?: Platform \d+)?$'
+# The railway publishes this feed without a license statement.
+license = "NCTD GTFS, no license stated"
+license_url = "https://gonctd.com/"
+[feed.train_label]
+field = "trip_short_name"
+pattern = '^0*(?<number>\d+)$'
+number_scope = "this_feed"
+category_field = "route_long_name"
+
+[[feed]]
+mirror_name = "us-wa_Sound-Transit"
+requirement = "optional"
+station_name_noise_pattern = '(?: Sounder)? Station$'
+license = "Sound Transit data, provided as is"
+license_url = "https://www.soundtransit.org/help-contacts/business-information/open-transit-data-otd/transit-data-terms-use"
+[feed.train_label]
+field = "trip_short_name"
+pattern = '^0*(?<number>\d+)$'
+number_scope = "this_feed"
+category_field = "agency_name"
+
+[[feed]]
+mirror_name = "us-ut_UTA"
+requirement = "optional"
+# Crews change here, and passengers cannot board or leave the train.
+excluded_station_keys = ["24020"]
+station_name_noise_pattern = ' Station$'
+license = "Route and departure data provided by permission of UTA"
+license_url = "http://developer.rideuta.com/TermsOfUse.aspx"
+[feed.train_label]
+# The trips have no train numbers, so the label shows the line.
 field = "route_short_name"
 pattern = '^(?<number>.+)$'
-category_field = "agency_name"
 number_is_line = true
+category_field = "route_long_name"
+
+[[feed]]
+mirror_name = "us-co_RTD"
+requirement = "optional"
+station_name_noise_pattern = ' Station$'
+license = "RTD License Agreement"
+license_url = "https://www.rtd-denver.com/open-records/open-spatial-information/gtfs"
+[feed.train_label]
+# The trips have no train numbers, so the label shows the line.
+field = "route_short_name"
+pattern = '^(?<number>.+)$'
+number_is_line = true
+category_field = "agency_name"
+
+[[feed]]
+mirror_name = "ca-bc_TransLink"
+requirement = "optional"
+# Trains stop twice at stations that they share with the SkyTrain, once for each stop.
+station_key = "stop_name"
+station_name_noise_pattern = ' Station(?: @ West Coast Express| Eastbound| Westbound| Unload Only)?$'
+license = "Some of the data used in this product or service is provided by permission of TransLink"
+license_url = "https://www.translink.ca/about-us/doing-business-with-translink/app-developer-resources/terms-of-use"
+[feed.train_label]
+# The trips have no train numbers, so the label shows the line.
+field = "route_short_name"
+pattern = '^(?<number>.+)$'
+number_is_line = true
+category_field = "route_long_name"
+
+[[feed]]
+mirror_name = "us-tx_dallas-area-rapidtransit"
+requirement = "optional"
+# These are the ends of a rail yard, where passengers cannot board or leave the train.
+excluded_station_keys = ["32834", "32835"]
+station_name_noise_pattern = '(?: SILVER LINE)? STATION$'
+station_name_case = "capitals"
+# The agency publishes this feed without a license statement.
+license = "DART GTFS, no license stated"
+license_url = "https://www.dart.org/about/about-dart/fixed-route-schedule"
+[feed.train_label]
+# The trips have no train numbers, so the label shows the line.
+field = "route_short_name"
+pattern = '^(?<number>.+)$'
+number_is_line = true
+category_field = "route_long_name"
+
+[[feed]]
+mirror_name = "us-tx_denton"
+requirement = "optional"
+station_name_noise_pattern = ' Station$'
+license = "DCTA GTFS, available for everyone to use, explore and share"
+license_url = "https://www.dcta.net/work-with-us/gtfs-data-for-developers/"
+[feed.train_label]
+# The trips have no train numbers, so the label shows the line.
+field = "route_long_name"
+pattern = '^(?<number>.+)$'
+number_is_line = true
+category_field = "agency_name"
+
+[[feed]]
+mirror_name = "us-or_TriMet"
+requirement = "optional"
+station_name_noise_pattern = ' WES Station$'
+license = "TriMet Terms of Use"
+license_url = "https://developer.trimet.org/terms_of_use.shtml"
+[feed.train_label]
+# The trips have no train numbers, so the label shows the line.
+field = "route_long_name"
+pattern = '^(?<number>WES)'
+number_is_line = true
+category_field = "agency_name"
+
+[[feed]]
+mirror_name = "us-tn_nashville"
+requirement = "optional"
+station_name_noise_pattern = ' STATION$'
+station_name_case = "capitals"
+# The agency publishes this feed without a license statement.
+license = "WeGo Public Transit GTFS, no license stated"
+license_url = "https://www.wegotransit.com/"
+[feed.train_label]
+# The trips have no train numbers, so the label shows the line.
+field = "route_short_name"
+pattern = '^(?<number>.+)$'
+number_is_line = true
+category_field = "route_long_name"
 
 # Stations that get other details than those of their feeds. The stations of one table become one
 # station, also when their feeds place them so far apart that the builder does not join them.
@@ -586,6 +877,212 @@ stations = [{ feed = "us_Amtrak", key = "BON" }, { feed = "us-ma_MBTA", key = "p
 name = "New Haven State Street"
 stations = [{ feed = "us_Amtrak", key = "STS" }]
 
+[[station]]
+name = "Newark Penn Station"
+stations = [{ feed = "us_Amtrak", key = "NWK" }, { feed = "us-nj_NJ-Transit-Rail", key = "107" }]
+
+[[station]]
+name = "Newark Airport"
+stations = [{ feed = "us_Amtrak", key = "EWR" }, { feed = "us-nj_NJ-Transit-Rail", key = "37953" }]
+
+[[station]]
+name = "Secaucus Junction"
+stations = [
+    { feed = "us-nj_NJ-Transit-Rail", key = "38174" },
+    { feed = "us-nj_NJ-Transit-Rail", key = "38187" },
+]
+
+[[station]]
+name = "Princeton Junction"
+stations = [{ feed = "us_Amtrak", key = "PJC" }, { feed = "us-nj_NJ-Transit-Rail", key = "125" }]
+
+[[station]]
+name = "Montclair State University"
+stations = [{ feed = "us-nj_NJ-Transit-Rail", key = "38081" }]
+
+[[station]]
+name = "Middletown New Jersey"
+stations = [{ feed = "us-nj_NJ-Transit-Rail", key = "85" }]
+
+[[station]]
+name = "Middletown New York"
+stations = [{ feed = "us-nj_NJ-Transit-Rail", key = "86" }]
+
+[[station]]
+name = "Trenton"
+stations = [
+    { feed = "us_Amtrak", key = "TRE" },
+    { feed = "us-nj_NJ-Transit-Rail", key = "148" },
+    { feed = "us-pa_SEPTA-Rail", key = "90701" },
+]
+
+[[station]]
+name = "Philadelphia 30th Street"
+stations = [
+    { feed = "us_Amtrak", key = "PHL" },
+    { feed = "us-nj_NJ-Transit-Rail", key = "1" },
+    { feed = "us-pa_SEPTA-Rail", key = "90004" },
+]
+
+[[station]]
+name = "Cornwells Heights"
+stations = [{ feed = "us_Amtrak", key = "CWH" }, { feed = "us-pa_SEPTA-Rail", key = "90706" }]
+
+[[station]]
+name = "Newark Delaware"
+stations = [{ feed = "us_Amtrak", key = "NRK" }, { feed = "us-pa_SEPTA-Rail", key = "90201" }]
+
+[[station]]
+name = "BWI Airport"
+stations = [{ feed = "us_Amtrak", key = "BWI" }, { feed = "us-md_MTA-marc", key = "Bwi" }]
+
+[[station]]
+name = "Washington Union Station"
+stations = [
+    { feed = "us_Amtrak", key = "WAS" },
+    { feed = "us-md_MTA-marc", key = "Union Station" },
+    { feed = "us-va_virginia-railway-express", key = "00000000000000000000000000000001" },
+]
+
+[[station]]
+name = "L'Enfant"
+stations = [{ feed = "us-va_virginia-railway-express", key = "00000000000000000000000000000002" }]
+
+# The station for the Long Island Rail Road is below the terminal. The two stay separate, so that a
+# change of trains has a walk.
+[[station]]
+name = "Grand Central Terminal"
+stations = [{ feed = "us-ny_MetroNorth", key = "1" }]
+
+[[station]]
+name = "Grand Central Madison"
+stations = [{ feed = "us-ny_LIRR", key = "349" }]
+
+[[station]]
+name = "Poughkeepsie"
+stations = [
+    { feed = "us_Amtrak", key = "POU" },
+    { feed = "ca_Viarail", key = "240" },
+    { feed = "us-ny_MetroNorth", key = "51" },
+]
+
+[[station]]
+name = "New Haven Union Station"
+stations = [{ feed = "us_Amtrak", key = "NHV" }, { feed = "us-ny_MetroNorth", key = "149" }]
+
+[[station]]
+name = "Los Angeles Union Station"
+stations = [{ feed = "us_Amtrak", key = "LAX" }, { feed = "us-ca_Metrolink", key = "107" }]
+
+[[station]]
+name = "Anaheim"
+stations = [{ feed = "us_Amtrak", key = "ANA" }, { feed = "us-ca_Metrolink", key = "128" }]
+
+[[station]]
+name = "Burbank Airport South"
+stations = [{ feed = "us_Amtrak", key = "BUR" }, { feed = "us-ca_Metrolink", key = "170" }]
+
+[[station]]
+name = "San Jose Diridon"
+stations = [{ feed = "us_Amtrak", key = "SJC" }, { feed = "us-ca_Caltrain", key = "sj_diridon" }]
+
+[[station]]
+name = "Chicago Ogilvie Transportation Center"
+stations = [{ feed = "us-il_Metra", key = "OTC" }]
+
+[[station]]
+name = "Lake Forest Milwaukee North"
+stations = [{ feed = "us-il_Metra", key = "LKFOREST" }]
+
+[[station]]
+name = "Prairie Crossing North Central"
+stations = [{ feed = "us-il_Metra", key = "PRAIRCROSS" }]
+
+[[station]]
+name = "Franklin Park North Central"
+stations = [{ feed = "us-il_Metra", key = "FRANKLIN" }]
+
+[[station]]
+name = "Franklin Park Milwaukee West"
+stations = [{ feed = "us-il_Metra", key = "FRANKLINPK" }]
+
+[[station]]
+name = "San Diego Santa Fe Depot"
+stations = [
+    { feed = "us_Amtrak", key = "SAN" },
+    { feed = "us-ca_NCTD", key = "San Diego - Santa Fe Depot" },
+]
+
+[[station]]
+name = "San Diego Old Town"
+stations = [
+    { feed = "us_Amtrak", key = "OLT" },
+    { feed = "us-ca_NCTD", key = "San Diego - Old Town" },
+]
+
+[[station]]
+name = "Oceanside California"
+stations = [
+    { feed = "us_Amtrak", key = "OSD" },
+    { feed = "us-ca_Metrolink", key = "144" },
+    { feed = "us-ca_NCTD", key = "Oceanside Transit Center" },
+]
+
+[[station]]
+name = "Miami Central"
+stations = [{ feed = "us_Brightline", key = "EKW" }, { feed = "us-fl_tri-rail", key = "19" }]
+
+[[station]]
+name = "Denver Union Station"
+stations = [{ feed = "us_Amtrak", key = "DEN" }, { feed = "us-co_RTD", key = "33727" }]
+
+[[station]]
+name = "40th & Airport Gateway Park"
+stations = [{ feed = "us-co_RTD", key = "33740" }]
+
+[[station]]
+name = "Eastlake & 124th"
+stations = [{ feed = "us-co_RTD", key = "35367" }]
+
+[[station]]
+name = "48th & Brighton National Western Center"
+stations = [{ feed = "us-co_RTD", key = "35362" }]
+
+[[station]]
+name = "Dallas Union Station"
+stations = [
+    { feed = "us_Amtrak", key = "DAL" },
+    { feed = "us-tx_dallas-area-rapidtransit", key = "22748" },
+]
+
+[[station]]
+name = "DFW Airport Terminal B"
+stations = [{ feed = "us-tx_dallas-area-rapidtransit", key = "33473" }]
+
+[[station]]
+name = "DFW Airport North"
+stations = [{ feed = "us-tx_dallas-area-rapidtransit", key = "33474" }]
+
+[[station]]
+name = "UT Dallas"
+stations = [{ feed = "us-tx_dallas-area-rapidtransit", key = "33598" }]
+
+[[station]]
+name = "CityLine/Bush"
+stations = [{ feed = "us-tx_dallas-area-rapidtransit", key = "26895" }]
+
+[[station]]
+name = "CentrePort"
+stations = [{ feed = "us-tx_dallas-area-rapidtransit", key = "28178" }]
+
+[[station]]
+name = "Fort Worth T&P"
+stations = [{ feed = "us-tx_dallas-area-rapidtransit", key = "28252" }]
+
+[[station]]
+name = "Downtown Denton"
+stations = [{ feed = "us-tx_denton", key = "4216847" }]
+
 # Canadian stations that have the time zone of New York in their feeds. The planner reads the
 # country from the time zone.
 [[station]]
@@ -595,6 +1092,7 @@ stations = [
     { feed = "ca_Viarail", key = "119" },
     { feed = "us_Amtrak", key = "TWO" },
     { feed = "ca-on_Metrolinx-gotransit", key = "UN" },
+    { feed = "ca-on_UP-Express", key = "UN" },
 ]
 
 [[station]]
