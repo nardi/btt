@@ -90,7 +90,7 @@
       <h2 id="timetable-title">Timetable needed</h2>
       <p>
         To plan a trip, the app needs to download a timetable file containing the latest train
-        timetables for all European operators.
+        timetables for Europe and North America.
       </p>
     {:else if status.installed.days_left < 0}
       <h2 id="timetable-title">Timetable expired</h2>

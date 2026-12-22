@@ -99,10 +99,10 @@
   </div>
   {#if features.runsInBrowser}
     <p>
-      BigTrainTrip plans long train trips across Europe and estimates what their tickets cost. Your
-      trips are stored in this browser and the app has no account. Other browsers and devices do
-      not see them. To move a trip, save it as a file in the share dialog and import the file on
-      the other device.
+      BigTrainTrip plans long train trips across Europe and North America and estimates what their
+      tickets cost. Your trips are stored in this browser and the app has no account. Other browsers
+      and devices do not see them. To move a trip, save it as a file in the share dialog and import
+      the file on the other device.
     </p>
     <p>
       The web app makes three kinds of requests. It downloads its timetable file from this website.
@@ -113,8 +113,8 @@
     </p>
   {:else}
     <p>
-      BigTrainTrip plans long train trips across Europe and estimates what their tickets cost. Your
-      trips are stored on this computer and the app has no account.
+      BigTrainTrip plans long train trips across Europe and North America and estimates what their
+      tickets cost. Your trips are stored on this computer and the app has no account.
     </p>
     <p>
       The app makes three kinds of requests. It downloads its timetable file from the releases of

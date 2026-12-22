@@ -6,7 +6,7 @@
   </picture>
 
   <h2 align="center">
-  BigTrainTrip - Plan and price long train trips across Europe
+  BigTrainTrip - Plan and price long train trips across Europe and North America
   </h2>
 
 </div>
@@ -75,13 +75,13 @@ The web app works on phones and tablets. On a phone, the planning tab shows the 
 
 The trains and times come from public timetable feeds of railway operators and transport authorities, mostly collected by the [Transitous](https://transitous.org) project. The app downloads a timetable file from the releases of this repository. A GitHub workflow rebuilds that file every Monday and a build is valid for 90 days. The About page of the app lists every feed with its license.
 
-Besides the timetable, the app makes three kinds of requests. It loads map tiles from [OpenFreeMap](https://openfreemap.org), it asks [Photon](https://photon.komoot.io) for more places when you search, and it asks booking sites for the live price of a ticket when you price a trip. The web app makes the first two only. The place search itself does not need a network connection. It finds the stations in the timetable and the cities in the built-in city list, and it adds the Photon results below these when Photon can be reached. The map shows an outline of Europe when it cannot load the tiles. The outline has the coast lines, the lakes, the country borders, a simplified rail network and the names of the biggest cities. The rest of the world has only the land and the lakes. The app replaces it with the tiles of OpenFreeMap as soon as the first tile has loaded. The data of the outline is described in `ui/shared/src/map-data/README.md`.
+Besides the timetable, the app makes three kinds of requests. It loads map tiles from [OpenFreeMap](https://openfreemap.org), it asks [Photon](https://photon.komoot.io) for more places when you search, and it asks booking sites for the live price of a ticket when you price a trip. The web app makes the first two only. The place search itself does not need a network connection. It finds the stations in the timetable and the cities in the built-in city list, and it adds the Photon results below these when Photon can be reached. The map shows an outline of Europe and North America when it cannot load the tiles. The outline has the coast lines, the lakes, the country borders, a simplified rail network and the names of the biggest cities. The rest of the world has only the land and the lakes. The app replaces it with the tiles of OpenFreeMap as soon as the first tile has loaded. The data of the outline is described in `ui/shared/src/map-data/README.md`.
 
 ## Status
 
 BTT is in early development. The first release is `v0.1.0`, so expect rough edges and changes to the stored format of trips. Links written by older versions keep opening in the viewer.
 
-Timetable coverage is wide but uneven. The data covers most of Europe, and the quality of prices differs per operator. Night trains have their own price model because they cost differently from day trains.
+Timetable coverage is wide but uneven. The data covers most of Europe. In the United States and Canada it covers the intercity trains of Amtrak, VIA Rail and Brightline, and the regional trains of MBTA and GO Transit. Other commuter railways in North America are missing. The quality of prices differs per operator. North American prices are rough estimates in euro, because the app has no measured fares for these trains. Night trains have their own price model because they cost differently from day trains.
 
 ## Development
 
