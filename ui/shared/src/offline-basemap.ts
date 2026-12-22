@@ -77,7 +77,7 @@ function railLayer(id: string, palette: OfflinePalette): LayerSpecification {
       "line-color": palette.rail,
       "line-width": ["interpolate", ["linear"], ["zoom"], 5, 0.6, 8, 0.8, 14, 2],
       // The network is dense, so the lines are fainter when the map shows a whole country. The
-      // lines fade out when the map shows more than the box of the data, where the network ends.
+      // lines fade out when the map shows more than the boxes of the data, where the network ends.
       "line-opacity": ["interpolate", ["linear"], ["zoom"], 2.5, 0, 4, 0.5, 8, 1],
     },
   };
@@ -91,7 +91,7 @@ export function offlineBaseLayers(palette: OfflinePalette): LayerSpecification[]
       type: "background",
       paint: { "background-color": palette.water },
     },
-    // The rest of the world, outside the box of the detailed data, in the same colours.
+    // The rest of the world, outside the boxes of the detailed data, in the same colours.
     {
       id: `${offlineLayerPrefix}world-land`,
       type: "fill",
@@ -128,7 +128,7 @@ export function offlineBaseLayers(palette: OfflinePalette): LayerSpecification[]
       paint: {
         "line-color": palette.border,
         "line-width": 1,
-        // The borders end at the box of the data, so they fade out when the map shows more.
+        // The borders end at the boxes of the data, so they fade out when the map shows more.
         "line-opacity": ["interpolate", ["linear"], ["zoom"], 3, 0, 5, 1],
       },
     },

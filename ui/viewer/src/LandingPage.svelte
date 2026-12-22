@@ -92,7 +92,7 @@
       <rect class="stop" x="234" y="2" width="12" height="12" rx="2" />
       <circle class="stop end" cx="312" cy="30" r="5" />
     </svg>
-    <h1>Plan and price long train trips across Europe</h1>
+    <h1>Plan and price long train trips across Europe and North America</h1>
     <p class="lead">
       Tell BigTrainTrip which places you want to visit and how long you want to stay in each. It
       picks a journey for every leg, prefers night trains where they save you a hotel night, and
