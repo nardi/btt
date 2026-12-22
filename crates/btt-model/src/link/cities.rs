@@ -78,8 +78,8 @@ pub(crate) fn names_a_city(place: &TripPlace) -> bool {
 
 /// Returns the names and positions of the cities in the dictionary, in the order of the file.
 ///
-/// The biggest city comes first. A city can have more than one line, such as "Cologne" and
-/// "Köln", and these lines have the same position.
+/// The order is not a ranking, because later additions to the file are at its end. A city can
+/// have more than one line, such as "Cologne" and "Köln", and these lines have the same position.
 pub fn dictionary_cities() -> impl Iterator<Item = (&'static str, GeoCoordinates)> {
     dictionary().entries.iter().filter_map(|city| {
         let coordinates = GeoCoordinates {
