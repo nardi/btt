@@ -12,7 +12,7 @@ mod posterior;
 use std::collections::HashMap;
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-use btt_model::{EuroCents, Price, PriceKind, PriceObservation, PriceSource};
+use btt_model::{EuroCents, FareKind, Price, PriceKind, PriceObservation, PriceSource};
 use chrono::NaiveDate;
 use smol_str::SmolStr;
 
@@ -785,9 +785,14 @@ impl PriceModel {
         if euro < LOWEST_OBSERVED_EURO {
             return false;
         }
-        let Some(summary) = self.run_summary(&rides) else {
+        let Some(mut summary) = self.run_summary(&rides) else {
             return false;
         };
+        // A saver fare on a train of the fixed class is not the tariff price. It counts as a
+        // dynamic fare, so it does not set the price of its route.
+        if observation.fare_kind == FareKind::Saver {
+            summary.pricing = PricingClass::Dynamic;
+        }
         let groups = noise_groups(&summary);
         let noise_variance = self.noise_variance(&summary);
         let features = self.features_of(&summary);

@@ -9,7 +9,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use btt_model::{
-    EuroCents, ForeignAmount, LegPlanningResult, PlaceSearchResult, PriceObservation,
+    EuroCents, FareKind, ForeignAmount, LegPlanningResult, PlaceSearchResult, PriceObservation,
     RunDescription, Traveller, Trip, TripDocumentError, TripId, TripSummary, trip_from_document,
     trip_to_document,
 };
@@ -101,6 +101,9 @@ const SCHEMA_MIGRATIONS: &[M<'static>] = &[
         PRIMARY KEY (space, slot)
     ) STRICT;",
     ),
+    // The kind of fare of a live price, as `FareKind::text` names it. Rows saved before the
+    // column existed are `unknown`.
+    M::up("ALTER TABLE price_observations ADD COLUMN fare_kind TEXT NOT NULL DEFAULT 'unknown';"),
 ];
 
 /// Setting that contains the [`SynchronizationSettings`] as JSON.
@@ -529,8 +532,8 @@ impl Storage {
             .prepare_cached(
                 "INSERT OR IGNORE INTO price_observations (from_station, to_station,
                  local_departure, looked_up_on, price_cents, original_hundredths,
-                 original_currency, source, rides)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                 original_currency, source, rides, fare_kind)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             )?
             .execute(params![
                 run.from_station.as_str(),
@@ -548,6 +551,7 @@ impl Storage {
                     .map(|amount| amount.currency.as_str()),
                 observation.source.as_str(),
                 rides,
+                observation.fare_kind.text(),
             ])?;
         Ok(inserted > 0)
     }
@@ -561,7 +565,7 @@ impl Storage {
         let connection = self.connection();
         let mut statement = connection.prepare_cached(
             "SELECT from_station, to_station, local_departure, looked_up_on, price_cents,
-             original_hundredths, original_currency, source, rides
+             original_hundredths, original_currency, source, rides, fare_kind
              FROM price_observations ORDER BY looked_up_on, observation_id",
         )?;
         let rows = statement.query_map([], |row| {
@@ -585,6 +589,7 @@ impl Storage {
                         }
                     }),
                     source: row.get::<_, String>(7)?.into(),
+                    fare_kind: FareKind::from_text(&row.get::<_, String>(9)?),
                 },
                 rides,
             ))
@@ -835,6 +840,7 @@ mod tests {
             }),
             looked_up_on,
             source: "SBB booking site".into(),
+            fare_kind: FareKind::Fixed,
         }
     }
 

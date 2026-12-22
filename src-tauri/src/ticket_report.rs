@@ -3,7 +3,7 @@
 //! names.
 
 use btt_model::{
-    AccommodationRequest, EuroCents, ForeignAmount, LiveQuoteRequest, Price, PriceKind,
+    AccommodationRequest, EuroCents, FareKind, ForeignAmount, LiveQuoteRequest, Price, PriceKind,
     PriceSource, SimilarTrip, TravelClass, UnixTimeMinutes,
 };
 use btt_quotes::sbb::{Quote, Search, find_trip};
@@ -44,6 +44,8 @@ pub enum LiveQuoteOutcome {
     Quoted {
         /// The price as shown in the app, in euro.
         price: Price,
+        /// Whether the site says that the price is a fixed or a saver fare.
+        fare_kind: FareKind,
     },
     /// The site has no trip with the planned trains, and sells a similar one.
     SimilarTrip(SimilarTrip),
@@ -123,6 +125,7 @@ async fn live_price(
     amount: f64,
     currency: &str,
     note: &str,
+    fare_kind: FareKind,
 ) -> LiveQuoteOutcome {
     let Some(rate) = state.euro_per(currency).await else {
         return LiveQuoteOutcome::UnknownCurrency {
@@ -148,6 +151,7 @@ async fn live_price(
             },
             original,
         },
+        fare_kind,
     }
 }
 
@@ -196,7 +200,16 @@ async fn look_up_in_web_view(
     );
     let currency = card.currency.as_deref().unwrap_or("EUR");
     (
-        live_price(state, request, site, amount, currency, &note).await,
+        live_price(
+            state,
+            request,
+            site,
+            amount,
+            currency,
+            &note,
+            FareKind::Unknown,
+        )
+        .await,
         answer,
     )
 }
@@ -247,9 +260,29 @@ async fn look_up_on_site(
         }
     );
     (
-        live_price(state, request, site, amount, &connection.currency, &note).await,
+        live_price(
+            state,
+            request,
+            site,
+            amount,
+            &connection.currency,
+            &note,
+            site_fare_kind(site),
+        )
+        .await,
         answer,
     )
+}
+
+/// Returns the fare kind of the lowest price that a booking site returns.
+///
+/// Koleo returns the normal fare, which is fixed. On the other sites, the lowest fare can
+/// be a saver fare or the fixed fare.
+fn site_fare_kind(site: BookingSite) -> FareKind {
+    match site {
+        BookingSite::Koleo => FareKind::Fixed,
+        _ => FareKind::Unknown,
+    }
 }
 
 /// Returns the departure with the UTC offset of the station.
@@ -298,8 +331,18 @@ async fn similar_db_trip(
          saver fare that ties the ticket to the train.",
         connection.trains.join(" and ")
     );
-    match live_price(state, request, BookingSite::Db, amount, "EUR", &note).await {
-        LiveQuoteOutcome::Quoted { price } => LiveQuoteOutcome::SimilarTrip(SimilarTrip {
+    match live_price(
+        state,
+        request,
+        BookingSite::Db,
+        amount,
+        "EUR",
+        &note,
+        FareKind::Unknown,
+    )
+    .await
+    {
+        LiveQuoteOutcome::Quoted { price, .. } => LiveQuoteOutcome::SimilarTrip(SimilarTrip {
             price,
             trains: connection.trains.clone(),
             // A departure of the site lies on a whole minute.
@@ -381,7 +424,16 @@ async fn look_up_db(
         connection.trains.join(" and ")
     );
     (
-        live_price(state, request, BookingSite::Db, amount, "EUR", &note).await,
+        live_price(
+            state,
+            request,
+            BookingSite::Db,
+            amount,
+            "EUR",
+            &note,
+            FareKind::Unknown,
+        )
+        .await,
         answer,
     )
 }
@@ -439,12 +491,32 @@ async fn look_up_obb(
         .note
         .as_deref()
         .map_or_else(String::new, |note| format!(" It is a {note}."));
+    // The shop names the Sparschiene in the note of a saver fare. Other notes do not say which
+    // kind of fare the price is.
+    let fare_kind = if connection
+        .note
+        .as_deref()
+        .is_some_and(|note| note.contains("Sparschiene"))
+    {
+        FareKind::Saver
+    } else {
+        FareKind::Unknown
+    };
     let note = format!(
         "The lowest price the ÖBB shop shows for {}, for one adult with no discount card.{kind}",
         connection.trains.join(" and ")
     );
     (
-        live_price(state, request, BookingSite::Obb, amount, "EUR", &note).await,
+        live_price(
+            state,
+            request,
+            BookingSite::Obb,
+            amount,
+            "EUR",
+            &note,
+            fare_kind,
+        )
+        .await,
         answer,
     )
 }
@@ -545,7 +617,13 @@ async fn look_up_obb_accommodation(
         },
         original: None,
     };
-    (LiveQuoteOutcome::Quoted { price }, answer)
+    (
+        LiveQuoteOutcome::Quoted {
+            price,
+            fare_kind: FareKind::Unknown,
+        },
+        answer,
+    )
 }
 
 /// Returns the lowest price in euro that a traveller pays for a kind of accommodation on a night
@@ -678,6 +756,7 @@ async fn sleeper_ticket_outcome(
                 },
                 original: None,
             },
+            fare_kind: FareKind::Unknown,
         };
     }
     let Some(amount) = offers.cheapest_ticket() else {
@@ -703,6 +782,7 @@ async fn sleeper_ticket_outcome(
         amount,
         "EUR",
         &note,
+        FareKind::Unknown,
     )
     .await
 }
@@ -781,6 +861,7 @@ fn sleeper_accommodation_outcome(
             },
             original: None,
         },
+        fare_kind: FareKind::Unknown,
     }
 }
 
@@ -864,6 +945,7 @@ async fn look_up_trenitalia(
             amount,
             "EUR",
             &note,
+            FareKind::Unknown,
         )
         .await,
         answer,
@@ -922,7 +1004,13 @@ async fn look_up_ns(
         },
         original: None,
     };
-    (LiveQuoteOutcome::Quoted { price }, answer)
+    (
+        LiveQuoteOutcome::Quoted {
+            price,
+            fare_kind: FareKind::Fixed,
+        },
+        answer,
+    )
 }
 
 /// Looks up the live price of a ticket on the SBB site.
@@ -974,8 +1062,24 @@ async fn look_up_sbb(
             .replace('_', " "),
     );
     let currency = class_price.price.currency.clone();
+    // A ticket that is fully flexible after the sale is valid on every train, so it is the full
+    // fare. Any other ticket is a saver fare that ties the ticket to its train.
+    let fare_kind = if class_price.after_sale_flexibility == "FULL_FLEXIBLE" {
+        FareKind::Fixed
+    } else {
+        FareKind::Saver
+    };
     (
-        live_price(state, request, BookingSite::Sbb, amount, &currency, &note).await,
+        live_price(
+            state,
+            request,
+            BookingSite::Sbb,
+            amount,
+            &currency,
+            &note,
+            fare_kind,
+        )
+        .await,
         Some(quotes),
     )
 }
