@@ -17,6 +17,11 @@ use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 use smol_str::SmolStr;
 
+/// The population and the region of each line of the link dictionary, separated by a tab. The
+/// script `tools/city-details.js` writes the file from `GeoNames` data, which is licensed under
+/// CC BY 4.0.
+const CITY_DETAILS_FILE: &str = include_str!("../data/city_details.tsv");
+
 /// Largest number of results a local search returns.
 pub const LOCAL_RESULT_LIMIT: usize = 8;
 
@@ -45,10 +50,10 @@ type CityPoint = GeomWithData<[f64; 2], usize>;
 /// What a place of the index is, which decides its rank among places that match equally well.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum PlaceImportance {
-    /// A city, with its line in the dictionary. A lower line is a bigger city.
+    /// A city, with its population. More inhabitants rank higher.
     City {
-        /// The first line of the city in the dictionary.
-        dictionary_line: usize,
+        /// The population, as a negative number so that the order is ascending.
+        negative_population: i64,
     },
     /// A station, with the number of routes that stop at it. More routes rank higher.
     Station {
@@ -161,7 +166,7 @@ impl IndexedPlace {
 /// The cities of the link dictionary and the stations of a timetable, searchable by name.
 #[derive(Debug)]
 pub struct PlaceIndex {
-    /// Cities first, in the order of the dictionary, then stations.
+    /// Cities first, the biggest one at the start, then stations.
     places: Vec<IndexedPlace>,
 }
 
@@ -278,15 +283,24 @@ fn results_are_same_place(left: &PlaceSearchResult, right: &PlaceSearchResult) -
         || (distance <= SAME_NAME_METERS && folded_words(&left.name) == folded_words(&right.name))
 }
 
-/// Returns the cities of the dictionary, one place per position. Lines with the same position
-/// are names of one city.
+/// Returns the population and the region of each line of the link dictionary. The region is empty
+/// when travellers of the country do not name cities with it.
+fn city_details() -> impl Iterator<Item = (i64, &'static str)> {
+    CITY_DETAILS_FILE.lines().map(|line| {
+        let (population, region) = line.split_once('\t').unwrap_or((line, ""));
+        (population.parse().unwrap_or(0), region)
+    })
+}
+
+/// Returns the cities of the dictionary, one place per position, the biggest city first. Lines
+/// with the same position are names of one city.
 ///
 /// A district of a bigger city is left out, such as "Paris 15 Vaugirard" or "Amsterdam-Zuid".
 /// It is a city whose name starts with the name of a bigger city near it.
 fn city_places(time_zone_finder: &TimeZoneFinder) -> Vec<IndexedPlace> {
     let mut places: Vec<IndexedPlace> = Vec::new();
     let mut place_by_position: FxHashMap<(i32, i32), usize> = FxHashMap::default();
-    for (dictionary_line, (name, coordinates)) in dictionary_cities().enumerate() {
+    for ((name, coordinates), (population, region)) in dictionary_cities().zip(city_details()) {
         let position = (
             coordinates.latitude.microdegrees(),
             coordinates.longitude.microdegrees(),
@@ -297,13 +311,21 @@ fn city_places(time_zone_finder: &TimeZoneFinder) -> Vec<IndexedPlace> {
         }
         place_by_position.insert(position, places.len());
         let country = country_of_time_zone(time_zone_finder.time_zone_at(coordinates));
+        let country = country.unwrap_or_default();
         places.push(IndexedPlace {
             names: smallvec::smallvec![FoldedName::new(name)],
-            context: country.unwrap_or_default().into(),
+            context: if region.is_empty() {
+                country.into()
+            } else {
+                format!("{region}, {country}").into()
+            },
             coordinates,
-            importance: PlaceImportance::City { dictionary_line },
+            importance: PlaceImportance::City {
+                negative_population: -population,
+            },
         });
     }
+    places.sort_by_key(|place| place.importance);
     let mut kept: Vec<IndexedPlace> = Vec::with_capacity(places.len());
     for place in places {
         let is_district = kept.iter().any(|bigger| {
@@ -357,6 +379,11 @@ fn station_places(
         }
         let country = country_of_time_zone(time_zone_finder.time_zone_at(coordinates));
         let context = match (context_city, country) {
+            // The context of the city also names its region. A city across the border is in
+            // another country than the station, so its region does not apply.
+            (Some(city), Some(country)) if city.context.ends_with(country) => {
+                format!("{}, {}", city.context_name(), city.context).into()
+            }
             (Some(city), Some(country)) => format!("{}, {country}", city.context_name()).into(),
             (Some(city), None) => city.context_name().clone(),
             (None, country) => country.unwrap_or_default().into(),
@@ -393,7 +420,7 @@ fn context_city_of<'city>(
         .take_while(|(_, distance)| *distance <= NEARBY_CITY_METERS)
         .peekable();
     let nearest = nearby.peek().copied();
-    // The cities are in the order of the dictionary, so a lower index is a bigger city.
+    // The biggest city comes first, so a lower index is a bigger city.
     let biggest = nearby
         .filter(|(_, distance)| *distance <= CONTEXT_CITY_METERS)
         .map(|(index, _)| index)
@@ -517,9 +544,23 @@ mod tests {
 
     #[test]
     fn a_prefix_finds_the_bigger_city_first() {
-        let results = index().search("fra");
+        let results = index().search("frankf");
         assert_eq!(results[0].name, "Frankfurt am Main");
         assert_eq!(results[1].name, "Frankfurt (Oder)");
+    }
+
+    #[test]
+    fn every_dictionary_line_has_its_details() {
+        assert_eq!(dictionary_cities().count(), city_details().count());
+    }
+
+    #[test]
+    fn north_american_cities_with_one_name_differ_in_their_region() {
+        let results = index().search("vancouver");
+        assert_eq!(results[0].context, "British Columbia, Canada");
+        assert_eq!(results[1].context, "Washington, United States");
+        let results = index().search("new york");
+        assert_eq!(results[0].context, "New York, United States");
     }
 
     #[test]
