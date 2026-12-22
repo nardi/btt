@@ -275,11 +275,12 @@ categories = ["NJ", "EN", "Nightjet", "EuroNight", "INTERCITÉS de nuit"]
 kind = "bus"
 categories = ["Bus", "EV", "SEV", "Drempelvrije bus"]
 
-# The pricing class of a train from its operator and category, compared without regard to case.
-# A fixed fare comes from a tariff and is the same on every lookup of the same route. A dynamic
-# fare changes with the day and the demand. The first rule that matches counts, a rule without
-# categories matches every category of its operators, and a train no rule matches is dynamic.
-# A category that sells a saver fare beside the full fare on the same train is dynamic.
+# The pricing class of a train from its operator and category, compared without regard to case. A
+# fixed fare comes from a tariff. It is the same on every lookup of the same route in the same
+# direction, until the tariff changes. A dynamic fare changes with the day and the demand. The first
+# rule that matches counts, a rule without categories matches every category of its operators, and a
+# train no rule matches is dynamic. A category that sells a saver fare beside the full fare on the
+# same train is dynamic.
 [[pricing_rule]]
 pricing = "dynamic"
 operators = ["ns"]
@@ -298,8 +299,9 @@ categories = ["EC", "RJX"]
 [[pricing_rule]]
 pricing = "fixed"
 operators = [
-    "ns", "arriva", "blauwnet-arriva", "blauwnet-keolis", "rrreis-arriva", "rrreis-keolis",
-    "r-net-qbuzz", "sncb", "koleje-mazowieckie", "koleje-wielkopolskie", "polregio", "mav",
+    "ns", "arriva", "blauwnet", "blauwnet-arriva", "blauwnet-keolis", "rrreis", "rrreis-arriva",
+    "rrreis-keolis", "r-net", "r-net-qbuzz", "sncb", "koleje-mazowieckie",
+    "koleje-wielkopolskie", "polregio", "mav",
     "gysev", "zssk", "db-regio", "laenderbahn",
 ]
 
