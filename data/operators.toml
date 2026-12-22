@@ -364,3 +364,81 @@ id = "up-express"
 name = "UP Express"
 country = "CA"
 agency = '^UP Express'
+
+[[operator]]
+id = "metra"
+name = "Metra"
+country = "US"
+agency = '^Metra$'
+
+[[operator]]
+id = "south-shore-line"
+name = "South Shore Line"
+country = "US"
+agency = '^Northern Indiana Commuter'
+
+[[operator]]
+id = "sunrail"
+name = "SunRail"
+country = "US"
+agency = '^Florida Department of Transportation'
+
+[[operator]]
+id = "tri-rail"
+name = "Tri-Rail"
+country = "US"
+agency = '^Tri-Rail'
+
+[[operator]]
+id = "coaster"
+name = "COASTER"
+country = "US"
+agency = '^North County Transit District'
+
+[[operator]]
+id = "sounder"
+name = "Sounder"
+country = "US"
+agency = '^Sound Transit'
+
+[[operator]]
+id = "uta"
+name = "Utah Transit Authority"
+country = "US"
+agency = '^Utah Transit Authority'
+
+[[operator]]
+id = "rtd-denver"
+name = "RTD Denver"
+country = "US"
+agency = '^Regional Transportation District'
+
+[[operator]]
+id = "translink"
+name = "TransLink"
+country = "CA"
+agency = '^TransLink$'
+
+[[operator]]
+id = "dart"
+name = "DART"
+country = "US"
+agency = '^(?i)Dallas Area Rapid Transit'
+
+[[operator]]
+id = "dcta"
+name = "DCTA"
+country = "US"
+agency = '^Denton County'
+
+[[operator]]
+id = "trimet"
+name = "TriMet"
+country = "US"
+agency = '^TriMet'
+
+[[operator]]
+id = "wego"
+name = "WeGo Public Transit"
+country = "US"
+agency = '^WeGo Public Transit'

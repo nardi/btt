@@ -169,6 +169,71 @@ const OWN_TICKET_OPERATORS: &[OwnTicketOperator] = &[
         shop: "upexpress.com",
         shop_url: "https://www.upexpress.com/en",
     },
+    OwnTicketOperator {
+        id: "metra",
+        shop: "metra.com",
+        shop_url: "https://metra.com/",
+    },
+    OwnTicketOperator {
+        id: "south-shore-line",
+        shop: "mysouthshoreline.com",
+        shop_url: "https://www.mysouthshoreline.com/",
+    },
+    OwnTicketOperator {
+        id: "sunrail",
+        shop: "sunrail.com",
+        shop_url: "https://sunrail.com/",
+    },
+    OwnTicketOperator {
+        id: "tri-rail",
+        shop: "tri-rail.com",
+        shop_url: "https://www.tri-rail.com/",
+    },
+    OwnTicketOperator {
+        id: "coaster",
+        shop: "gonctd.com",
+        shop_url: "https://gonctd.com/",
+    },
+    OwnTicketOperator {
+        id: "sounder",
+        shop: "soundtransit.org",
+        shop_url: "https://www.soundtransit.org/",
+    },
+    OwnTicketOperator {
+        id: "uta",
+        shop: "rideuta.com",
+        shop_url: "https://www.rideuta.com/",
+    },
+    OwnTicketOperator {
+        id: "rtd-denver",
+        shop: "rtd-denver.com",
+        shop_url: "https://www.rtd-denver.com/",
+    },
+    OwnTicketOperator {
+        id: "translink",
+        shop: "translink.ca",
+        shop_url: "https://www.translink.ca/",
+    },
+    OwnTicketOperator {
+        id: "dart",
+        shop: "dart.org",
+        shop_url: "https://www.dart.org/",
+    },
+    OwnTicketOperator {
+        id: "dcta",
+        shop: "dcta.net",
+        shop_url: "https://www.dcta.net/",
+    },
+    OwnTicketOperator {
+        id: "trimet",
+        shop: "trimet.org",
+        shop_url: "https://trimet.org/",
+    },
+    OwnTicketOperator {
+        id: "wego",
+        shop: "wegotransit.com",
+        shop_url: "https://www.wegotransit.com/",
+    },
 ];
 
 /// Returns the operator of a run that sells its own tickets, or `None` when the run has none.

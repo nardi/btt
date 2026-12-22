@@ -193,6 +193,21 @@ pub const CATEGORIES: &[&str] = &[
     "Metrolink",
     "Caltrain",
     "UP Express",
+    "Metra",
+    "Lakeshore Corridor",
+    "Monon Corridor",
+    "SunRail",
+    "Tri-Rail",
+    "COASTER",
+    "Sound Transit",
+    "FRONTRUNNER",
+    "Regional Transportation District",
+    "West Coast Express",
+    "TRINITY RAILWAY",
+    "SILVER LINE",
+    "Denton County Transportation Authority",
+    "TriMet",
+    "WEGO STAR",
 ];
 
 /// Operators as the app names them, which are the ids of `data/operators.toml`.
@@ -252,6 +267,19 @@ pub const OPERATORS: &[&str] = &[
     "metrolink",
     "caltrain",
     "up-express",
+    "metra",
+    "south-shore-line",
+    "sunrail",
+    "tri-rail",
+    "coaster",
+    "sounder",
+    "uta",
+    "rtd-denver",
+    "translink",
+    "dart",
+    "dcta",
+    "trimet",
+    "wego",
 ];
 
 /// Returns the index of a text in a vocabulary.

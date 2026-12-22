@@ -155,6 +155,45 @@
           "url": "https://www.upexpress.com/*"
         },
         {
+          "url": "https://metra.com/*"
+        },
+        {
+          "url": "https://www.mysouthshoreline.com/*"
+        },
+        {
+          "url": "https://sunrail.com/*"
+        },
+        {
+          "url": "https://www.tri-rail.com/*"
+        },
+        {
+          "url": "https://gonctd.com/*"
+        },
+        {
+          "url": "https://www.soundtransit.org/*"
+        },
+        {
+          "url": "https://www.rideuta.com/*"
+        },
+        {
+          "url": "https://www.rtd-denver.com/*"
+        },
+        {
+          "url": "https://www.translink.ca/*"
+        },
+        {
+          "url": "https://www.dart.org/*"
+        },
+        {
+          "url": "https://www.dcta.net/*"
+        },
+        {
+          "url": "https://trimet.org/*"
+        },
+        {
+          "url": "https://www.wegotransit.com/*"
+        },
+        {
           "url": "https://www.vagonweb.cz/*"
         }
       ]
