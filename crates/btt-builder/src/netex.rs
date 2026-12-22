@@ -965,6 +965,7 @@ pub fn load_netex_feed(
             trip.route_id,
             trip.trip_id,
             trip.train_number,
+            None::<String>,
             None::<String>
         ])?;
     }

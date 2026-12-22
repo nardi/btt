@@ -3,7 +3,7 @@
 use chrono::NaiveDate;
 
 use crate::BuildError;
-use crate::config::{FeedConfig, FeedStationCodeScheme, StationKeyRule};
+use crate::config::{FeedConfig, FeedStationCodeScheme, StationKeyRule, StationNameCase};
 use crate::database::{WorkDatabase, sql_string};
 use crate::feed_archive::{FeedArchive, column_or_null};
 
@@ -58,7 +58,8 @@ pub fn load_feed(
          WHERE {RAIL_ROUTE_TYPE_FILTER};
 
          INSERT INTO feed_trips
-         SELECT {feed_id}, trip_id, route_id, service_id, {trip_short_name}, {trip_headsign}
+         SELECT {feed_id}, trip_id, route_id, service_id, {trip_short_name}, {trip_headsign},
+                {block_id}
          FROM {trips}
          WHERE route_id IN (SELECT route_id FROM feed_routes WHERE feed_id = {feed_id});",
         agency_id = column_or_null(&agency_columns, "agency_id"),
@@ -72,6 +73,7 @@ pub fn load_feed(
         routes = csv("routes.txt")?,
         trip_short_name = column_or_null(&trip_columns, "trip_short_name"),
         trip_headsign = column_or_null(&trip_columns, "trip_headsign"),
+        block_id = column_or_null(&trip_columns, "block_id"),
         trips = csv("trips.txt")?,
     ))?;
 
@@ -93,19 +95,29 @@ pub fn load_feed(
     ))?;
 
     let parent_station = column_or_null(&stop_columns, "parent_station");
+    let stop_name = column_or_null(&stop_columns, "stop_name");
+    let stop_name = match &feed.station_name_noise_pattern {
+        Some(pattern) => format!("regexp_replace({stop_name}, {}, '')", sql_string(pattern)),
+        None => stop_name.clone(),
+    };
+    let stop_name = match feed.station_name_case {
+        StationNameCase::Mixed => stop_name,
+        // Splits the name into words and the text between them, and changes each word.
+        StationNameCase::Capitals => format!(
+            "array_to_string(list_transform(
+                 regexp_extract_all({stop_name}, '[[:alnum:]'']+|[^[:alnum:]'']+'),
+                 part -> upper(part[1]) || lower(part[2:])), '')"
+        ),
+    };
     let station_key = match &feed.station_key {
         StationKeyRule::ParentStation => format!("coalesce(nullif({parent_station}, ''), stop_id)"),
         StationKeyRule::StopIdPattern(pattern) => format!(
             "coalesce(nullif(regexp_extract(stop_id, {}, 1), ''), nullif({parent_station}, ''), stop_id)",
             sql_string(pattern)
         ),
+        StationKeyRule::StopName => format!("coalesce(nullif({stop_name}, ''), stop_id)"),
     };
     let station_code = station_code_expression(feed, &parent_station);
-    let stop_name = column_or_null(&stop_columns, "stop_name");
-    let stop_name = match &feed.station_name_noise_pattern {
-        Some(pattern) => format!("regexp_replace({stop_name}, {}, '')", sql_string(pattern)),
-        None => stop_name.clone(),
-    };
     database.run(&format!(
         "INSERT INTO feed_stops
          SELECT {feed_id}, stop_id, {stop_name}, TRY_CAST(stop_lat AS DOUBLE),

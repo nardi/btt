@@ -32,7 +32,8 @@ CREATE TABLE feed_trips (
     route_id VARCHAR NOT NULL,
     service_id VARCHAR NOT NULL,
     trip_short_name VARCHAR,
-    trip_headsign VARCHAR
+    trip_headsign VARCHAR,
+    block_id VARCHAR
 );
 
 CREATE TABLE feed_stop_times (
