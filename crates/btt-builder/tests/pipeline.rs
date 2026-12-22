@@ -846,3 +846,62 @@ fn station_rules_and_stop_time_zones_shape_the_stations() {
         .count();
     assert_eq!(berth_trip_count, 1);
 }
+
+const NETEX_CONFIG: &str = r#"
+validity_window_days = 14
+
+[[feed]]
+mirror_name = "fr_TestJ"
+format = "netex"
+station_code = "uic8_in_stop_id"
+[feed.train_label]
+field = "trip_short_name"
+pattern = '^(?<number>\d+)$'
+category_field = "route_short_name"
+"#;
+
+/// Feed J is a NeTEx file with one train from Paris to Lyon on two days.
+const FEED_J: &[(&str, &str)] = &[(
+    "feed.xml",
+    r#"<?xml version="1.0" encoding="UTF-8"?>
+<PublicationDelivery xmlns="http://www.netex.org.uk/netex"><dataObjects><GeneralFrame id="g"><members>
+  <StopPlace id="paris"><Name>Paris Gare de Lyon</Name><Centroid><Location><Longitude>2.373</Longitude><Latitude>48.844</Latitude></Location></Centroid></StopPlace>
+  <StopPlace id="lyon"><Name>Lyon Part-Dieu</Name><Centroid><Location><Longitude>4.859</Longitude><Latitude>45.760</Latitude></Location></Centroid></StopPlace>
+  <PassengerStopAssignment id="a1"><ScheduledStopPointRef ref="stop:1"/><StopPlaceRef ref="paris"/></PassengerStopAssignment>
+  <PassengerStopAssignment id="a2"><ScheduledStopPointRef ref="stop:2"/><StopPlaceRef ref="lyon"/></PassengerStopAssignment>
+  <Line id="line"><Name>Paris - Lyon</Name><TransportMode>rail</TransportMode></Line>
+  <ServiceJourneyPattern id="p"><RouteView><LineRef ref="line"/></RouteView><pointsInSequence>
+    <StopPointInJourneyPattern id="p:1" order="1"><ScheduledStopPointRef ref="stop:1"/></StopPointInJourneyPattern>
+    <StopPointInJourneyPattern id="p:2" order="2"><ScheduledStopPointRef ref="stop:2"/></StopPointInJourneyPattern>
+  </pointsInSequence></ServiceJourneyPattern>
+  <DayType id="dt"/>
+  <UicOperatingPeriod id="op"><FromDate>2026-10-21T00:00:00</FromDate><ToDate>2026-10-22T23:59:59</ToDate><ValidDayBits>11</ValidDayBits></UicOperatingPeriod>
+  <DayTypeAssignment id="dta"><OperatingPeriodRef ref="op"/><DayTypeRef ref="dt"/></DayTypeAssignment>
+  <ServiceJourney id="sj"><Name>6611</Name><TransportMode>rail</TransportMode>
+    <dayTypes><DayTypeRef ref="dt"/></dayTypes><JourneyPatternRef ref="p"/><LineRef ref="line"/>
+    <passingTimes>
+      <TimetabledPassingTime><PointInJourneyPatternRef ref="p:1"/><DepartureTime>08:00:00</DepartureTime></TimetabledPassingTime>
+      <TimetabledPassingTime><PointInJourneyPatternRef ref="p:2"/><ArrivalTime>10:00:00</ArrivalTime></TimetabledPassingTime>
+    </passingTimes></ServiceJourney>
+</members></GeneralFrame></dataObjects></PublicationDelivery>"#,
+)];
+
+#[test]
+fn a_netex_feed_becomes_a_bundle() {
+    let outcome = run_fixture_pipeline(
+        "netex",
+        NETEX_CONFIG,
+        &[FixtureFeed {
+            files: FEED_J,
+            country_file_name: "fr.json",
+            country_config: r#"{"sources": []}"#,
+        }],
+        NO_TRAINLINE_STATIONS,
+    );
+    let bundle = LoadedTimetableBundle::from_bundle(&outcome.bundle).unwrap();
+    assert_eq!(bundle.station_count(), 2);
+    station(&bundle, "Paris Gare de Lyon");
+    station(&bundle, "Lyon Part-Dieu");
+    assert_eq!(bundle.trip_count(), 1);
+    assert_eq!(bundle.trip_train_label(BundleTripIndex(0)).1, "6611");
+}
