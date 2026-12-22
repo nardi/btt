@@ -4,6 +4,8 @@
 //!
 //! The model is a Bayesian linear regression on the log price with one-hot features. The log
 //! price is a level per country, an offset per operator and a shape that all countries share.
+//! A run with a fixed fare takes the last live price of its route or the published price of its
+//! distance band instead, when one of them is known.
 //! `docs/price-model.md` describes the model and the reasons for its form.
 
 mod config;
@@ -18,6 +20,7 @@ use smol_str::SmolStr;
 
 use crate::FareDataError;
 use crate::price_book::{RideFacts, TicketPriceSource};
+use crate::tariff::{BandTariff, band_tariffs_from_toml};
 use config::ModelConfig;
 pub use config::{PricingClass, TrainKind};
 use posterior::Posterior;
@@ -86,6 +89,9 @@ struct RunSummary<'a> {
     crosses_border: bool,
     /// The pricing class of the longest ride.
     pricing: PricingClass,
+    /// The log of the published price in euro for the distance of the run, when the fare is
+    /// fixed and a band tariff covers the run.
+    band_log_price: Option<f64>,
     /// The route of the run, when the rides name its end stations.
     route: Option<RouteKey>,
 }
@@ -180,6 +186,8 @@ pub struct PriceEstimate {
 pub enum EstimateBasis {
     /// The terms of the model.
     Terms,
+    /// The published distance bands of a tariff, for a run with a fixed fare.
+    BandTariff,
     /// The last live price of the same route, for a run with a fixed fare.
     LastRoutePrice,
 }
@@ -261,12 +269,16 @@ pub struct PriceModel {
     config: ModelConfig,
     /// The home country of each operator.
     operator_countries: HashMap<SmolStr, SmolStr>,
+    /// The tariffs with published distance bands.
+    band_tariffs: Vec<BandTariff>,
     /// The index of each term that an observation has involved. Other terms are at their prior.
     feature_indices: HashMap<Feature, usize>,
     /// The posterior of the weights of the terms in `feature_indices`.
     posterior: Posterior,
     /// The number of observations that involved each term, by index.
     observation_counts: Vec<u32>,
+    /// The number of observations in total, which includes those that involved no term.
+    observation_count: u32,
     /// The noise of each group of runs. Countries differ a lot here, from the fixed fares of the
     /// Netherlands to the saver and zone fares of Switzerland.
     noise: HashMap<NoiseGroup, NoiseEstimate>,
@@ -281,19 +293,23 @@ pub struct PriceModel {
 }
 
 impl PriceModel {
-    /// Builds the model at its prior from the texts of `price_model.toml` and `operators.toml`.
+    /// Builds the model at its prior from the texts of `price_model.toml`, `operators.toml` and
+    /// `tariffs.toml`.
     pub(crate) fn from_files(
         config_text: &str,
         operators_text: &str,
+        tariffs_text: &str,
     ) -> Result<Self, FareDataError> {
         let config = ModelConfig::from_toml(config_text)?;
         let interval_half_width = standard_normal_quantile(0.5 + config.interval_share / 2.0);
         Ok(Self {
             operator_countries: config::operator_countries(operators_text)?,
+            band_tariffs: band_tariffs_from_toml(tariffs_text)?,
             config,
             feature_indices: HashMap::new(),
             posterior: Posterior::new(),
             observation_counts: Vec::new(),
+            observation_count: 0,
             noise: HashMap::new(),
             current_day: None,
             interval_half_width,
@@ -308,7 +324,11 @@ impl PriceModel {
     ///
     /// Returns an error when a file does not parse or holds an impossible value.
     pub fn prior() -> Result<Self, FareDataError> {
-        Self::from_files(crate::PRICE_MODEL_TOML, crate::OPERATORS_TOML)
+        Self::from_files(
+            crate::PRICE_MODEL_TOML,
+            crate::OPERATORS_TOML,
+            crate::TARIFFS_TOML,
+        )
     }
 
     /// Builds the model at its prior from the text of a `price_model.toml` and the compiled-in
@@ -318,7 +338,7 @@ impl PriceModel {
     ///
     /// Returns an error when the text does not parse or holds an impossible value.
     pub fn with_config(config_text: &str) -> Result<Self, FareDataError> {
-        Self::from_files(config_text, crate::OPERATORS_TOML)
+        Self::from_files(config_text, crate::OPERATORS_TOML, crate::TARIFFS_TOML)
     }
 
     /// Builds the model from the compiled-in files and learns from the seed observations.
@@ -327,7 +347,11 @@ impl PriceModel {
     ///
     /// Returns an error when a file does not parse or holds an impossible value.
     pub fn bundled() -> Result<Self, FareDataError> {
-        let mut model = Self::from_files(crate::PRICE_MODEL_TOML, crate::OPERATORS_TOML)?;
+        let mut model = Self::from_files(
+            crate::PRICE_MODEL_TOML,
+            crate::OPERATORS_TOML,
+            crate::TARIFFS_TOML,
+        )?;
         for observation in seed_observations(crate::PRICE_SEED_JSONL)? {
             model.observe(&observation);
         }
@@ -336,9 +360,7 @@ impl PriceModel {
 
     /// Returns the number of live prices the model has learned from.
     pub fn observation_count(&self) -> u32 {
-        self.feature_indices
-            .get(&Feature::Intercept)
-            .map_or(0, |&index| self.observation_counts[index])
+        self.observation_count
     }
 
     /// Reads what the model needs from a run of rides, or `None` for an empty run.
@@ -370,6 +392,16 @@ impl PriceModel {
         } else {
             first_country.map(SmolStr::from)
         };
+        let pricing = self.config.pricing_of(longest.operator, longest.category);
+        let kilometres = rides.iter().map(|ride| ride.distance_kilometres).sum();
+        let band_log_price = match pricing {
+            PricingClass::Fixed => self
+                .band_tariffs
+                .iter()
+                .find(|tariff| tariff.covers(rides))
+                .map(|tariff| tariff.price_euro(kilometres).ln()),
+            PricingClass::Dynamic => None,
+        };
         let route = RouteKey::new(
             longest.operator,
             rides.first()?.from_station,
@@ -380,9 +412,10 @@ impl PriceModel {
             category: longest.category.to_uppercase().into(),
             country,
             kind,
-            kilometres: rides.iter().map(|ride| ride.distance_kilometres).sum(),
+            kilometres,
             crosses_border,
-            pricing: self.config.pricing_of(longest.operator, longest.category),
+            pricing,
+            band_log_price,
             route,
         })
     }
@@ -443,8 +476,12 @@ impl PriceModel {
         }
     }
 
-    /// Returns the terms of a run with their values.
+    /// Returns the terms of a run with their values. A run with a band price has no terms,
+    /// because the band price replaces them.
     fn features_of(&self, summary: &RunSummary<'_>) -> Vec<(Feature, f64)> {
+        if summary.band_log_price.is_some() {
+            return Vec::new();
+        }
         let shift = self.config.shift_kilometres(summary.country.as_deref());
         let distance = ((summary.kilometres.max(0.0) + shift)
             / (self.config.reference_kilometres + shift))
@@ -554,7 +591,7 @@ impl PriceModel {
         let (known_mean, known_variance) = self.posterior.moments(&known);
         let noise_variance = self.noise_variance(&summary);
         Some(LogEstimate {
-            mean: known_mean + prior_mean,
+            mean: summary.band_log_price.unwrap_or(0.0) + known_mean + prior_mean,
             parameter_variance: known_variance + prior_variance,
             noise_variance,
             summary,
@@ -628,8 +665,10 @@ impl PriceModel {
 
     /// Estimates the lowest fare of a run, or returns `None` for an empty run.
     ///
-    /// The last live price of the same route sets the estimate of a fixed fare. Every other
-    /// estimate comes from the terms and from a live price of a run on the same trains and day.
+    /// The last live price of the same route sets the estimate of a fixed fare. Without such a
+    /// price, the published band price of the length of the line sets it, when a band tariff
+    /// covers the run. Every other estimate comes from the terms. A live price of a run on the
+    /// same trains and day changes an estimate from the bands or the terms.
     pub fn estimate(&self, rides: &[RideFacts<'_>]) -> Option<PriceEstimate> {
         let log = self.log_estimate(rides)?;
         let (mean, variance, shared_trains, basis) = if let Some(last_log_price) =
@@ -656,7 +695,11 @@ impl PriceModel {
                 log.mean + shift,
                 variance - noise_reduction,
                 trains,
-                EstimateBasis::Terms,
+                if log.summary.band_log_price.is_some() {
+                    EstimateBasis::BandTariff
+                } else {
+                    EstimateBasis::Terms
+                },
             )
         };
         let spread = variance.sqrt() * self.interval_half_width;
@@ -691,7 +734,9 @@ impl PriceModel {
             .max_by(|a, b| a.distance_kilometres.total_cmp(&b.distance_kilometres))
             .map(|ride| ride.operator)
             .unwrap_or_default();
-        let basis = if estimate.operator_observations > 0 {
+        let basis = if estimate.basis == EstimateBasis::BandTariff {
+            "It takes the published price of the tariff for this distance.".to_owned()
+        } else if estimate.operator_observations > 0 {
             format!(
                 "It has learned from {} of {operator}.",
                 live_price_count_text(estimate.operator_observations)
@@ -792,6 +837,7 @@ impl PriceModel {
         // dynamic fare, so it does not set the price of its route.
         if observation.fare_kind == FareKind::Saver {
             summary.pricing = PricingClass::Dynamic;
+            summary.band_log_price = None;
         }
         let groups = noise_groups(&summary);
         let noise_variance = self.noise_variance(&summary);
@@ -802,8 +848,11 @@ impl PriceModel {
             .map(|(feature, value)| (self.index_of(feature), value))
             .collect();
         let log_price = euro.ln();
+        // The posterior holds the weights of the terms alone, so it learns from the part of the
+        // log price that the band price does not cover.
+        let target = log_price - summary.band_log_price.unwrap_or(0.0);
         let (predicted, parameter_variance) = self.posterior.moments(&sparse);
-        let residual = log_price - predicted;
+        let residual = target - predicted;
         // The largest squared residual that counts in full.
         let limit = self.config.outlier_limit.powi(2) * (noise_variance + parameter_variance);
         let squared_residual = residual * residual;
@@ -813,15 +862,14 @@ impl PriceModel {
         } else {
             noise_variance
         };
-        self.posterior
-            .observe(&sparse, log_price, effective_variance);
+        self.posterior.observe(&sparse, target, effective_variance);
         // The noise learns from the residual after the update, which no longer carries the
         // error of a prior that the data have since corrected. That residual is smaller than the
         // noise by the share of the observation the weights took up, its leverage, so it is
         // scaled back up.
         let (updated, updated_variance) = self.posterior.moments(&sparse);
         let leverage = (updated_variance / effective_variance).min(0.95);
-        let noise_part = (log_price - updated).powi(2) / (1.0 - leverage);
+        let noise_part = (target - updated).powi(2) / (1.0 - leverage);
         for group in groups {
             let noise = self.noise.entry(group).or_default();
             noise.squared_residuals += noise_part.min(limit);
@@ -830,6 +878,7 @@ impl PriceModel {
         for &(index, _) in &sparse {
             self.observation_counts[index] += 1;
         }
+        self.observation_count += 1;
         self.keep_live_run(observation, log_price);
         if summary.pricing == PricingClass::Fixed
             && let Some(route) = RouteKey::new(
