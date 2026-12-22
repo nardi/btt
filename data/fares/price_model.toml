@@ -126,6 +126,8 @@ bus = -0.3
 # Price levels of countries. A country with a published tariff gets it with a tight spread. The
 # others are rough guesses of the lowest second-class fare, with the default wide spread, until
 # the seed run measures them.
+# A `shape_standard_deviation` limits the spread of the slope and the bend. Trains in North America
+# run for thousands of kilometres, where the default spreads give a range of a factor of 100.
 [[country]]
 code = "CZ"
 euro_per_kilometre = 0.0835
@@ -225,6 +227,20 @@ euro_per_kilometre = 0.12
 code = "GR"
 euro_per_kilometre = 0.07
 
+[[country]]
+code = "US"
+euro_per_kilometre = 0.13
+slope = 0.7
+shape_standard_deviation = 0.01
+source = "A rough guess. The price per kilometre falls on long trips."
+
+[[country]]
+code = "CA"
+euro_per_kilometre = 0.12
+slope = 0.7
+shape_standard_deviation = 0.01
+source = "A rough guess, with the slope of the United States."
+
 # Operators that price differently from the rest of their country, with the prior mean of their
 # offset on the log price, and the kind of their trains when no category rule below says
 # otherwise. The ids are those of `data/operators.toml`.
@@ -280,6 +296,20 @@ kind = "long_distance"
 id = "european-sleeper"
 kind = "night"
 
+[[operator]]
+id = "amtrak"
+shape_standard_deviation = 0.01
+kind = "long_distance"
+
+[[operator]]
+id = "via-rail"
+shape_standard_deviation = 0.01
+kind = "long_distance"
+
+[[operator]]
+id = "brightline"
+kind = "high_speed"
+
 # The kind of a train from its category, compared without regard to case. A rule with operators
 # applies to their trains only. A train with couchettes or sleepers is a night train whatever
 # its category, and a train no rule matches is regional.
@@ -288,7 +318,7 @@ kind = "high_speed"
 categories = [
     "ICE", "ICE Sprinter", "TGV", "TGV INOUI", "INOUI", "OUIGO", "Lyria", "Eurostar", "FR",
     "FA", "Frecciarossa", "Frecciargento", "Italo", "AVE", "AVLO", "iryo", "Euromed", "EIP",
-    "Intercity direct", "SJ Snabbtåg", "X2000",
+    "Intercity direct", "SJ Snabbtåg", "X2000", "Acela",
 ]
 
 [[kind_rule]]
