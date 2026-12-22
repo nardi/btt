@@ -18,7 +18,9 @@ pub mod session;
 mod stub;
 
 pub use backend::LegPlanningBackend;
-pub use bundle_router::{FareSampleRide, TimetableBundleRouter};
+pub use bundle_router::{
+    FareSampleDesign, FareSampleRide, StationPairCount, TimetableBundleRouter,
+};
 pub use explanation::{CandidateExplanation, LegExplanation, RankedJourneyExplanation};
 pub use input::{
     IdentifiedLegInput, LegCacheKey, LegChainInput, LegEndpoint, LegPlanningInput, SameDayStop,

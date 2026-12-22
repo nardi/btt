@@ -1,6 +1,6 @@
 //! The tickets a trip needs, as the optimizer reports them.
 
-use chrono::{NaiveDate, NaiveDateTime};
+use chrono::{Datelike as _, NaiveDate, NaiveDateTime, Timelike as _};
 use serde::{Deserialize, Serialize};
 use smol_str::SmolStr;
 use specta::Type;
@@ -332,6 +332,15 @@ pub struct RideDescription {
     pub train: SmolStr,
 }
 
+/// Returns whether a train departs at peak time, by its departure on the local clock: from Monday
+/// to Friday, from 6:30 until 9:00 and from 16:00 until 18:30. These are the peak times of NS.
+/// Other operators have other times, and public holidays are not left out.
+pub fn is_peak_departure(local_departure: NaiveDateTime) -> bool {
+    let minute = local_departure.hour() * 60 + local_departure.minute();
+    let weekday = local_departure.weekday().number_from_monday() <= 5;
+    weekday && ((390..540).contains(&minute) || (960..1110).contains(&minute))
+}
+
 /// Whether a live price is a fare that is the same on every train, or a saver fare that ties the
 /// ticket to one train and changes with the demand.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
@@ -554,4 +563,24 @@ pub struct PassScenario {
     pub minutes: u32,
     /// The total price of the tickets, the pass included. The median of the estimates.
     pub price: EuroCents,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn peak_time_is_on_weekdays_and_leaves_out_its_last_minute() {
+        // 5 January 2027 is a Tuesday and 9 January 2027 a Saturday.
+        let is_peak = |day, hour, minute| {
+            let date = NaiveDate::from_ymd_opt(2027, 1, day).unwrap();
+            is_peak_departure(date.and_hms_opt(hour, minute, 0).unwrap())
+        };
+        assert!(!is_peak(5, 6, 29));
+        assert!(is_peak(5, 6, 30));
+        assert!(!is_peak(5, 9, 0));
+        assert!(is_peak(5, 16, 0));
+        assert!(!is_peak(5, 18, 30));
+        assert!(!is_peak(9, 7, 0));
+    }
 }
