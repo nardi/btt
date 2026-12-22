@@ -49,6 +49,28 @@ impl TrainKind {
     }
 }
 
+/// Whether the fare of a train is the same on every lookup or moves with demand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PricingClass {
+    /// A fare from a tariff, which is the same on every lookup of the same route, such as a
+    /// Dutch or a Polish regional fare.
+    Fixed,
+    /// A fare that changes with the day and the demand, such as a saver fare.
+    #[default]
+    Dynamic,
+}
+
+impl PricingClass {
+    /// Returns the name of the class as `price_model.toml` writes it.
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::Fixed => "fixed",
+            Self::Dynamic => "dynamic",
+        }
+    }
+}
+
 /// The level that every country starts from.
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct GlobalLevel {
@@ -127,6 +149,34 @@ impl Default for SharedTrains {
             kept_runs: 64,
         }
     }
+}
+
+/// How the last live price of a route with a fixed fare sets the estimate of a run.
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct RoutePrices {
+    /// The standard deviation of the log price around the last live price of the route.
+    pub standard_deviation: f64,
+}
+
+impl Default for RoutePrices {
+    fn default() -> Self {
+        Self {
+            standard_deviation: 0.02,
+        }
+    }
+}
+
+/// A rule that gives the pricing class of trains by their operator and category.
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct PricingRule {
+    /// The pricing class of the trains the rule matches.
+    pub pricing: PricingClass,
+    /// The operators the rule is for.
+    pub operators: Vec<SmolStr>,
+    /// The categories the rule matches, compared without regard to case. Empty means every
+    /// category.
+    #[serde(default)]
+    pub categories: Vec<SmolStr>,
 }
 
 /// The prior of the noise of a single fare around the model.
@@ -245,6 +295,12 @@ pub(crate) struct ModelConfig {
     /// Rules for the kind of a train.
     #[serde(rename = "kind_rule")]
     pub kind_rules: Vec<KindRule>,
+    /// How the last live price of a route with a fixed fare sets an estimate.
+    #[serde(default)]
+    pub route: RoutePrices,
+    /// Rules for the pricing class of a train, in order. The first rule that matches counts.
+    #[serde(default, rename = "pricing_rule")]
+    pub pricing_rules: Vec<PricingRule>,
 }
 
 impl ModelConfig {
@@ -260,6 +316,11 @@ impl ModelConfig {
                 *category = category.to_lowercase().into();
             }
         }
+        for rule in &mut config.pricing_rules {
+            for category in &mut rule.categories {
+                *category = category.to_lowercase().into();
+            }
+        }
         let shares_valid = config.interval_share > 0.0
             && config.interval_share < 1.0
             && (0.0..1.0).contains(&config.shared_trains.common_share);
@@ -271,6 +332,7 @@ impl ModelConfig {
             config.global.euro_per_kilometre,
             config.global.intercept_standard_deviation,
             config.global.slope_standard_deviation,
+            config.route.standard_deviation,
         ]
         .into_iter()
         .chain(
@@ -325,6 +387,21 @@ impl ModelConfig {
             .map(|rule| rule.kind)
             .or_else(|| self.operator(operator).and_then(|prior| prior.kind))
             .unwrap_or(TrainKind::Regional)
+    }
+}
+
+impl ModelConfig {
+    /// Returns the pricing class of a train from its operator and its category.
+    pub(crate) fn pricing_of(&self, operator: &str, category: &str) -> PricingClass {
+        let category = category.to_lowercase();
+        self.pricing_rules
+            .iter()
+            .find(|rule| {
+                rule.operators.iter().any(|id| id == operator)
+                    && (rule.categories.is_empty()
+                        || rule.categories.iter().any(|listed| *listed == category))
+            })
+            .map_or(PricingClass::Dynamic, |rule| rule.pricing)
     }
 }
 
