@@ -339,6 +339,13 @@ impl PriceModel {
             config.global.euro_per_kilometre,
             config.default_shift_kilometres,
         );
+        let limited = |spread: f64, limit: Option<f64>| limit.map_or(spread, |sd| sd.min(spread));
+        let operator_shape = |id: &str, spread: f64| {
+            let limit = config
+                .operator(id)
+                .and_then(|operator| operator.shape_standard_deviation);
+            limited(spread, limit)
+        };
         match feature {
             Feature::Intercept => (global_level, config.global.intercept_standard_deviation),
             Feature::Slope => (config.global.slope, config.global.slope_standard_deviation),
@@ -354,21 +361,24 @@ impl PriceModel {
                     })
             }
             Feature::CountrySlope(code) => {
-                let listed = config
-                    .country(code)
-                    .and_then(|country| country.standard_deviation);
+                let country = config.country(code);
+                let listed = country.and_then(|country| country.standard_deviation);
+                let slope = country.and_then(|country| country.slope);
                 (
-                    0.0,
-                    listed.map_or(spread.country_slope, |sd| sd.min(spread.country_slope)),
+                    slope.map_or(0.0, |slope| slope - config.global.slope),
+                    limited(
+                        limited(spread.country_slope, listed),
+                        country.and_then(|country| country.shape_standard_deviation),
+                    ),
                 )
             }
             Feature::Operator(id) => (
                 config.operator(id).map_or(0.0, |operator| operator.offset),
                 spread.operator,
             ),
-            Feature::OperatorSlope(_) => (0.0, spread.operator_slope),
+            Feature::OperatorSlope(id) => (0.0, operator_shape(id, spread.operator_slope)),
             Feature::OperatorBase(_) => (0.0, spread.operator_base),
-            Feature::OperatorCurve(_) => (0.0, spread.operator_curve),
+            Feature::OperatorCurve(id) => (0.0, operator_shape(id, spread.operator_curve)),
             Feature::Kind(kind) => (config.kind_offsets.of(*kind), spread.kind),
             Feature::KindSlope(_) => (0.0, spread.kind_slope),
             Feature::CountryKind(..) => (0.0, spread.country_kind),
@@ -376,7 +386,12 @@ impl PriceModel {
             Feature::Border => (0.0, spread.border),
             Feature::Base => (0.0, spread.base),
             Feature::CountryBase(_) => (0.0, spread.country_base),
-            Feature::CountryCurve(_) => (0.0, spread.country_curve),
+            Feature::CountryCurve(code) => {
+                let limit = config
+                    .country(code)
+                    .and_then(|country| country.shape_standard_deviation);
+                (0.0, limited(spread.country_curve, limit))
+            }
             Feature::CountryCategory(..) => (0.0, spread.country_category),
             Feature::BorderBase => (0.0, spread.border_base),
             Feature::BorderOperator(_) => (0.0, spread.border_operator),

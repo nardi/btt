@@ -75,13 +75,13 @@ Every weight has a normal prior, independent of the others:
 | Global slope $b$ | 1 | 0.025 |
 | Global base fare $f$ | 0 | 0.05 |
 | Country intercept $a_c$ | the country's level from the file, else 0 | 0.35, or 0.1 for a published tariff |
-| Country slope $b_c$ | 0 | 0.14, or 0.1 for a published tariff |
+| Country slope $b_c$ | 0, or -0.3 for Canada and the United States | 0.14, 0.1 for a published tariff, or 0.01 for Canada and the United States |
 | Country base fare $f_c$ | 0 | 0.07 |
-| Country curve $q_c$ | 0 | 0.14 |
+| Country curve $q_c$ | 0 | 0.14, or 0.01 for Canada and the United States |
 | Operator $o_\text{op}$ | from the file, such as −0.4 for OUIGO, else 0 | 0.21 |
-| Operator slope $e_\text{op}$ | 0 | 0.1 |
+| Operator slope $e_\text{op}$ | 0 | 0.1, or 0.01 for Amtrak and VIA Rail |
 | Operator base fare $f_\text{op}$ | 0 | 0.3 |
-| Operator curve $q_\text{op}$ | 0 | 0.1 |
+| Operator curve $q_\text{op}$ | 0 | 0.1, or 0.01 for Amtrak and VIA Rail |
 | Kind intercept $a_k$ | from 0.3 for night to −0.3 for bus | 0.2 |
 | Kind slope $b_k$ | 0 | 0.05 |
 | Kind in a country $d_{c,k}$ | 0 | 0.2 |
@@ -311,7 +311,7 @@ The value of `common_share` is a guess and no fit. The model also treats the res
 
 ### Prior levels
 
-Outside the countries with a published tariff, the country levels in the prior are rough. The seed covers only the countries that a booking site with live prices sells. Belgium, Slovakia and the Baltic states therefore stay at their prior until a lookup or a published tariff covers them.
+Outside the countries with a published tariff, the country levels in the prior are rough. The seed covers only the countries that a booking site with live prices sells. Belgium, Slovakia and the Baltic states therefore stay at their prior until a lookup or a published tariff covers them. Canada and the United States stay at it too. Their levels and slopes are rough guesses, which no fare data support yet.
 
 ## References
 
