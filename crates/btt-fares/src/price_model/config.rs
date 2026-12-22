@@ -274,12 +274,17 @@ impl KindOffsets {
 pub(crate) struct CountryLevel {
     /// Two-letter code of the country.
     pub code: SmolStr,
-    /// Price per kilometre at a slope of 1, in euro.
+    /// Price per kilometre at the reference distance, in euro.
     pub euro_per_kilometre: f64,
     /// The shift of the distance, which stands in for a base fee.
     pub shift_kilometres: Option<f64>,
+    /// Prior mean of the slope on the distance. A country without one has the global slope.
+    pub slope: Option<f64>,
     /// Prior standard deviation of the country's terms, when it is surer than the default.
     pub standard_deviation: Option<f64>,
+    /// Largest prior standard deviation of the slope and the bend over the distance. It keeps
+    /// the range of a trip of thousands of kilometres from growing without bounds.
+    pub shape_standard_deviation: Option<f64>,
 }
 
 /// An operator that prices differently from the rest of its country.
@@ -290,6 +295,9 @@ pub(crate) struct OperatorPrior {
     /// Prior mean of its offset on the log price.
     #[serde(default)]
     pub offset: f64,
+    /// Largest prior standard deviation of the slope and the bend over the distance. It keeps
+    /// the range of a trip of thousands of kilometres from growing without bounds.
+    pub shape_standard_deviation: Option<f64>,
     /// The kind of its trains when no category rule matches.
     pub kind: Option<TrainKind>,
 }
