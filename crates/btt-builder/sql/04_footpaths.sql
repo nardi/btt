@@ -1,5 +1,5 @@
 -- Step 4: footpaths between bundle stations close to each other. Expects the variable
--- footpath_radius_meters.
+-- footpath_radius_meters. A pair in configured_separate_stations gets no footpath.
 
 CREATE TABLE footpaths AS
 WITH stations AS (
@@ -10,6 +10,16 @@ WITH stations AS (
            getvariable('footpath_radius_meters') / 111320.0
                / greatest(cos(radians(latitude)), 0.05) AS longitude_margin
     FROM bundle_stations
+),
+separate_pairs AS (
+    SELECT first.bundle_station_id AS first_station, second.bundle_station_id AS second_station
+    FROM configured_separate_stations AS separate
+    JOIN feed_station_bundle_ids AS first
+      ON first.feed_id = separate.first_feed_id
+     AND first.station_key = separate.first_station_key
+    JOIN feed_station_bundle_ids AS second
+      ON second.feed_id = separate.second_feed_id
+     AND second.station_key = separate.second_station_key
 ),
 station_pairs AS (
     SELECT from_stations.bundle_station_id AS from_station,
@@ -34,4 +44,9 @@ SELECT from_station,
            ELSE ceil(15 + distance_meters / 250)
        END) AS SMALLINT) AS duration_minutes
 FROM station_pairs
-WHERE distance_meters <= getvariable('footpath_radius_meters');
+WHERE distance_meters <= getvariable('footpath_radius_meters')
+  AND NOT EXISTS (
+      SELECT 1
+      FROM separate_pairs
+      WHERE (first_station = from_station AND second_station = to_station)
+         OR (first_station = to_station AND second_station = from_station));
