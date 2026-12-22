@@ -87,7 +87,7 @@ Many fixed fares follow a table of distance bands. On PolRegio, every trip of 21
 - The basic fare of PKP Intercity on `TLK` and `IC` trains.
 - The domestic tariff of MÁV and GYSEV. It leaves out `IC` trains, because their price includes a supplement.
 
-A table covers a fixed run when every ride is of one of its operators and categories and stays inside its country. A table without categories covers every category of its operators. For a covered run, the band price at the total line length is the median of the estimate, and it replaces the terms above. The live prices of covered runs teach the model the noise and not the terms, so they do not change the band prices. Beyond its last band, a table gives the price of its last band.
+A table covers a fixed run when every ride is of one of its operators and categories and stays inside its country. A table without categories covers every category of its operators. For a covered run, the band price at the total line length is the median of the estimate, and it replaces the terms above. The live prices of covered runs do not change the band prices. They teach the model the noise around the band price, and they also teach it the terms, which the price table of the search uses. Beyond its last band, a table gives the price of its last band.
 
 The line length is not always the tariff distance. A tariff can count a shorter path than the line that the train takes, and the run then falls into a band that is too high. Koleje Mazowieckie, SNCB and ZSSK have no table. NS has no table either, because its fares follow tariff units that the line length does not give.
 
@@ -148,7 +148,7 @@ The timetable holds hundreds of categories, and most of them never get a live pr
 
 The planner's search prices millions of rides, and running the full model for each would cost more than the rest of the search. At the start of a plan the app therefore builds a `PriceTable` from the posterior mean of the model. The table has one row per class of ride. A class is the operator, the category, whether the trains have berths and the country of the boarding station. A row holds the coefficients of the log price, `constant + distance·u + curve·u² + base·b`. Here `u` is the log distance and `b` the base term, both of a ride length in kilometres. Pricing a ride then takes a few multiplications and one exponential.
 
-The rows leave out the border surcharge, because the search prices a ride by the station it boards at. Some prices in the search are therefore a little off. The ranking prices every journey the search returns with the exact cover, so the final order is still right.
+The rows leave out the border surcharge, because the search prices a ride by the station it boards at. They also leave out the band prices and the last prices of routes, because a row contains terms only. Some prices in the search are therefore a little off. The ranking prices every journey the search returns with the exact cover, so the final order is still right.
 
 Even a logarithm and an exponential add up when the search asks for about ten million prices per leg. Each row therefore also stores its price at every whole kilometre, up to twice the longest route that uses the row, and the search interpolates between two kilometres. The result differs from the formula by at most a cent for a ride of 5 km or more. A distance past the stored prices falls back to the formula.
 
@@ -307,26 +307,26 @@ The first table compares the model with and without the pricing classes and what
 
 | Prices | Folds | Count | Median error, without | Median error, with | Inside, without | Inside, with | Width, without | Width, with | Narrow, with |
 |---|---|---|---|---|---|---|---|---|---|
-| All | By route | 4122 | 1.110 | 1.097 | 82 percent | 81 percent | 0.592 | 0.544 | 9 percent |
-| Fixed | By route | 3348 | 1.088 | 1.069 | 83 percent | 82 percent | 0.490 | 0.413 | 11 percent |
-| Dynamic | By route | 774 | 1.329 | 1.335 | 74 percent | 77 percent | 1.036 | 1.112 | 0 percent |
-| Fixed | Repeated routes | 82 | 1.040 | 1.000 | 93 percent | 99 percent | 0.315 | 0.075 | 95 percent |
-| Dynamic | Repeated routes | 7 | 1.505 | 1.423 | 43 percent | 57 percent | 1.005 | 1.118 | 0 percent |
+| All | By route | 4122 | 1.110 | 1.097 | 82 percent | 81 percent | 0.592 | 0.546 | 9 percent |
+| Fixed | By route | 3348 | 1.088 | 1.070 | 83 percent | 82 percent | 0.490 | 0.416 | 11 percent |
+| Dynamic | By route | 774 | 1.329 | 1.325 | 74 percent | 77 percent | 1.036 | 1.107 | 0 percent |
+| Fixed | Repeated routes | 82 | 1.040 | 1.000 | 93 percent | 99 percent | 0.315 | 0.076 | 95 percent |
+| Dynamic | Repeated routes | 7 | 1.505 | 1.458 | 43 percent | 57 percent | 1.005 | 1.106 | 0 percent |
 
-No range is narrow without the classes. On a route that the model has a live price of, a fixed fare shows as one amount in 95 percent of the tests. On any other route the range of a fixed fare is 16 percent narrower than without the classes, and most of these ranges are still too wide for one amount. Five Dutch regional operators come nearest, with a narrow share of 23 to 58 percent.
+No range is narrow without the classes. On a route that the model has a live price of, a fixed fare shows as one amount in 95 percent of the tests. On any other route the range of a fixed fare is 15 percent narrower than without the classes, and most of these ranges are still too wide for one amount. Five Dutch regional operators come nearest, with a narrow share of 23 to 58 percent.
 
 | Prices by route | Median error, without | Median error, with | Width, without | Width, with |
 |---|---|---|---|---|
-| The Netherlands | 1.037 | 1.027 | 0.256 | 0.216 |
-| Poland | 1.106 | 1.078 | 0.533 | 0.478 |
+| The Netherlands | 1.037 | 1.027 | 0.256 | 0.215 |
+| Poland | 1.106 | 1.078 | 0.533 | 0.482 |
 | Koleje Wielkopolskie | 1.046 | 1.001 | 0.276 | 0.228 |
-| PolRegio | 1.112 | 1.084 | 0.402 | 0.415 |
-| Hungary | 1.193 | 1.153 | 1.039 | 0.656 |
-| Italy | 1.208 | 1.196 | 0.775 | 0.731 |
-| Spain | 1.146 | 1.145 | 0.630 | 0.542 |
-| France | 1.216 | 1.220 | 0.728 | 0.741 |
+| PolRegio | 1.112 | 1.084 | 0.402 | 0.416 |
+| Hungary | 1.193 | 1.111 | 1.039 | 0.682 |
+| Italy | 1.208 | 1.201 | 0.775 | 0.731 |
+| Spain | 1.146 | 1.149 | 0.630 | 0.546 |
+| France | 1.216 | 1.217 | 0.728 | 0.742 |
 
-The band tariffs give most of the gain in Poland. In Hungary they make the range a third narrower at about the same median error. The mean error of the log price in Hungary rises from 0.262 to 0.305 with them, because a few live prices of MÁV are far below the published tariff. The range then holds 75 percent of the Hungarian prices.
+The band tariffs give most of the gain in Poland. In Hungary, the MÁV table lowers the median error from 1.151 to 1.111 and makes the range 29 percent narrower. The range still holds 81 percent of the Hungarian prices. The mean error of the log price rises from 0.262 to 0.288 with the table, because a few live prices of MÁV are far below the published tariff.
 
 ### Other kinds of model
 
