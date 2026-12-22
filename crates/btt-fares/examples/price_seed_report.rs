@@ -6,18 +6,18 @@
 //! next to the same numbers for the model at its prior. For the model, it also shows the mean
 //! width of the range on the log scale and the share of ranges that are narrow enough to show as
 //! one amount. The groups are the countries, the operators, the kinds of train and the pricing
-//! classes of `fixed_fares`.
+//! classes of the model.
 //!
 //! Run `cargo run -p btt-fares --example price_seed_report -- [seed.jsonl]`. Without a path it
 //! reads `data/fares/price_seed.jsonl`.
 
 use std::collections::BTreeMap;
 
-use btt_fares::{PriceModel, RideFacts, seed_observations};
+use btt_fares::{PriceModel, seed_observations};
 use btt_model::PriceObservation;
 
-#[path = "shared/fixed_fares.rs"]
-mod fixed_fares;
+#[path = "shared/evaluation.rs"]
+mod evaluation;
 
 /// How the predictions for one group of held-out prices did.
 #[derive(Default)]
@@ -72,12 +72,7 @@ fn held_out_scores(
 ) -> BTreeMap<String, GroupScore> {
     let mut groups: BTreeMap<String, GroupScore> = BTreeMap::new();
     for observation in held_out {
-        let rides: Vec<RideFacts<'_>> = observation
-            .run
-            .rides
-            .iter()
-            .map(RideFacts::of_description)
-            .collect();
+        let rides = evaluation::route_facts(&observation.run);
         let Some(estimate) = model.estimate(&rides) else {
             continue;
         };
@@ -100,16 +95,13 @@ fn held_out_scores(
             format!("country {country}"),
             format!("operator {}", longest.operator),
             format!("kind {:?}", estimate.kind),
-            format!(
-                "pricing {}",
-                fixed_fares::pricing_class(longest.operator, longest.category)
-            ),
+            format!("pricing {}", estimate.pricing.text()),
         ] {
             let group = groups.entry(key).or_default();
             group.errors.push(error);
             group.inside += usize::from(inside);
             group.widths.push(width);
-            group.narrow += usize::from(fixed_fares::is_narrow(estimate.low, estimate.high));
+            group.narrow += usize::from(evaluation::is_narrow(estimate.low, estimate.high));
         }
     }
     groups

@@ -206,6 +206,8 @@ mod tests {
             offers_berths: false,
             train: "",
             date: None,
+            from_station: "",
+            to_station: "",
         };
         assert!(tariff.price_run(&[ride("CZ", "CZ")]).is_some());
         assert!(tariff.price_run(&[ride("CZ", "AT")]).is_none());
