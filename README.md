@@ -81,7 +81,7 @@ Besides the timetable, the app makes three kinds of requests. It loads map tiles
 
 BTT is in early development. The first release is `v0.1.0`, so expect rough edges and changes to the stored format of trips. Links written by older versions keep opening in the viewer.
 
-Timetable coverage is wide but uneven. The data covers most of Europe. In the United States and Canada it covers the intercity trains of Amtrak, VIA Rail and Brightline, and the regional trains of MBTA and GO Transit. Other commuter railways in North America are missing. The quality of prices differs per operator. North American prices are rough estimates in euro, because the app has no measured fares for these trains. Night trains have their own price model because they cost differently from day trains.
+Timetable coverage is wide but uneven. The data covers most of Europe. In the United States and Canada it covers the intercity trains of Amtrak, VIA Rail and Brightline, and the regional trains of these railways: MBTA, Metro-North, Long Island Rail Road, NJ Transit, SEPTA, MARC, VRE, Metrolink, Caltrain, GO Transit and UP Express. Other regional railways in North America, such as Metra in Chicago, are missing. The quality of prices differs per operator. North American prices are rough estimates in euro, because the app has no measured fares for these trains. Night trains have their own price model because they cost differently from day trains.
 
 ## Development
 

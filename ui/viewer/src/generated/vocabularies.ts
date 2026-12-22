@@ -178,6 +178,15 @@ export const categories: readonly string[] = [
   "Brightline",
   "GO Transit",
   "MBTA",
+  "Long Island Rail Road",
+  "Metro-North Railroad",
+  "NJ TRANSIT",
+  "SEPTA",
+  "MARC",
+  "Virginia Railway Express",
+  "Metrolink",
+  "Caltrain",
+  "UP Express",
 ];
 
 export const operators: readonly string[] = [
@@ -227,4 +236,13 @@ export const operators: readonly string[] = [
   "brightline",
   "go-transit",
   "mbta",
+  "lirr",
+  "metro-north",
+  "nj-transit",
+  "septa",
+  "marc",
+  "vre",
+  "metrolink",
+  "caltrain",
+  "up-express",
 ];

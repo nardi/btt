@@ -184,6 +184,15 @@ pub const CATEGORIES: &[&str] = &[
     "Brightline",
     "GO Transit",
     "MBTA",
+    "Long Island Rail Road",
+    "Metro-North Railroad",
+    "NJ TRANSIT",
+    "SEPTA",
+    "MARC",
+    "Virginia Railway Express",
+    "Metrolink",
+    "Caltrain",
+    "UP Express",
 ];
 
 /// Operators as the app names them, which are the ids of `data/operators.toml`.
@@ -234,6 +243,15 @@ pub const OPERATORS: &[&str] = &[
     "brightline",
     "go-transit",
     "mbta",
+    "lirr",
+    "metro-north",
+    "nj-transit",
+    "septa",
+    "marc",
+    "vre",
+    "metrolink",
+    "caltrain",
+    "up-express",
 ];
 
 /// Returns the index of a text in a vocabulary.

@@ -124,6 +124,51 @@ const OWN_TICKET_OPERATORS: &[OwnTicketOperator] = &[
         shop: "mbta.com",
         shop_url: "https://www.mbta.com/fares",
     },
+    OwnTicketOperator {
+        id: "lirr",
+        shop: "mta.info",
+        shop_url: "https://www.mta.info/",
+    },
+    OwnTicketOperator {
+        id: "metro-north",
+        shop: "mta.info",
+        shop_url: "https://www.mta.info/",
+    },
+    OwnTicketOperator {
+        id: "nj-transit",
+        shop: "njtransit.com",
+        shop_url: "https://www.njtransit.com/",
+    },
+    OwnTicketOperator {
+        id: "septa",
+        shop: "septa.org",
+        shop_url: "https://www.septa.org/fares/",
+    },
+    OwnTicketOperator {
+        id: "marc",
+        shop: "mta.maryland.gov",
+        shop_url: "https://www.mta.maryland.gov/marc-fares",
+    },
+    OwnTicketOperator {
+        id: "vre",
+        shop: "vre.org",
+        shop_url: "https://www.vre.org/",
+    },
+    OwnTicketOperator {
+        id: "metrolink",
+        shop: "metrolinktrains.com",
+        shop_url: "https://metrolinktrains.com/tickets/",
+    },
+    OwnTicketOperator {
+        id: "caltrain",
+        shop: "caltrain.com",
+        shop_url: "https://www.caltrain.com/fares",
+    },
+    OwnTicketOperator {
+        id: "up-express",
+        shop: "upexpress.com",
+        shop_url: "https://www.upexpress.com/en",
+    },
 ];
 
 /// Returns the operator of a run that sells its own tickets, or `None` when the run has none.

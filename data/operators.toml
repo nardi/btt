@@ -310,3 +310,57 @@ id = "mbta"
 name = "MBTA"
 country = "US"
 agency = '^(MBTA|Massachusetts Bay|Cape Cod Regional)'
+
+[[operator]]
+id = "lirr"
+name = "Long Island Rail Road"
+country = "US"
+agency = '^Long Island Rail Road'
+
+[[operator]]
+id = "metro-north"
+name = "Metro-North Railroad"
+country = "US"
+agency = '^Metro-North'
+
+[[operator]]
+id = "nj-transit"
+name = "NJ TRANSIT"
+country = "US"
+agency = '^NJ TRANSIT'
+
+[[operator]]
+id = "septa"
+name = "SEPTA"
+country = "US"
+agency = '^SEPTA'
+
+[[operator]]
+id = "marc"
+name = "MARC"
+country = "US"
+agency = '^Maryland Transit Administration'
+
+[[operator]]
+id = "vre"
+name = "Virginia Railway Express"
+country = "US"
+agency = '^Virginia Railway Express'
+
+[[operator]]
+id = "metrolink"
+name = "Metrolink"
+country = "US"
+agency = '^Metrolink'
+
+[[operator]]
+id = "caltrain"
+name = "Caltrain"
+country = "US"
+agency = '^Caltrain'
+
+[[operator]]
+id = "up-express"
+name = "UP Express"
+country = "CA"
+agency = '^UP Express'

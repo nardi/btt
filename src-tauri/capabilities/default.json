@@ -131,6 +131,30 @@
           "url": "https://www.mbta.com/*"
         },
         {
+          "url": "https://www.mta.info/*"
+        },
+        {
+          "url": "https://www.njtransit.com/*"
+        },
+        {
+          "url": "https://www.septa.org/*"
+        },
+        {
+          "url": "https://www.mta.maryland.gov/*"
+        },
+        {
+          "url": "https://www.vre.org/*"
+        },
+        {
+          "url": "https://metrolinktrains.com/*"
+        },
+        {
+          "url": "https://www.caltrain.com/*"
+        },
+        {
+          "url": "https://www.upexpress.com/*"
+        },
+        {
           "url": "https://www.vagonweb.cz/*"
         }
       ]
