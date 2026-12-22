@@ -130,6 +130,8 @@ pub struct ReservationRules {
     pub not_accepted_categories: Vec<SmolStr>,
     /// Operators whose trains an Interrail pass does not cover.
     pub not_accepted_operators: Vec<SmolStr>,
+    /// Two-letter codes of countries in which an Interrail pass is not valid.
+    pub countries_without_pass: Vec<SmolStr>,
 }
 
 /// The `[[rule]]` list of the reservations file.
@@ -154,6 +156,9 @@ struct Coverage {
     /// The operators, as `data/operators.toml` names them.
     #[serde(default)]
     not_accepted_operators: Vec<SmolStr>,
+    /// The two-letter codes of countries.
+    #[serde(default)]
+    countries_without_pass: Vec<SmolStr>,
 }
 
 impl ReservationRules {
@@ -178,12 +183,14 @@ impl ReservationRules {
             rules: file.rule,
             not_accepted_categories: coverage.coverage.not_accepted_categories,
             not_accepted_operators: coverage.coverage.not_accepted_operators,
+            countries_without_pass: coverage.coverage.countries_without_pass,
         })
     }
 
-    /// Returns whether a pass covers a train of this category and operator. An empty operator,
-    /// as in plans stored without one, is judged by the category alone.
-    pub fn pass_accepted(&self, category: &str, operator: &str) -> bool {
+    /// Returns whether a pass covers a train of this category and operator that departs from a
+    /// country. An empty operator, as in plans stored without one, and an unknown country do not
+    /// rule out a train.
+    pub fn pass_accepted(&self, category: &str, operator: &str, country: Option<&str>) -> bool {
         let category = category.to_uppercase();
         !self
             .not_accepted_categories
@@ -193,13 +200,26 @@ impl ReservationRules {
                 .not_accepted_operators
                 .iter()
                 .any(|listed| listed == operator)
+            && self.pass_valid_in(country)
+    }
+
+    /// Returns whether an Interrail pass is valid in a country. An unknown country counts as one
+    /// where it is valid.
+    fn pass_valid_in(&self, country: Option<&str>) -> bool {
+        country.is_none_or(|country| {
+            !self
+                .countries_without_pass
+                .iter()
+                .any(|listed| listed == country)
+        })
     }
 
     /// Returns the rule for a ride, or `None` when no rule is known and no fee is charged.
     ///
     /// A ride with berths uses a night rule. A ride between two countries uses an international
     /// rule whose route holds both. A ride inside a country uses a domestic rule of that
-    /// country, the one that lists the category before the one for every category.
+    /// country, the one that lists the category before the one for every category. No rule holds
+    /// in a country where the pass is not valid.
     pub fn for_ride(
         &self,
         from_country: Option<&str>,
@@ -207,6 +227,9 @@ impl ReservationRules {
         category: &str,
         offers_berths: bool,
     ) -> Option<&ReservationRule> {
+        if !self.pass_valid_in(from_country) || !self.pass_valid_in(to_country) {
+            return None;
+        }
         if offers_berths {
             return self
                 .rules
@@ -248,6 +271,17 @@ mod tests {
 
     fn rules() -> ReservationRules {
         FareData::bundled().unwrap().reservations
+    }
+
+    #[test]
+    fn no_pass_and_no_night_rule_holds_in_north_america() {
+        let rules = rules();
+        assert!(!rules.pass_accepted("Lake Shore Limited", "amtrak", Some("US")));
+        assert!(!rules.pass_accepted("VIA Rail", "via-rail", Some("CA")));
+        assert_eq!(
+            rules.for_ride(Some("US"), Some("US"), "Lake Shore Limited", true),
+            None
+        );
     }
 
     #[test]
@@ -308,9 +342,9 @@ mod tests {
     #[test]
     fn some_categories_are_not_covered_by_a_pass() {
         let rules = rules();
-        assert!(!rules.pass_accepted("Italo", ""));
-        assert!(rules.pass_accepted("ICE", "db-fernverkehr"));
+        assert!(!rules.pass_accepted("Italo", "", Some("IT")));
+        assert!(rules.pass_accepted("ICE", "db-fernverkehr", Some("DE")));
         // A FlixTrain runs as `IC` in the German feed, so only its operator tells it apart.
-        assert!(!rules.pass_accepted("IC", "flixtrain"));
+        assert!(!rules.pass_accepted("IC", "flixtrain", Some("DE")));
     }
 }

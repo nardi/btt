@@ -204,7 +204,7 @@ pub fn pass_cents_for_class(
     offers_berths: bool,
     data: &FareData,
 ) -> u32 {
-    if !data.reservations.pass_accepted(category, operator) {
+    if !data.reservations.pass_accepted(category, operator, country) {
         return 0;
     }
     let rule = if offers_berths {
