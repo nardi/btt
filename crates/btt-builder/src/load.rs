@@ -101,17 +101,24 @@ pub fn load_feed(
         ),
     };
     let station_code = station_code_expression(feed, &parent_station);
+    let stop_name = column_or_null(&stop_columns, "stop_name");
+    let stop_name = match &feed.station_name_noise_pattern {
+        Some(pattern) => format!("regexp_replace({stop_name}, {}, '')", sql_string(pattern)),
+        None => stop_name.clone(),
+    };
     database.run(&format!(
         "INSERT INTO feed_stops
          SELECT {feed_id}, stop_id, {stop_name}, TRY_CAST(stop_lat AS DOUBLE),
-                TRY_CAST(stop_lon AS DOUBLE), {station_key}, {station_code}
+                TRY_CAST(stop_lon AS DOUBLE), {station_key}, {station_code},
+                nullif(trim({stop_time_zone}), '')
          FROM {stops};
 
          INSERT INTO feed_config
          SELECT {feed_id}, {scheme},
                 (SELECT any_value(agency_timezone) FROM feed_agencies WHERE feed_id = {feed_id}),
                 {namespace};",
-        stop_name = column_or_null(&stop_columns, "stop_name"),
+        stop_name = stop_name,
+        stop_time_zone = column_or_null(&stop_columns, "stop_timezone"),
         stops = csv("stops.txt")?,
         scheme = sql_string(station_code_scheme_name(feed.station_code)),
         namespace = feed

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
-use btt_builder::config::{BuilderConfig, FeedFormat};
+use btt_builder::config::{BuilderConfig, FeedConfig, FeedFormat, FeedRequirement};
 use btt_builder::database::WorkDatabase;
 use btt_builder::download::{
     Downloader, TRAINLINE_STATIONS_URL, TRANSITOUS_FEED_CONFIG_URL, TRANSITOUS_MIRROR_URL,
@@ -137,6 +137,7 @@ fn build(arguments: &Arguments) -> Result<(), BuildError> {
         },
         trainline_stations_csv,
         station_name_stopwords: &config.station_name_stopwords,
+        station_rules: &config.station_rules,
         night_train_categories: &config.night_train_categories,
         window,
         bundle_version,
@@ -219,33 +220,21 @@ fn measure_tracks(
     }
 }
 
-/// Downloads the ZIP of every configured feed and the Transitous configuration of its country.
+/// Downloads the files of every configured feed. An optional feed that fails to download is left
+/// out of the result.
 fn download_feeds<'config>(
     downloader: &Downloader,
     config: &'config BuilderConfig,
 ) -> Result<Vec<FeedInput<'config>>, BuildError> {
     let mut feeds = Vec::with_capacity(config.feeds.len());
     for feed in &config.feeds {
-        let extension = match feed.format {
-            FeedFormat::Gtfs => "gtfs",
-            FeedFormat::Netex => "netex",
-        };
-        let zip_name = format!("{}.{extension}.zip", feed.mirror_name);
-        let url = feed
-            .source_url
-            .clone()
-            .unwrap_or_else(|| format!("{TRANSITOUS_MIRROR_URL}/{zip_name}"));
-        let zip_path = downloader.fetch(&url, &zip_name)?;
-        let country_file = format!("{}.json", feed.country());
-        let country_config_path = downloader.fetch(
-            &format!("{TRANSITOUS_FEED_CONFIG_URL}/{country_file}"),
-            &format!("transitous-{country_file}"),
-        )?;
-        feeds.push(FeedInput {
-            config: feed,
-            zip_path,
-            country_config_path,
-        });
+        match download_feed(downloader, feed) {
+            Ok(input) => feeds.push(input),
+            Err(error) if feed.requirement == FeedRequirement::Optional => {
+                tracing::warn!(feed = feed.mirror_name, %error, "left out an optional feed");
+            }
+            Err(error) => return Err(error),
+        }
     }
     Ok(feeds)
 }
@@ -270,6 +259,33 @@ fn fetch_rail_network(
         tracing::warn!(%error, "could not read the rail tracks, the bundle gets no track lengths");
     }
     Some(network)
+}
+
+/// Downloads the ZIP of a feed and the Transitous configuration of its country.
+fn download_feed<'config>(
+    downloader: &Downloader,
+    feed: &'config FeedConfig,
+) -> Result<FeedInput<'config>, BuildError> {
+    let extension = match feed.format {
+        FeedFormat::Gtfs => "gtfs",
+        FeedFormat::Netex => "netex",
+    };
+    let zip_name = format!("{}.{extension}.zip", feed.mirror_name);
+    let url = feed
+        .source_url
+        .clone()
+        .unwrap_or_else(|| format!("{TRANSITOUS_MIRROR_URL}/{zip_name}"));
+    let zip_path = downloader.fetch(&url, &zip_name)?;
+    let country_file = format!("{}.json", feed.country());
+    let country_config_path = downloader.fetch(
+        &format!("{TRANSITOUS_FEED_CONFIG_URL}/{country_file}"),
+        &format!("transitous-{country_file}"),
+    )?;
+    Ok(FeedInput {
+        config: feed,
+        zip_path,
+        country_config_path,
+    })
 }
 
 /// Returns the version for a new bundle built on a day: `first_version_of_day` plus one more

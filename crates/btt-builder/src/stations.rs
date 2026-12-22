@@ -9,6 +9,7 @@ use std::path::Path;
 use btt_timetable::BundleStationIndex;
 
 use crate::BuildError;
+use crate::config::{FeedConfig, StationRules};
 use crate::database::{DatabaseError, WorkDatabase, sql_string};
 use crate::dedup::{NearbyStationPairs, SAME_STOP_RADIUS_METERS};
 
@@ -40,6 +41,55 @@ const UNCERTAIN_SIMILARITY: f64 = 0.75;
 
 /// Largest distance between two stations that get a footpath.
 const FOOTPATH_RADIUS_METERS: f64 = 5000.0;
+
+/// Writes the station rules of the configuration into the working database.
+///
+/// # Errors
+///
+/// Returns an error when a row cannot be written.
+pub fn load_station_rules(
+    database: &WorkDatabase,
+    rules: &StationRules,
+    feeds: &[&FeedConfig],
+) -> Result<(), DatabaseError> {
+    let connection = &database.connection;
+    let mut links = connection.appender("configured_station_links")?;
+    // Every pair gets a row, so that a station that is missing from its feed does not break the
+    // link between the others.
+    for correction in &rules.corrections {
+        for (position, first) in correction.stations.iter().enumerate() {
+            for second in &correction.stations[position + 1..] {
+                links.append_row([&first.feed, &first.key, &second.feed, &second.key])?;
+            }
+        }
+    }
+    links.flush()?;
+    let mut details = connection.appender("configured_station_details")?;
+    for correction in &rules.corrections {
+        for station in &correction.stations {
+            details.append_row(duckdb::params![
+                station.feed,
+                station.key,
+                correction.name,
+                correction.time_zone
+            ])?;
+        }
+    }
+    details.flush()?;
+    let mut separate = connection.appender("configured_separate_stations")?;
+    for [first, second] in &rules.separate_pairs {
+        separate.append_row([&first.feed, &first.key, &second.feed, &second.key])?;
+    }
+    separate.flush()?;
+    let mut excluded = connection.appender("configured_excluded_stations")?;
+    for feed in feeds {
+        for key in &feed.excluded_station_keys {
+            excluded.append_row([&feed.mirror_name, key])?;
+        }
+    }
+    excluded.flush()?;
+    Ok(())
+}
 
 /// Loads the Trainline stations, collapses feed stops into stations, matches them and builds
 /// the bundle station table.

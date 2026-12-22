@@ -993,7 +993,9 @@ pub fn load_netex_feed(
             stop.latitude,
             stop.longitude,
             stop.stop_id,
-            stop.station_code
+            stop.station_code,
+            // The country of the feed has one time zone, which `feed_config` holds.
+            None::<String>
         ])?;
     }
     drop(appender);
