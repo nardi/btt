@@ -712,6 +712,9 @@ pattern = '^Lakes Limited$'
 
 [[feed]]
 mirror_name = "us_TestI"
+station_key = "stop_name"
+station_name_noise_pattern = ' STOP [ab]$'
+station_name_case = "capitals"
 [feed.train_label]
 field = "trip_short_name"
 pattern = '^(?<number>\d+)$'
@@ -719,10 +722,10 @@ category_field = "agency_name"
 
 [[station]]
 name = "Metropolis Union Station"
-stations = [{ feed = "us_TestH", key = "MET" }, { feed = "us_TestI", key = "9" }]
+stations = [{ feed = "us_TestH", key = "MET" }, { feed = "us_TestI", key = "Metropolis Terminal" }]
 
 [[separate_stations]]
-stations = [{ feed = "us_TestH", key = "EAST" }, { feed = "us_TestI", key = "8" }]
+stations = [{ feed = "us_TestH", key = "EAST" }, { feed = "us_TestI", key = "O'neil-West River" }]
 "#;
 
 /// Feed H runs train 7 from New York to Metropolis, which is in another time zone than the
@@ -764,7 +767,8 @@ const FEED_H: &[(&str, &str)] = &[
 ];
 
 /// Feed I runs a local train between a station across the river from `EAST` and a platform of
-/// Metropolis that lies 300 m from the one of feed H.
+/// Metropolis that lies 300 m from the one of feed H. Each direction has its own stop at the
+/// station across the river.
 const FEED_I: &[(&str, &str)] = &[
     (
         "agency.txt",
@@ -777,19 +781,23 @@ const FEED_I: &[(&str, &str)] = &[
     ),
     (
         "trips.txt",
-        "route_id,service_id,trip_id,trip_short_name\nlocal,daily,i-1,1\n",
+        "route_id,service_id,trip_id,trip_short_name\nlocal,daily,i-1,1\n\
+         local,daily,i-2,2\n",
     ),
     (
         "stops.txt",
         "stop_id,stop_name,stop_lat,stop_lon\n\
-         8,West River,43.1090,-79.0630\n\
-         9,Metropolis Terminal,41.8814,-87.6394\n",
+         7,O'NEIL-WEST RIVER STOP a,43.1091,-79.0630\n\
+         8,O'NEIL-WEST RIVER STOP b,43.1090,-79.0630\n\
+         9,METROPOLIS TERMINAL,41.8814,-87.6394\n",
     ),
     (
         "stop_times.txt",
         "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n\
          i-1,10:00:00,10:00:00,9,1\n\
-         i-1,20:00:00,20:00:00,8,2\n",
+         i-1,20:00:00,20:00:00,8,2\n\
+         i-2,10:00:00,10:00:00,7,1\n\
+         i-2,20:00:00,20:00:00,9,2\n",
     ),
     (
         "calendar.txt",
@@ -814,14 +822,15 @@ fn station_rules_and_stop_time_zones_shape_the_stations() {
         NO_TRAINLINE_STATIONS,
     );
     let bundle = LoadedTimetableBundle::from_bundle(&outcome.bundle).unwrap();
-    // The two stations of Metropolis are one, and the border marker is gone.
+    // The two stations of Metropolis are one, the border marker is gone, and the two stops across
+    // the river are one station.
     assert_eq!(bundle.station_count(), 3);
     let metropolis = station(&bundle, "Metropolis Union Station");
     let east = station(&bundle, "East River");
-    let west = station(&bundle, "West River");
+    let west = station(&bundle, "O'neil-West River");
     assert_eq!(bundle.station_time_zone(metropolis), "America/Chicago");
     assert_eq!(bundle.station_time_zone(east), "America/New_York");
-    // East River and West River lie 650 m apart, and the configuration keeps them separate.
+    // East River and O'neil-West River lie 650 m apart, and the configuration keeps them separate.
     assert_eq!(bundle.footpaths_from(east).count(), 0);
     assert_eq!(bundle.footpaths_from(west).count(), 0);
 
