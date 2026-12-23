@@ -4,8 +4,8 @@
 //!
 //! The model is a Bayesian linear regression on the log price with one-hot features. The log
 //! price is a level per country, an offset per operator and a shape that all countries share.
-//! A run with a fixed fare takes the last live price of its route or the published price of its
-//! distance band instead, when one of them is known.
+//! A run with a fixed fare takes the last live price of its route or the price of a length tariff
+//! instead, when one of them is known.
 //! `docs/price-model.md` describes the model and the reasons for its form.
 
 mod config;
@@ -14,13 +14,15 @@ mod posterior;
 use std::collections::HashMap;
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-use btt_model::{EuroCents, FareKind, Price, PriceKind, PriceObservation, PriceSource};
+use btt_model::{
+    EuroCents, FareKind, Price, PriceKind, PriceObservation, PriceSource, RideTrackLength,
+};
 use chrono::NaiveDate;
 use smol_str::SmolStr;
 
 use crate::FareDataError;
 use crate::price_book::{RideFacts, TicketPriceSource};
-use crate::tariff::{BandTariff, band_tariffs_from_toml};
+use crate::tariff::{LengthTariff, length_tariffs_from_toml};
 use config::ModelConfig;
 pub use config::{PricingClass, TrainKind};
 use posterior::Posterior;
@@ -90,8 +92,8 @@ struct RunSummary<'a> {
     /// The pricing class of the longest ride.
     pricing: PricingClass,
     /// The log of the published price in euro for the distance of the run, when the fare is
-    /// fixed and a band tariff covers the run.
-    band_log_price: Option<f64>,
+    /// fixed and a length tariff covers the run.
+    tariff_log_price: Option<f64>,
     /// The route of the run, when the rides name its end stations.
     route: Option<RouteKey>,
 }
@@ -186,8 +188,8 @@ pub struct PriceEstimate {
 pub enum EstimateBasis {
     /// The terms of the model.
     Terms,
-    /// The published distance bands of a tariff, for a run with a fixed fare.
-    BandTariff,
+    /// The price of a length tariff, for a run with a fixed fare.
+    LengthTariff,
     /// The last live price of the same route, for a run with a fixed fare.
     LastRoutePrice,
 }
@@ -205,6 +207,8 @@ struct StoredRide {
     to_country: Option<SmolStr>,
     /// Length of the ride along its line, in kilometres.
     kilometres: f64,
+    /// Length of the track of the ride, if known.
+    track_length: Option<RideTrackLength>,
     /// Whether the train has berths.
     offers_berths: bool,
     /// The train as category and number. Empty when not known.
@@ -220,6 +224,7 @@ impl StoredRide {
             operator: &self.operator,
             category: &self.category,
             distance_kilometres: self.kilometres,
+            track_length: self.track_length,
             offers_berths: self.offers_berths,
             train: &self.train,
             date: None,
@@ -269,8 +274,8 @@ pub struct PriceModel {
     config: ModelConfig,
     /// The home country of each operator.
     operator_countries: HashMap<SmolStr, SmolStr>,
-    /// The tariffs with published distance bands.
-    band_tariffs: Vec<BandTariff>,
+    /// The tariffs that price a run by its length.
+    length_tariffs: Vec<LengthTariff>,
     /// The index of each term that an observation has involved. Other terms are at their prior.
     feature_indices: HashMap<Feature, usize>,
     /// The posterior of the weights of the terms in `feature_indices`.
@@ -304,7 +309,7 @@ impl PriceModel {
         let interval_half_width = standard_normal_quantile(0.5 + config.interval_share / 2.0);
         Ok(Self {
             operator_countries: config::operator_countries(operators_text)?,
-            band_tariffs: band_tariffs_from_toml(tariffs_text)?,
+            length_tariffs: length_tariffs_from_toml(tariffs_text)?,
             config,
             feature_indices: HashMap::new(),
             posterior: Posterior::new(),
@@ -394,12 +399,11 @@ impl PriceModel {
         };
         let pricing = self.config.pricing_of(longest.operator, longest.category);
         let kilometres = rides.iter().map(|ride| ride.distance_kilometres).sum();
-        let band_log_price = match pricing {
-            PricingClass::Fixed => self
-                .band_tariffs
-                .iter()
-                .find(|tariff| tariff.covers(rides))
-                .map(|tariff| tariff.price_euro(kilometres).ln()),
+        let tariff_log_price = match pricing {
+            PricingClass::Fixed => self.length_tariffs.iter().find_map(|tariff| {
+                let kilometres = tariff.tariff_kilometres(rides)?;
+                Some(tariff.price_euro(kilometres).ln())
+            }),
             PricingClass::Dynamic => None,
         };
         let route = RouteKey::new(
@@ -415,7 +419,7 @@ impl PriceModel {
             kilometres,
             crosses_border,
             pricing,
-            band_log_price,
+            tariff_log_price,
             route,
         })
     }
@@ -567,13 +571,13 @@ impl PriceModel {
     }
 
     /// Estimates the log price of a run without the live prices of other runs, or returns `None`
-    /// for an empty run. The mean is the band price, or comes from the weights when no band
-    /// tariff covers the run.
+    /// for an empty run. The mean is the price of a length tariff, or comes from the weights
+    /// when no length tariff prices the run.
     fn log_estimate<'a>(&self, rides: &[RideFacts<'a>]) -> Option<LogEstimate<'a>> {
         let summary = self.run_summary(rides)?;
-        if let Some(band_log_price) = summary.band_log_price {
+        if let Some(tariff_log_price) = summary.tariff_log_price {
             return Some(LogEstimate {
-                mean: band_log_price,
+                mean: tariff_log_price,
                 parameter_variance: 0.0,
                 noise_variance: self.noise_variance(&summary),
                 summary,
@@ -671,9 +675,9 @@ impl PriceModel {
     /// Estimates the lowest fare of a run, or returns `None` for an empty run.
     ///
     /// The last live price of the same route sets the estimate of a fixed fare. Without such a
-    /// price, the published band price of the length of the line sets it, when a band tariff
-    /// covers the run. Every other estimate comes from the terms. A live price of a run on the
-    /// same trains and day changes an estimate from the bands or the terms.
+    /// price, a length tariff sets it, when one prices the run. Every other estimate comes from
+    /// the terms. A live price of a run on the same trains and day changes an estimate from a
+    /// length tariff or the terms.
     pub fn estimate(&self, rides: &[RideFacts<'_>]) -> Option<PriceEstimate> {
         let log = self.log_estimate(rides)?;
         let (mean, variance, shared_trains, basis) = if let Some(last_log_price) =
@@ -700,8 +704,8 @@ impl PriceModel {
                 log.mean + shift,
                 variance - noise_reduction,
                 trains,
-                if log.summary.band_log_price.is_some() {
-                    EstimateBasis::BandTariff
+                if log.summary.tariff_log_price.is_some() {
+                    EstimateBasis::LengthTariff
                 } else {
                     EstimateBasis::Terms
                 },
@@ -739,8 +743,8 @@ impl PriceModel {
             .max_by(|a, b| a.distance_kilometres.total_cmp(&b.distance_kilometres))
             .map(|ride| ride.operator)
             .unwrap_or_default();
-        let basis = if estimate.basis == EstimateBasis::BandTariff {
-            "It takes the published price of the tariff for this distance.".to_owned()
+        let basis = if estimate.basis == EstimateBasis::LengthTariff {
+            "It takes the price of the tariff of the operator for this distance.".to_owned()
         } else if estimate.operator_observations > 0 {
             format!(
                 "It has learned from {} of {operator}.",
@@ -842,7 +846,7 @@ impl PriceModel {
         // dynamic fare, so it does not set the price of its route.
         if observation.fare_kind == FareKind::Saver {
             summary.pricing = PricingClass::Dynamic;
-            summary.band_log_price = None;
+            summary.tariff_log_price = None;
         }
         let groups = noise_groups(&summary);
         let noise_variance = self.noise_variance(&summary);
@@ -864,18 +868,18 @@ impl PriceModel {
         } else {
             noise_variance
         };
-        // A price with a band price teaches the terms as well, because the rows of the price table
-        // of the search contain the terms and no band price.
+        // The live price of a run with a length tariff teaches the terms as well, because the rows
+        // of the price table of the search contain the terms and no length tariff.
         self.posterior
             .observe(&sparse, log_price, effective_variance);
-        // The noise of a run with a band price learns from the residual of that price. The noise of
-        // every other run learns from the residual after the update, which no longer carries the
+        // The noise of a run with a length tariff learns from the residual of its price. The noise
+        // of every other run learns from the residual after the update, which no longer carries the
         // error of a prior that the data have since corrected. That residual is smaller than the
         // noise by the share of the observation the weights took up, its leverage, so it is
         // scaled back up.
-        let noise_part = if let Some(band_log_price) = summary.band_log_price {
-            let band_limit = self.config.outlier_limit.powi(2) * noise_variance;
-            (log_price - band_log_price).powi(2).min(band_limit)
+        let noise_part = if let Some(tariff_log_price) = summary.tariff_log_price {
+            let tariff_limit = self.config.outlier_limit.powi(2) * noise_variance;
+            (log_price - tariff_log_price).powi(2).min(tariff_limit)
         } else {
             let (updated, updated_variance) = self.posterior.moments(&sparse);
             let leverage = (updated_variance / effective_variance).min(0.95);
@@ -917,6 +921,7 @@ impl PriceModel {
                 from_country: ride.from_country.clone(),
                 to_country: ride.to_country.clone(),
                 kilometres: f64::from(ride.distance_metres) / 1000.0,
+                track_length: ride.track_length,
                 offers_berths: ride.offers_berths,
                 train: ride.train.clone(),
             })

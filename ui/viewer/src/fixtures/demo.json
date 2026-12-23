@@ -59,6 +59,7 @@
                     "layout_links": [],
                     "offers_berths": false,
                     "path_coordinates": [],
+                    "track_length": null,
                     "train_label": {
                       "agency": "",
                       "category": "IC",
@@ -77,6 +78,7 @@
                         "layout_links": [],
                         "offers_berths": false,
                         "path_coordinates": [],
+                        "track_length": null,
                         "train_label": {
                           "agency": "",
                           "category": "RJX",
@@ -127,6 +129,7 @@
                     "layout_links": [],
                     "offers_berths": false,
                     "path_coordinates": [],
+                    "track_length": null,
                     "train_label": {
                       "agency": "",
                       "category": "ICE",
@@ -181,6 +184,7 @@
                   "layout_links": [],
                   "offers_berths": false,
                   "path_coordinates": [],
+                  "track_length": null,
                   "train_label": {
                     "agency": "",
                     "category": "ICE",
@@ -199,6 +203,7 @@
                       "layout_links": [],
                       "offers_berths": false,
                       "path_coordinates": [],
+                      "track_length": null,
                       "train_label": {
                         "agency": "",
                         "category": "RJX",
@@ -299,6 +304,7 @@
                   "layout_links": [],
                   "offers_berths": true,
                   "path_coordinates": [],
+                  "track_length": null,
                   "train_label": {
                     "agency": "",
                     "category": "NJ",

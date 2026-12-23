@@ -7,7 +7,7 @@ use specta::Type;
 use thiserror::Error;
 
 use crate::itinerary::TripPlaceId;
-use crate::plan::{LayoutLink, TrainLabel};
+use crate::plan::{LayoutLink, RideTrackLength, TrainLabel};
 use crate::time::UnixTimeMinutes;
 use crate::trip::{PassDays, TravelClass};
 
@@ -324,6 +324,9 @@ pub struct RideDescription {
     pub to_country: Option<SmolStr>,
     /// Length of the ride along its line, in metres.
     pub distance_metres: u32,
+    /// Length of the track of the ride. `None` when the timetable has no track length for it, and in prices saved before the app kept it.
+    #[serde(default)]
+    pub track_length: Option<RideTrackLength>,
     /// Whether the train has couchettes or sleepers.
     pub offers_berths: bool,
     /// The train as category and number, such as `ICE 848`. Empty in prices saved before the app

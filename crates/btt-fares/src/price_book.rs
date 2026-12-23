@@ -1,6 +1,8 @@
 //! The sources that price a single ticket, tried from the most to the least exact.
 
-use btt_model::{EuroCents, Price, PriceKind, PriceSource, RideDescription, RunDescription};
+use btt_model::{
+    EuroCents, Price, PriceKind, PriceSource, RideDescription, RideTrackLength, RunDescription,
+};
 use chrono::NaiveDate;
 
 use crate::FareData;
@@ -18,6 +20,8 @@ pub struct RideFacts<'a> {
     pub category: &'a str,
     /// Length of the ride along its line, in kilometres.
     pub distance_kilometres: f64,
+    /// Length of the track of the ride, if known.
+    pub track_length: Option<RideTrackLength>,
     /// Whether the train has couchettes or sleepers.
     pub offers_berths: bool,
     /// The train as category and number, such as `ICE 848`. Empty when not known.
@@ -40,6 +44,7 @@ impl<'a> RideFacts<'a> {
             operator: &ride.operator,
             category: &ride.category,
             distance_kilometres: f64::from(ride.distance_metres) / 1000.0,
+            track_length: ride.track_length,
             offers_berths: ride.offers_berths,
             train: &ride.train,
             date: None,
@@ -161,6 +166,7 @@ mod tests {
             operator: "cfl",
             category: "RE",
             distance_kilometres: 30.0,
+            track_length: None,
             offers_berths: false,
             train: "",
             date: None,

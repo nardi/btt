@@ -129,6 +129,7 @@ mod tests {
                 distance_metres: 620_000,
                 offers_berths: false,
                 train: "ICE 501".into(),
+                track_length: None,
             }],
         };
         let first_estimates = FirstEstimates::default();

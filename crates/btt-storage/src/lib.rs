@@ -829,6 +829,10 @@ mod tests {
                     from_country: Some("CH".into()),
                     to_country: Some("CH".into()),
                     distance_metres: 95_000,
+                    track_length: Some(btt_model::RideTrackLength {
+                        along_stops_metres: 107_000,
+                        shortest_metres: 106_800,
+                    }),
                     offers_berths: false,
                     train: "".into(),
                 }],
@@ -1000,6 +1004,7 @@ mod tests {
                     ],
                     path_coordinates: Vec::new(),
                     layout_links: Vec::new(),
+                    track_length: None,
                 },
                 later_rides: smallvec::SmallVec::new(),
                 arrival_footpath: None,

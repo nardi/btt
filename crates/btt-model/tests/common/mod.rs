@@ -94,6 +94,7 @@ pub fn ride(
         intermediate_station_coordinates: SmallVec::new(),
         path_coordinates: Vec::new(),
         layout_links: Vec::new(),
+        track_length: None,
     }
 }
 

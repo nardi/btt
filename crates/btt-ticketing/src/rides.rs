@@ -2,8 +2,8 @@
 
 use btt_fares::country_of_time_zone;
 use btt_model::{
-    GeoCoordinates, Journey, LayoutLink, LegPlanStation, TrainLabel, TrainRide, TripPlaceId,
-    UnixTimeMinutes,
+    GeoCoordinates, Journey, LayoutLink, LegPlanStation, RideTrackLength, TrainLabel, TrainRide,
+    TripPlaceId, UnixTimeMinutes,
 };
 use chrono::{DateTime, NaiveDate, NaiveTime};
 use chrono_tz::Tz;
@@ -42,6 +42,8 @@ pub struct RideInput {
     pub to_country: Option<SmolStr>,
     /// Length of the ride along its line, in kilometres.
     pub distance_kilometres: f64,
+    /// Length of the track of the ride, if known.
+    pub track_length: Option<RideTrackLength>,
     /// Whether the train has berths.
     pub offers_berths: bool,
     /// Pages that show the layout of the train.
@@ -146,6 +148,7 @@ pub fn ride_input(
         from_country: country_of_time_zone(&from.time_zone).map(Into::into),
         to_country: country_of_time_zone(&to.time_zone).map(Into::into),
         distance_kilometres: ride_distance_kilometres(ride, stations),
+        track_length: ride.track_length,
         offers_berths: ride.offers_berths,
         layout_links: ride.layout_links.clone(),
     })
@@ -199,6 +202,7 @@ mod tests {
             intermediate_station_coordinates: std::iter::empty().collect(),
             path_coordinates: vec![point(5.2), point(5.3)],
             layout_links: Vec::new(),
+            track_length: None,
         };
         let whole = point(5.0).haversine_distance_meters(point(5.4)) / 1000.0;
         // The line covers only the middle, and the ends still count.

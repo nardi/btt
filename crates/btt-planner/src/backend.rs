@@ -147,7 +147,8 @@ impl<P: JourneyPricer> LegPlanningBackend<P> {
             Self::TimetableBundle(router) => {
                 let router = Arc::clone(router);
                 let input = input.clone();
-                let owned_plan = plan.clone();
+                // The box keeps the plan out of the future, which is large without it.
+                let owned_plan = Box::new(plan.clone());
                 let cancellation = cancellation.clone();
                 crate::runtime::run_blocking(move || {
                     router.plan_extras(&input, &owned_plan, with_pass_options, || {

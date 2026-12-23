@@ -40,6 +40,7 @@ use crate::ride_path::StationHopGraph;
 use crate::scoring::{
     JourneyCostInputs, ScoringWeights, journey_cost, journey_cost_parts, transfer_cost_minutes,
 };
+use crate::track_graph::TrackGraph;
 
 /// Largest number of candidate stations per place, closest first.
 const MAXIMUM_CANDIDATE_STATIONS: usize = 16;
@@ -122,6 +123,8 @@ pub struct TimetableBundleRouter<P: JourneyPricer = NoPrice> {
     search_index: SearchIndex,
     /// Consecutive stops of all routes, which show the stations a train passes.
     station_hop_graph: StationHopGraph,
+    /// The track lengths between stations, for prices that depend on the distance.
+    track_graph: TrackGraph,
     /// Resolves the time zone of places for their local time windows.
     time_zone_finder: Arc<TimeZoneFinder>,
     /// The bundle's first day, in minutes since the Unix epoch.
@@ -171,6 +174,7 @@ impl<P: JourneyPricer> TimetableBundleRouter<P> {
         let station_index = StationIndex::new(&bundle);
         let search_index = SearchIndex::new(&bundle);
         let station_hop_graph = StationHopGraph::new(&bundle);
+        let track_graph = TrackGraph::new(&bundle);
         let routes_with_berths: Vec<bool> = (0..bundle.route_count())
             .map(|route_index| {
                 let route = bundle.route(RaptorRouteIndex(
@@ -194,6 +198,7 @@ impl<P: JourneyPricer> TimetableBundleRouter<P> {
             station_index,
             search_index,
             station_hop_graph,
+            track_graph,
             time_zone_finder,
             bundle_start_unix_minutes,
             routes_with_berths,
@@ -1654,6 +1659,10 @@ impl<P: JourneyPricer> TimetableBundleRouter<P> {
                 path_coordinates.push(self.bundle.station_coordinates(to));
             }
         }
+        let stops: SmallVec<[BundleStationIndex; 16]> = (ride.boarding_position
+            ..=ride.alighting_position)
+            .map(station_at)
+            .collect();
         let departure_time = UnixTimeMinutes(self.bundle_start_unix_minutes + ride.departure.0);
         Some(TrainRide {
             boarding_station: stations.index_of(&self.bundle, ride.boarding_station)?,
@@ -1673,6 +1682,7 @@ impl<P: JourneyPricer> TimetableBundleRouter<P> {
                 self.bundle.trip_layout_page(ride.trip),
                 departure_time,
             ),
+            track_length: self.track_graph.ride_track_length(&stops),
         })
     }
 }

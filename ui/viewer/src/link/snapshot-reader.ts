@@ -390,6 +390,7 @@ class SnapshotReader {
       intermediate_station_coordinates: [],
       path_coordinates: [],
       layout_links: [],
+      track_length: null,
     };
   }
 
