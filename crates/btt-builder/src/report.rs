@@ -9,6 +9,7 @@ use btt_timetable::format::{
     ArchivedPackedPatternStop, ArchivedRaptorRoute, ArchivedRouteStopPosition,
     ArchivedServiceDayBitset, ArchivedStopEventTimes,
 };
+use chrono::NaiveDate;
 
 use crate::BuildError;
 use crate::config::FeedConfig;
@@ -16,6 +17,7 @@ use crate::database::{WorkDatabase, sql_string};
 use crate::dedup::MergeCounts;
 use crate::download::CachedReuse;
 use crate::layout_pages::LayoutPageReport;
+use crate::track_matching::TrackMatchingReport;
 
 /// Most uncertain station matches the report lists.
 const LISTED_UNCERTAIN_MATCHES: i64 = 300;
@@ -40,6 +42,24 @@ pub struct ReportSections<'build> {
     pub cached_reuses: &'build [CachedReuse],
     /// What the matching of vagonWEB pages did, when it ran.
     pub layout_pages: Option<&'build LayoutPageReport>,
+    /// What the measurement of the tracks did, when the configuration has rail extracts.
+    pub track_lengths: Option<&'build TrackLengthReport>,
+}
+
+/// The result of the measurement of the tracks between stations.
+pub enum TrackLengthReport {
+    /// The bundle contains track lengths.
+    Measured {
+        /// The day the builder read the tracks from the extracts.
+        read_on: NaiveDate,
+        /// How many pairs of stations got a length.
+        matching: TrackMatchingReport,
+    },
+    /// The tracks could not be read, so the bundle contains no track lengths.
+    Unavailable {
+        /// The message of the error.
+        reason: String,
+    },
 }
 
 /// Collects the statistics of a build and writes the report files.
@@ -83,6 +103,9 @@ pub fn write_report(
     if let Some(layout_pages) = sections.layout_pages {
         markdown.push_str(&layout_pages_section(layout_pages));
     }
+    if let Some(track_lengths) = sections.track_lengths {
+        markdown.push_str(&track_lengths_section(track_lengths));
+    }
     markdown.push_str(&uncertain_matches_section(database)?);
     std::fs::write(output_directory.join("report.md"), markdown)?;
 
@@ -117,6 +140,24 @@ fn layout_pages_section(report: &LayoutPageReport) -> String {
         );
     }
     section
+}
+
+/// Describes how many pairs of stations have a track length.
+fn track_lengths_section(report: &TrackLengthReport) -> String {
+    match report {
+        TrackLengthReport::Measured { read_on, matching } => format!(
+            "\n## Track lengths\n\n\
+             The tracks are from the OpenStreetMap extracts that the builder read on {read_on}. \
+             {} pairs of consecutive stops have a track length. {} pairs have a track near both \
+             stations and no path that is short enough.\n",
+            matching.measured_pairs, matching.pairs_without_path
+        ),
+        TrackLengthReport::Unavailable { reason } => format!(
+            "\n## Track lengths\n\n\
+             The builder could not read the rail tracks, so the bundle has no track lengths. The \
+             error was: {reason}\n"
+        ),
+    }
 }
 
 /// Lists the downloads that came from the cache, so a stale feed shows in the report. The

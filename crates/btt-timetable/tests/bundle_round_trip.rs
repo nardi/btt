@@ -4,7 +4,7 @@ use btt_model::GeoCoordinates;
 use btt_timetable::{
     BundleBuildError, BundleBuilder, BundleStationIndex, BundleTripIndex, FeedAttributionInput,
     LoadedTimetableBundle, RaptorRouteIndex, ServiceDayBitset, StationIndex, StationInput,
-    TrainLabelInput, TripInput, TripStopInput,
+    TimetableBundle, TrackLengths, TrainLabelInput, TripInput, TripStopInput,
 };
 use chrono::NaiveDate;
 
@@ -191,11 +191,56 @@ fn bundle_files_load_through_a_memory_map() {
         train_label: label("1"),
     });
     let path = std::env::temp_dir().join(format!("btt-bundle-{}.bin", std::process::id()));
-    LoadedTimetableBundle::write_bundle(&builder.build().unwrap(), &path).unwrap();
+    let track_lengths = TrackLengths::from_pairs(&[((b, a), 61_234)].into_iter().collect());
+    LoadedTimetableBundle::write_bundle(&builder.build().unwrap(), &track_lengths, &path).unwrap();
     let bundle = LoadedTimetableBundle::open(&path).unwrap();
     assert_eq!(bundle.station_name(b), "B");
+    assert_eq!(
+        bundle.track_lengths().collect::<Vec<_>>(),
+        [(a.min(b), a.max(b), 61_234)]
+    );
     drop(bundle);
     std::fs::remove_file(&path).unwrap();
+}
+
+#[test]
+fn track_lengths_do_not_change_how_the_bundle_reads() {
+    let mut builder = builder();
+    let a = builder.add_station(station("A", 50.0, 8.0)).unwrap();
+    let b = builder.add_station(station("B", 50.5, 8.5)).unwrap();
+    builder.add_trip(TripInput {
+        stops: vec![stop(a, 600, 600), stop(b, 660, 660)],
+        service_days: every_day(),
+        train_label: label("1"),
+    });
+    let built = builder.build().unwrap();
+    let without = LoadedTimetableBundle::from_bundle(&built).unwrap();
+    assert_eq!(without.track_lengths().count(), 0);
+
+    let track_lengths = TrackLengths::from_pairs(&[((a, b), 61_234)].into_iter().collect());
+    let path = std::env::temp_dir().join(format!("btt-track-{}.bin", std::process::id()));
+    LoadedTimetableBundle::write_bundle(&built, &track_lengths, &path).unwrap();
+    let mut bytes = rkyv::util::AlignedVec::<16>::new();
+    bytes.extend_from_slice(&std::fs::read(&path).unwrap());
+    std::fs::remove_file(&path).unwrap();
+    // An app that does not know the section reads the whole file as one archive.
+    let archived =
+        rkyv::access::<btt_timetable::format::ArchivedTimetableBundle, rkyv::rancor::Error>(&bytes)
+            .unwrap();
+    assert_eq!(archived.stations.len(), 2);
+    assert_eq!(
+        rkyv::deserialize::<TimetableBundle, rkyv::rancor::Error>(archived).unwrap(),
+        built
+    );
+
+    // A section with an unknown version is ignored, and a damaged one is an error.
+    bytes[8] = 99;
+    let newer = LoadedTimetableBundle::from_bytes(&bytes).unwrap();
+    assert_eq!(newer.track_lengths().count(), 0);
+    assert_eq!(newer.station_name(b), "B");
+    bytes[8] = 1;
+    bytes[16..24].copy_from_slice(&u64::MAX.to_le_bytes());
+    assert!(LoadedTimetableBundle::from_bytes(&bytes).is_err());
 }
 
 #[test]

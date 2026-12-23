@@ -19,6 +19,41 @@ night_train_categories = [
     "INTERCITES de nuit",
 ]
 
+# OpenStreetMap extracts with the rail tracks of the Netherlands and Poland. The builder measures
+# the track between consecutive stops there, which the fares of NS and of the Polish operators
+# need. The regions of a country are separate files, because OpenStreetMap France has no file for
+# either country as a whole.
+rail_extract_urls = [
+    "https://download.openstreetmap.fr/extracts/europe/netherlands/drenthe-latest.osm.pbf",
+    "https://download.openstreetmap.fr/extracts/europe/netherlands/flevoland-latest.osm.pbf",
+    "https://download.openstreetmap.fr/extracts/europe/netherlands/friesland-latest.osm.pbf",
+    "https://download.openstreetmap.fr/extracts/europe/netherlands/gelderland-latest.osm.pbf",
+    "https://download.openstreetmap.fr/extracts/europe/netherlands/groningen-latest.osm.pbf",
+    "https://download.openstreetmap.fr/extracts/europe/netherlands/limburg-latest.osm.pbf",
+    "https://download.openstreetmap.fr/extracts/europe/netherlands/noord_brabant-latest.osm.pbf",
+    "https://download.openstreetmap.fr/extracts/europe/netherlands/noord_holland-latest.osm.pbf",
+    "https://download.openstreetmap.fr/extracts/europe/netherlands/overijssel-latest.osm.pbf",
+    "https://download.openstreetmap.fr/extracts/europe/netherlands/utrecht-latest.osm.pbf",
+    "https://download.openstreetmap.fr/extracts/europe/netherlands/zeeland-latest.osm.pbf",
+    "https://download.openstreetmap.fr/extracts/europe/netherlands/zuid_holland-latest.osm.pbf",
+    "https://download.openstreetmap.fr/extracts/europe/poland/dolnoslaskie-latest.osm.pbf",
+    "https://download.openstreetmap.fr/extracts/europe/poland/kujawsko_pomorskie-latest.osm.pbf",
+    "https://download.openstreetmap.fr/extracts/europe/poland/lodzkie-latest.osm.pbf",
+    "https://download.openstreetmap.fr/extracts/europe/poland/lubelskie-latest.osm.pbf",
+    "https://download.openstreetmap.fr/extracts/europe/poland/lubuskie-latest.osm.pbf",
+    "https://download.openstreetmap.fr/extracts/europe/poland/malopolskie-latest.osm.pbf",
+    "https://download.openstreetmap.fr/extracts/europe/poland/mazowieckie-latest.osm.pbf",
+    "https://download.openstreetmap.fr/extracts/europe/poland/opolskie-latest.osm.pbf",
+    "https://download.openstreetmap.fr/extracts/europe/poland/podkarpackie-latest.osm.pbf",
+    "https://download.openstreetmap.fr/extracts/europe/poland/podlaskie-latest.osm.pbf",
+    "https://download.openstreetmap.fr/extracts/europe/poland/pomorskie-latest.osm.pbf",
+    "https://download.openstreetmap.fr/extracts/europe/poland/slaskie-latest.osm.pbf",
+    "https://download.openstreetmap.fr/extracts/europe/poland/swietokrzyskie-latest.osm.pbf",
+    "https://download.openstreetmap.fr/extracts/europe/poland/warminsko_mazurskie-latest.osm.pbf",
+    "https://download.openstreetmap.fr/extracts/europe/poland/wielkopolskie-latest.osm.pbf",
+    "https://download.openstreetmap.fr/extracts/europe/poland/zachodniopomorskie-latest.osm.pbf",
+]
+
 [[feed]]
 mirror_name = "nl_OpenOV"
 # Platforms carry the station area as parent_station, so the default key rule fits.

@@ -220,6 +220,7 @@ fn run_fixture_pipeline(
         .collect();
     let inputs = PipelineInputs {
         feeds: feed_inputs,
+        further_attributions: Vec::new(),
         trainline_stations_csv: write("stations.csv", trainline_stations),
         station_name_stopwords: &config.station_name_stopwords,
         night_train_categories: &config.night_train_categories,

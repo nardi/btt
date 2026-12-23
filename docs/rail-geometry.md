@@ -1,8 +1,16 @@
 # Rail geometry plan
 
-This document is a plan for a change that is not yet made. The change adds the real track geometry of each station pair to the timetable bundle. The app then draws train lines along the real track instead of along the stored rail lines.
+This document describes the track lengths in the timetable bundle and a plan for the track geometry. The lengths are in the bundle and the fares use them. The geometry is not. With it, the app can draw train lines along the real track instead of along the stored rail lines.
 
-## Current state
+## Track lengths
+
+The builder downloads the OpenStreetMap extracts in `rail_extract_urls` of `data/builder.toml`, which are the regions of the Netherlands and Poland. `rail_network.rs` reads the ways with a rail track from them and stores the tracks in a cache file. A build downloads the extracts again when the cache is more than 60 days old. The data is under the ODbL licence, and the bundle contains its attribution.
+
+`track_matching.rs` measures the track between each pair of consecutive stops, with the first three steps of "Map matching". The path contains a freight line only when no path over conventional lines is short enough, and a high-speed line only when no path without one is short enough. A train that uses a high-speed line beside a conventional line therefore gets the length of the conventional line.
+
+The section `BTTTRACK` of the bundle contains one length in metres per pair. An app that does not know the section ignores it, and the app accepts a bundle without it. `docs/price-model.md` describes how the fares use the lengths.
+
+## Current state of the map
 
 The app draws a train line with `snapRidePath` in `ui/shared/src/rail-snap.ts`. The function snaps each station to the rail lines of the offline base map and finds the shortest path in the graph of those lines. The stored lines are generalized to about 1.5 km, so a snapped line can differ from the real track by that distance. The function also fails for a station that is more than 3 km from a stored line. In that case the line is a straight piece or a curve from `curvedRidePath`.
 
@@ -17,14 +25,14 @@ For each pair of consecutive stops on a route, the bundle stores a polyline of t
 There are two possible sources. The builder can use both and prefer the first.
 
 1. The `shapes.txt` file of a GTFS feed contains a polyline per trip. The builder does not read this file today. Not every feed has it, and some shapes are straight lines between the stops.
-2. An OpenStreetMap extract of Europe contains the tracks as ways with `railway=rail` and related values. The extract is tens of gigabytes as a PBF file, so the builder has to filter it to rail ways before it uses it. The data is under the ODbL licence, so the app needs to show the attribution.
+2. The OpenStreetMap extracts contain the tracks as ways with `railway=rail` and related values. The builder already reads the extracts of the Netherlands and Poland. The geometry of all of Europe needs the extracts of the other countries as well, which are tens of gigabytes in total.
 
 ## Map matching
 
-The builder matches the stops of each route to the track graph of the filtered rail data. For each pair of consecutive stops, it takes these steps:
+The builder matches the stops of each route to the track graph of the filtered rail data. For each pair of consecutive stops, it takes these steps. The first three already exist for the track lengths.
 
-1. It snaps both stops to the nearest track within 300 m.
-2. It finds the shortest path between the two snapped points on the track graph.
+1. It finds the tracks within 150 m of both stops, or the nearest track within 300 m when there are none.
+2. It finds the shortest path between the two stops on the track graph.
 3. It rejects the path when it is more than 1.5 times the straight distance plus 2 km. The pair then has no geometry.
 4. It simplifies the path with the Douglas-Peucker algorithm and a tolerance of 50 m.
 
@@ -38,7 +46,7 @@ The size is not measured yet. An estimate is 5 to 10 MB compressed for all of Eu
 
 ## Bundle format
 
-The new section needs a new bundle format version. A bundle without the section stays valid, and the app falls back to the current behavior. The functions `LoadedTimetableBundle::open` and `route` in `btt-timetable` have to read the section when it is there. The Rust side returns the polyline of a station pair, and the bindings expose it in `TrainRide`.
+The new section needs no new bundle format version, because an app that does not know a section ignores it. A bundle without the section stays valid, and the app falls back to the current behavior. The functions `LoadedTimetableBundle::open` and `route` in `btt-timetable` have to read the section when it is there. The Rust side returns the polyline of a station pair, and the bindings expose it in `TrainRide`.
 
 ## Fallback order
 
