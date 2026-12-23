@@ -11,8 +11,8 @@ use btt_model::GeoCoordinates;
 use btt_timetable::format::BUNDLE_FORMAT_VERSION;
 use btt_timetable::manifest::{MINIMUM_APP_VERSION, ManifestEntry, last_valid_day};
 use btt_timetable::{
-    BundleBuilder, LoadedTimetableBundle, ServiceDayBitset, StationInput, TrainLabelInput,
-    TripInput, TripStopInput,
+    BundleBuilder, LoadedTimetableBundle, ServiceDayBitset, StationInput, TrackLengths,
+    TrainLabelInput, TripInput, TripStopInput,
 };
 use chrono::{Days, Utc};
 
@@ -61,7 +61,8 @@ fn main() {
         },
     });
     let bundle = builder.build().expect("The train is valid.");
-    LoadedTimetableBundle::write_bundle(&bundle, &path).expect("The path is writable.");
+    LoadedTimetableBundle::write_bundle(&bundle, &TrackLengths::default(), &path)
+        .expect("The path is writable.");
     let entry = ManifestEntry {
         version,
         format_version: BUNDLE_FORMAT_VERSION,

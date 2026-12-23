@@ -8,6 +8,7 @@ pub mod format;
 pub mod loaded;
 pub mod manifest;
 pub mod station_index;
+pub mod track_lengths;
 
 pub use builder::{
     BundleBuildError, BundleBuilder, FeedAttributionInput, StationInput, TrainLabelInput,
@@ -20,3 +21,4 @@ pub use format::{
 };
 pub use loaded::{BundleLoadError, LayoutPage, LoadedTimetableBundle};
 pub use station_index::{NearbyStation, StationIndex};
+pub use track_lengths::TrackLengths;

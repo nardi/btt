@@ -743,7 +743,12 @@ mod tests {
             .build()
             .unwrap();
         let path = directory.join("source.bundle");
-        LoadedTimetableBundle::write_bundle(&bundle, &path).unwrap();
+        LoadedTimetableBundle::write_bundle(
+            &bundle,
+            &btt_timetable::TrackLengths::default(),
+            &path,
+        )
+        .unwrap();
         let compressed = zstd::stream::encode_all(File::open(&path).unwrap(), 3).unwrap();
         std::fs::remove_file(path).unwrap();
         compressed

@@ -11,8 +11,11 @@ use btt_builder::download::{
 };
 use btt_builder::layout_pages::{LayoutRules, TrainDictionary, attach_layout_pages};
 use btt_builder::load::ValidityWindow;
+use btt_builder::rail_network::{RailNetwork, RailNetworkError, rail_network_attribution};
+use btt_builder::report::TrackLengthReport;
+use btt_builder::track_matching::{TrackGraph, measure_track_lengths};
 use btt_builder::{BuildError, FeedInput, PipelineInputs, assemble, publish, report, run_pipeline};
-use btt_timetable::LoadedTimetableBundle;
+use btt_timetable::{LoadedTimetableBundle, TimetableBundle, TrackLengths};
 use chrono::{Datelike, NaiveDate, Utc};
 use clap::Parser;
 
@@ -106,6 +109,8 @@ fn build(arguments: &Arguments) -> Result<(), BuildError> {
     let feeds = download_feeds(&downloader, &config)?;
     let trainline_stations_csv = downloader.fetch(TRAINLINE_STATIONS_URL, "stations.csv")?;
 
+    let rail_network = fetch_rail_network(&downloader, &config, &arguments.cache_directory);
+
     let work_directory = arguments.cache_directory.join("work");
     std::fs::create_dir_all(&work_directory)?;
     std::fs::create_dir_all(&arguments.output_directory)?;
@@ -126,6 +131,10 @@ fn build(arguments: &Arguments) -> Result<(), BuildError> {
 
     let inputs = PipelineInputs {
         feeds,
+        further_attributions: match &rail_network {
+            Some(Ok(_)) => vec![rail_network_attribution()],
+            Some(Err(_)) | None => Vec::new(),
+        },
         trainline_stations_csv,
         station_name_stopwords: &config.station_name_stopwords,
         night_train_categories: &config.night_train_categories,
@@ -137,10 +146,12 @@ fn build(arguments: &Arguments) -> Result<(), BuildError> {
         .as_ref()
         .map(|(rules, index)| attach_layout_pages(&mut outcome.bundle, rules, index));
 
+    let (track_lengths, track_length_report) = measure_tracks(rail_network, &outcome.bundle);
+
     let bundle_path = arguments
         .output_directory
         .join(format!("timetable-{bundle_version}.bundle"));
-    LoadedTimetableBundle::write_bundle(&outcome.bundle, &bundle_path)?;
+    LoadedTimetableBundle::write_bundle(&outcome.bundle, &track_lengths, &bundle_path)?;
     assemble::write_station_map(&database, &bundle_path.with_extension("stations.csv"))?;
     // Reading the file back checks it with the same validation the app runs.
     let loaded = LoadedTimetableBundle::open(&bundle_path)?;
@@ -156,6 +167,7 @@ fn build(arguments: &Arguments) -> Result<(), BuildError> {
         &report::ReportSections {
             cached_reuses: &cached_reuses,
             layout_pages: layout_page_report.as_ref(),
+            track_lengths: track_length_report.as_ref(),
         },
         &arguments.output_directory,
     )?;
@@ -177,6 +189,34 @@ fn build(arguments: &Arguments) -> Result<(), BuildError> {
         "build finished"
     );
     Ok(())
+}
+
+/// Measures the track between consecutive stops and returns the lengths with their part of the
+/// report. There are no lengths without a network, and no report when no network is configured.
+fn measure_tracks(
+    rail_network: Option<Result<RailNetwork, RailNetworkError>>,
+    bundle: &TimetableBundle,
+) -> (TrackLengths, Option<TrackLengthReport>) {
+    match rail_network {
+        Some(Ok(network)) => {
+            let started = Instant::now();
+            let (track_lengths, matching) =
+                measure_track_lengths(bundle, &TrackGraph::new(&network));
+            tracing::info!(?matching, elapsed = ?started.elapsed(), "measured the tracks");
+            let report = TrackLengthReport::Measured {
+                read_on: network.read_on,
+                matching,
+            };
+            (track_lengths, Some(report))
+        }
+        Some(Err(error)) => {
+            let report = TrackLengthReport::Unavailable {
+                reason: error.to_string(),
+            };
+            (TrackLengths::default(), Some(report))
+        }
+        None => (TrackLengths::default(), None),
+    }
 }
 
 /// Downloads the ZIP of every configured feed and the Transitous configuration of its country.
@@ -208,6 +248,28 @@ fn download_feeds<'config>(
         });
     }
     Ok(feeds)
+}
+
+/// Returns the rail tracks of the configured extracts, or `None` when the configuration has no
+/// extracts. An error does not stop the build, because the bundle works without track lengths.
+fn fetch_rail_network(
+    downloader: &Downloader,
+    config: &BuilderConfig,
+    cache_directory: &Path,
+) -> Option<Result<RailNetwork, RailNetworkError>> {
+    if config.rail_extract_urls.is_empty() {
+        return None;
+    }
+    let network = RailNetwork::fetch(
+        downloader,
+        &config.rail_extract_urls,
+        &cache_directory.join("feeds"),
+        Utc::now().date_naive(),
+    );
+    if let Err(error) = &network {
+        tracing::warn!(%error, "could not read the rail tracks, the bundle gets no track lengths");
+    }
+    Some(network)
 }
 
 /// Returns the version for a new bundle built on a day: `first_version_of_day` plus one more

@@ -14,14 +14,16 @@ pub mod layout_pages;
 pub mod load;
 pub mod netex;
 pub mod publish;
+pub mod rail_network;
 pub mod report;
 pub mod resolve;
 pub mod stations;
+pub mod track_matching;
 
 use std::path::PathBuf;
 use std::time::Instant;
 
-use btt_timetable::{BundleBuildError, TimetableBundle};
+use btt_timetable::{BundleBuildError, FeedAttributionInput, TimetableBundle};
 use thiserror::Error;
 
 use crate::config::{FeedConfig, FeedFormat};
@@ -79,6 +81,8 @@ pub struct FeedInput<'config> {
 pub struct PipelineInputs<'config> {
     /// The feeds to build from.
     pub feeds: Vec<FeedInput<'config>>,
+    /// Sources of the bundle other than the feeds.
+    pub further_attributions: Vec<FeedAttributionInput>,
     /// The Trainline stations dataset.
     pub trainline_stations_csv: PathBuf,
     /// Words stripped from station names before matching.
@@ -161,6 +165,7 @@ pub fn run_pipeline(
         .feeds
         .iter()
         .map(|feed| assemble::feed_attribution(database, feed.config, &feed.country_config_path))
+        .chain(inputs.further_attributions.iter().cloned())
         .collect();
     let started = Instant::now();
     let bundle = assemble::assemble_bundle(

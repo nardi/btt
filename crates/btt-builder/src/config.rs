@@ -70,6 +70,9 @@ pub struct BuilderConfig {
     /// Train categories that stand for trains with couchettes or sleepers, such as "NJ",
     /// compared without regard to case.
     pub night_train_categories: Vec<String>,
+    /// Addresses of the OpenStreetMap extracts, in PBF format, that contain the rail tracks for
+    /// the track lengths. Empty for a bundle without track lengths.
+    pub rail_extract_urls: Vec<String>,
 }
 
 /// How to read one feed.
@@ -220,6 +223,8 @@ struct BuilderConfigFile {
     validity_window_days: u16,
     #[serde(default)]
     night_train_categories: Vec<String>,
+    #[serde(default)]
+    rail_extract_urls: Vec<String>,
     feed: Vec<FeedConfigFile>,
 }
 
@@ -302,6 +307,7 @@ impl BuilderConfig {
             feeds,
             station_name_stopwords: stopwords.stopwords,
             night_train_categories: file.night_train_categories,
+            rail_extract_urls: file.rail_extract_urls,
         })
     }
 }

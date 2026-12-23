@@ -18,6 +18,7 @@ use crate::format::{
     RaptorRoute, RaptorRouteIndex, RouteStopPosition, ServiceDayBitset, StopEventTimes,
     TimetableBundle,
 };
+use crate::track_lengths::{TrackLengths, TrackLengthsRange, split_track_lengths};
 
 /// A page that shows the layout of a train, read from a bundle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,8 +73,25 @@ impl BundleBytes {
 
 /// A validated bundle. Accessors read the archived data in place and return native values.
 pub struct LoadedTimetableBundle {
-    /// The archived bundle.
+    /// The bytes of the bundle file.
     bytes: BundleBytes,
+    /// Where the archived track lengths are in the bytes, or `None` for a bundle without them.
+    track_lengths: Option<TrackLengthsRange>,
+}
+
+/// Returns the bytes of a bundle file: the track lengths, if there are any, and then the bundle.
+fn archived_bytes(
+    bundle: &TimetableBundle,
+    track_lengths: &TrackLengths,
+) -> Result<AlignedVec, BundleLoadError> {
+    let archived_bundle =
+        rkyv::to_bytes::<rancor::Error>(bundle).map_err(BundleLoadError::Corrupt)?;
+    let mut bytes = track_lengths.archived_section()?;
+    if bytes.is_empty() {
+        return Ok(archived_bundle);
+    }
+    bytes.extend_from_slice(&archived_bundle);
+    Ok(bytes)
 }
 
 impl LoadedTimetableBundle {
@@ -114,18 +132,44 @@ impl LoadedTimetableBundle {
         Self::validated(BundleBytes::Owned(bytes))
     }
 
-    /// Writes a bundle to a file.
+    /// Archives a bundle with its track lengths in memory and validates the result.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when archiving fails.
+    pub fn from_bundle_with_track_lengths(
+        bundle: &TimetableBundle,
+        track_lengths: &TrackLengths,
+    ) -> Result<Self, BundleLoadError> {
+        let bytes = archived_bytes(bundle, track_lengths)?;
+        Self::validated(BundleBytes::Owned(bytes))
+    }
+
+    /// Writes a bundle with its track lengths to a file.
     ///
     /// # Errors
     ///
     /// Returns an error when archiving or writing fails.
-    pub fn write_bundle(bundle: &TimetableBundle, path: &Path) -> Result<(), BundleLoadError> {
-        let bytes = rkyv::to_bytes::<rancor::Error>(bundle).map_err(BundleLoadError::Corrupt)?;
-        std::fs::write(path, &bytes)?;
+    pub fn write_bundle(
+        bundle: &TimetableBundle,
+        track_lengths: &TrackLengths,
+        path: &Path,
+    ) -> Result<(), BundleLoadError> {
+        std::fs::write(path, archived_bytes(bundle, track_lengths)?)?;
         Ok(())
     }
 
-    /// Returns the size of the archived bundle in bytes.
+    /// Copies the archived bundle back into its native form, without the track lengths.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a value cannot be copied.
+    pub fn to_bundle(&self) -> Result<TimetableBundle, BundleLoadError> {
+        rkyv::deserialize::<TimetableBundle, rancor::Error>(self.archived())
+            .map_err(BundleLoadError::Corrupt)
+    }
+
+    /// Returns the size of the bundle file in bytes.
     pub fn byte_size(&self) -> usize {
         self.bytes.as_slice().len()
     }
@@ -149,7 +193,20 @@ impl LoadedTimetableBundle {
                 expected: BUNDLE_FORMAT_VERSION,
             });
         }
-        Ok(Self { bytes })
+        let track_lengths = split_track_lengths(bytes.as_slice())?;
+        Ok(Self {
+            bytes,
+            track_lengths,
+        })
+    }
+
+    /// Returns every pair of stations with a track length, and that length in metres.
+    pub fn track_lengths(
+        &self,
+    ) -> impl Iterator<Item = (BundleStationIndex, BundleStationIndex, u32)> + '_ {
+        self.track_lengths
+            .iter()
+            .flat_map(|range| range.track_lengths(self.bytes.as_slice()))
     }
 
     /// Returns the archived root.
