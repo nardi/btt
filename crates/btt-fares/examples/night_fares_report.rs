@@ -55,6 +55,7 @@ fn general_model_error(text: &str) -> Option<f64> {
             operator: "oebb",
             category,
             distance_kilometres: kilometres,
+            track_length: None,
             offers_berths: true,
             train: "",
             date: None,

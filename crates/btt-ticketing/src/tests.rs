@@ -54,6 +54,7 @@ fn ride(
         from_country: Some(countries.0.into()),
         to_country: Some(countries.1.into()),
         distance_kilometres: kilometres,
+        track_length: None,
         offers_berths,
         layout_links: Vec::new(),
     }
@@ -255,6 +256,7 @@ impl Brute<'_> {
                 operator: &ride.train_label.operator,
                 category: &ride.train_label.category,
                 distance_kilometres: ride.distance_kilometres,
+                track_length: None,
                 offers_berths: ride.offers_berths,
                 train: "",
                 date: None,
@@ -837,6 +839,7 @@ fn a_night_ride_costs_the_accommodation_on_a_pass_and_the_extra_over_the_seat_wi
         operator: "oebb",
         category: "NJ",
         distance_kilometres: 770.0,
+        track_length: None,
         offers_berths: true,
         train: "",
         date: None,
@@ -1002,6 +1005,7 @@ fn connected_journey(
         offers_berths,
         intermediate_station_coordinates: SmallVec::new(),
         path_coordinates: vec![stations[usize::from(from)].coordinates],
+        track_length: None,
         layout_links: Vec::new(),
     };
     let journey = Journey {

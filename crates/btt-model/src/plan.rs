@@ -103,6 +103,21 @@ pub struct TrainRide {
     /// knows none, and in plans stored without them.
     #[serde(default)]
     pub layout_links: Vec<LayoutLink>,
+    /// Length of the track of the ride. `None` when the timetable has no track length for some
+    /// part of the ride, and in plans stored without it.
+    #[serde(default)]
+    pub track_length: Option<RideTrackLength>,
+}
+
+/// The length of the track between the boarding and the alighting station of a ride. Operators
+/// that price by distance use one of the two lengths.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
+pub struct RideTrackLength {
+    /// Length along the stops of the train, in metres.
+    pub along_stops_metres: u32,
+    /// Length of the shortest route over tracks with passenger trains, in metres. It is never
+    /// more than `along_stops_metres`.
+    pub shortest_metres: u32,
 }
 
 /// A transfer from the previous ride, followed by the next ride.

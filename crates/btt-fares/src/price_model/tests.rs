@@ -32,6 +32,7 @@ fn ride<'a>(
         operator,
         category,
         distance_kilometres: kilometres,
+        track_length: None,
         offers_berths: false,
         train: "",
         date: None,
@@ -56,6 +57,7 @@ fn observation(ride: &RideFacts<'_>, euro: f64, looked_up_on: NaiveDate) -> Pric
                 from_country: ride.from_country.map(Into::into),
                 to_country: ride.to_country.map(Into::into),
                 distance_metres,
+                track_length: None,
                 offers_berths: ride.offers_berths,
                 train: ride.train.into(),
             }],
@@ -162,7 +164,7 @@ fn the_shape_carries_over_to_a_country_with_one_kind_observed() {
 #[test]
 fn many_observations_on_one_day_do_not_age_the_others() {
     let mut model = prior_model();
-    // No band tariff covers this category, so a live price changes its median.
+    // No length tariff covers this category, so a live price changes its median.
     let rare = ride("pkp-intercity", "EIC", "PL", "PL", 300.0);
     model.observe(&observation(&rare, median(&model, &rare) * 2.0, day(20)));
     let learned = median(&model, &rare);
@@ -180,7 +182,7 @@ fn many_observations_on_one_day_do_not_age_the_others() {
 #[test]
 fn forgetting_follows_the_days_that_pass() {
     let mut model = prior_model();
-    // No band tariff covers this category, so a live price changes its median.
+    // No length tariff covers this category, so a live price changes its median.
     let rare = ride("pkp-intercity", "EIC", "PL", "PL", 300.0);
     let prior = median(&model, &rare);
     for _ in 0..10 {
@@ -374,6 +376,7 @@ fn the_table_prices_single_rides_as_the_model_estimates_them() {
                 operator,
                 category,
                 distance_kilometres: kilometres,
+                track_length: None,
                 offers_berths,
                 train: "",
                 date: None,
@@ -607,7 +610,7 @@ fn an_observation_without_a_fare_kind_has_an_unknown_kind() {
 }
 
 #[test]
-fn a_band_tariff_sets_the_estimate_of_a_fixed_fare() {
+fn a_length_tariff_sets_the_estimate_of_a_fixed_fare() {
     let mut model = prior_model();
     // The basic tariff of Koleje Wielkopolskie has 29.70 zloty for 91 to 100 km.
     let covered = ride(
@@ -619,11 +622,11 @@ fn a_band_tariff_sets_the_estimate_of_a_fixed_fare() {
     );
     let rates = crate::tariff::exchange_rates(crate::TARIFFS_TOML).unwrap();
     let euro = 29.7 * rates.pln_to_eur;
-    // Live prices without station names change the noise and leave the median at the band price.
+    // Live prices without station names change the noise and leave the median at the price of the tariff.
     for price in [euro, 2.0 * euro] {
         assert!(model.observe(&observation(&covered, price, day(1))));
         let estimate = model.estimate(&[covered]).unwrap();
-        assert_eq!(estimate.basis, EstimateBasis::BandTariff);
+        assert_eq!(estimate.basis, EstimateBasis::LengthTariff);
         assert!((estimate.median / euro - 1.0).abs() < 1e-9);
     }
     assert_eq!(model.observation_count(), 2);
@@ -635,7 +638,7 @@ fn a_live_price_of_a_covered_run_changes_the_price_table() {
     let covered = ride("polregio", "R", "PL", "PL", 100.0);
     assert_eq!(
         model.estimate(&[covered]).unwrap().basis,
-        EstimateBasis::BandTariff
+        EstimateBasis::LengthTariff
     );
     let row_constant =
         |model: &PriceModel| model.route_row("polregio", "R", false, Some("PL")).constant;
@@ -648,7 +651,7 @@ fn a_live_price_of_a_covered_run_changes_the_price_table() {
 }
 
 #[test]
-fn a_run_without_a_covering_band_tariff_uses_the_terms() {
+fn a_run_without_a_covering_length_tariff_uses_the_terms() {
     let abroad = ride(
         "koleje-wielkopolskie",
         "Koleje Wielkopolskie",

@@ -1255,6 +1255,8 @@ export type RideDescription = {
 	to_country: string | null,
 	/**  Length of the ride along its line, in metres. */
 	distance_metres: number,
+	/**  Length of the track of the ride. `None` when the timetable has no track length for it, and in prices saved before the app kept it. */
+	track_length?: RideTrackLength | null,
 	/**  Whether the train has couchettes or sleepers. */
 	offers_berths: boolean,
 	/**
@@ -1262,6 +1264,20 @@ export type RideDescription = {
 	 *  kept it.
 	 */
 	train?: string,
+};
+
+/**
+ *  The length of the track between the boarding and the alighting station of a ride. Operators
+ *  that price by distance use one of the two lengths.
+ */
+export type RideTrackLength = {
+	/**  Length along the stops of the train, in metres. */
+	along_stops_metres: number,
+	/**
+	 *  Length of the shortest route over tracks with passenger trains, in metres. It is never
+	 *  more than `along_stops_metres`.
+	 */
+	shortest_metres: number,
 };
 
 /**  The run of trains that one ticket covers, as the price model reads it. */
@@ -1616,6 +1632,11 @@ export type TrainRide = {
 	 *  knows none, and in plans stored without them.
 	 */
 	layout_links?: LayoutLink[],
+	/**
+	 *  Length of the track of the ride. `None` when the timetable has no track length for some
+	 *  part of the ride, and in plans stored without it.
+	 */
+	track_length?: RideTrackLength | null,
 };
 
 /**  A transfer from the previous ride, followed by the next ride. */

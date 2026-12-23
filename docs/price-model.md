@@ -32,7 +32,7 @@ The `[[pricing_rule]]` entries in `data/fares/price_model.toml` set the class fr
 The class decides where the estimate comes from. The estimate of a dynamic fare comes from the terms below. The estimate of a fixed fare comes from the first of these sources that knows the run.
 
 1. The last live price of the same route, as "Last price of a route" describes.
-2. The published price for the distance, as "Band tariffs" describes.
+2. The price of a length tariff, as "Length tariffs" describes.
 3. The terms below.
 
 Fixed and dynamic fares also have separate noise, as "Noise and outliers" describes.
@@ -79,17 +79,28 @@ What happens to an operator the model has no prices of? Its own terms sit at the
 
 The border needs a term of its own. A fixed surcharge seems the obvious choice, but a short trip across a border costs about as much as a long one. The 19 km from Rzepin to Frankfurt (Oder) cost 17.50 euro, and the 23 km from Vallorbe to Frasne cost 29 euro. A fixed offset on the log price cannot fit that, because it scales the price instead of adding to it. The border surcharge is therefore a base fare $s\,v$ that fades with the distance, like the base fare of an operator. Each operator also gets an offset $t_\text{op}$, because each operator sells its international tickets by its own rules.
 
-### Band tariffs
+### Length tariffs
 
-Many fixed fares follow a table of distance bands. On PolRegio, every trip of 21 to 25 km costs 11.80 złoty, and the price goes up at the next band. A smooth curve in the distance cannot follow these steps. The `[[band_tariff]]` tables in `data/fares/tariffs.toml` therefore hold the published bands, each with its operators, its country, its categories, its source and the date from which it is valid. These are the tables in the file.
+Many fixed fares depend only on a distance. On PolRegio, every trip of 21 to 25 km costs 11.80 złoty, and the price goes up at the next band. A smooth curve in the line length cannot give these steps. The `[[length_tariff]]` tables in `data/fares/tariffs.toml` therefore hold such prices, each with its operators, its country, its categories, its source and a date from which it is valid. These are the tables in the file.
 
-- The basic tariff of PolRegio and Koleje Wielkopolskie, which have the same table.
-- The basic fare of PKP Intercity on `TLK` and `IC` trains.
-- The domestic tariff of MÁV and GYSEV. It leaves out `IC` trains, because their price includes a supplement.
+| Tariff | Prices | Length |
+|---|---|---|
+| The basic tariff of PolRegio and Koleje Wielkopolskie, which have the same table | Published bands | Track along the stops |
+| The basic fare of PKP Intercity on `TLK` and `IC` trains | Published bands | Track along the stops |
+| The domestic tariff of MÁV and GYSEV without `IC` trains, because their price includes a supplement | Published bands | Track along the stops |
+| The full fare of NS | A curve that is fitted to live prices | Shortest track |
 
-A table covers a fixed run when every ride is of one of its operators and categories and stays inside its country. A table without categories covers every category of its operators. For a covered run, the band price at the total line length is the median of the estimate, and it replaces the terms above. The live prices of covered runs do not change the band prices. They teach the model the noise around the band price, and they also teach it the terms, which the price table of the search uses. Beyond its last band, a table gives the price of its last band.
+A table covers a fixed run when every ride is of one of its operators and categories and stays inside its country. A table without categories covers every category of its operators. For a covered run, the price of the table is the median of the estimate, and it replaces the terms above. The live prices of covered runs do not change the table. They teach the model the noise around the price of the table, and they also teach it the terms, which the price table of the search uses. Beyond its last band or point, a table gives the price of that band or point. A table with bands uses the distance in whole kilometres.
 
-The line length is not always the tariff distance. A tariff can count a shorter path than the line that the train takes, and the run then falls into a band that is too high. Koleje Mazowieckie, SNCB and ZSSK have no table. NS has no table either, because its fares follow tariff units that the line length does not give.
+The timetable bundle contains the length of the track between consecutive stops in the Netherlands and Poland. The builder measures it on the OpenStreetMap extracts in `rail_extract_urls` of `data/builder.toml`, as `docs/rail-geometry.md` describes. The planner adds two lengths to each ride. The first one is the sum of the track lengths along the stops of the train. The second one is the shortest route over all measured tracks between the two end stations.
+
+Which of the two lengths sets the price depends on the operator. NS prices fit the shortest route better, and prices of Koleje Wielkopolskie fit the track along the stops better. "Accuracy of the length tariffs" gives the numbers. In a run of several rides, the lengths of the rides are added up. For NS, the sum is too long when the station of a change is not on the shortest route.
+
+A ride has no track length when the bundle has none for a pair of consecutive stops on it. This applies to all rides in Hungary. The Polish and Hungarian tables then use the line length. The NS table does not cover such a run, and the terms price it.
+
+NS sets the price of each pair of stations by its own tariff units, so a price can differ from the curve. The curve has 33 points up to 245 km and is fitted to 242 live prices. The price is rounded to a multiple of 0.10 euro. After a change of the NS tariff, the curve needs a new fit.
+
+No length tariff can give a price that depends on more than the distance. Several Polish voivodeships have their own PolRegio tariffs. PKP Intercity sells promotional fares below its table. Koleje Mazowieckie, SNCB and ZSSK have no table.
 
 ### Priors
 
@@ -148,7 +159,7 @@ The timetable holds hundreds of categories, and most of them never get a live pr
 
 The planner's search prices millions of rides, and running the full model for each would cost more than the rest of the search. At the start of a plan the app therefore builds a `PriceTable` from the posterior mean of the model. The table has one row per class of ride. A class is the operator, the category, whether the trains have berths and the country of the boarding station. A row holds the coefficients of the log price, `constant + distance·u + curve·u² + base·b`. Here `u` is the log distance and `b` the base term, both of a ride length in kilometres. Pricing a ride then takes a few multiplications and one exponential.
 
-The rows leave out the border surcharge, because the search prices a ride by the station it boards at. They also leave out the band prices and the last prices of routes, because a row contains terms only. Some prices in the search are therefore a little off. The ranking prices every journey the search returns with the exact cover, so the final order is still right.
+The rows leave out the border surcharge, because the search prices a ride by the station it boards at. They also leave out the length tariffs and the last prices of routes, because a row contains terms only. Some prices in the search are therefore a little off. The ranking prices every journey the search returns with the exact cover, so the final order is still right.
 
 Even a logarithm and an exponential add up when the search asks for about ten million prices per leg. Each row therefore also stores its price at every whole kilometre, up to twice the longest route that uses the row, and the search interpolates between two kilometres. The result differs from the formula by at most a cent for a ride of 5 km or more. A distance past the stored prices falls back to the formula.
 
@@ -188,7 +199,7 @@ The decay follows days, not observations. If it followed observations, a busy op
 
 The noise $\sigma^2$ says how far single fares scatter around the model, and it differs a lot between countries and operators. Dutch fares lie within a few percent of the tariff. Swiss fares scatter by a third, through zone fares and saver fares. One noise for all would make the Dutch ranges too wide and the Swiss ones too narrow. A separate noise for every operator has the opposite problem, because it is a poor estimate for an operator with few prices.
 
-Fixed and dynamic fares have separate noise at every level, because fixed fares scatter much less than dynamic fares of the same operator. For a run that a band tariff covers, the residual is the difference between the log of the live price and the log of the band price.
+Fixed and dynamic fares have separate noise at every level, because fixed fares scatter much less than dynamic fares of the same operator. For a run that a length tariff covers, the residual is the difference between the log of the live price and the log of the price of the tariff.
 
 The model takes the middle road with three levels of noise, and each level shrinks towards the one above it. The top level is the noise of a kind of train in every country. It starts at a standard deviation of 0.3 on the log price, which counts as 20 observations, and becomes the mean of that prior and the squared residuals. The middle level is the noise of a kind of train in one country, which starts from the noise of the kind and counts it as 10 observations. The bottom level is the noise of an operator, which starts from the noise of its kind of train in its country, also with a weight of 10. A prediction uses the noise of its operator. An operator with few prices therefore gets about the noise of its country, and an operator with many prices gets its own. With these levels, 81 percent of the prices on unseen routes fall inside the range. With the noise of a kind of train in one country alone, 86 percent would, so those ranges were wider than they needed to be.
 
@@ -244,7 +255,7 @@ A new install has no live prices of its own. The seed gives the model observatio
 
 The rides are single trains of the operators that a booking site with live prices sells. Each ride departs 3, 10, 21 or 40 days after the run, unless set otherwise. The random generator has a fixed seed by default, so the same bundle gives the same rides and another seed gives other rides. The operators take turns, because a site that fails once refuses requests for fifteen minutes. A ride whose site is paused waits for it and is tried up to three times, and meanwhile the other operators go on. The run leaves the app database alone, so the seed and the traveller's own prices stay apart. It runs by hand, outside the build of the timetable, because live prices change between runs and the build has to be reproducible. After a change of tariffs it is enough to run it again.
 
-The seed in the repository holds 1374 prices of 32 operators. Nearly all of the first 1198 were looked up on 8 October 2026, in runs over all operators and in runs for the Netherlands, Switzerland, Poland and the operators with mostly fixed fares. The other 176 were looked up on 28 November 2026, for regional trains of MÁV, DB Regio, Trenitalia, Renfe and SNCF. Austria and Italo have almost nothing, because their booking sites failed during the runs.
+The seed in the repository holds 1545 prices of 32 operators. Nearly all of the first 1198 were looked up on 8 October 2026, in runs over all operators and in runs for the Netherlands, Switzerland, Poland and the operators with mostly fixed fares. The next 176 were looked up on 28 November 2026, for regional trains of MÁV, DB Regio, Trenitalia, Renfe and SNCF. The last 171 are NS prices that were looked up on 23 December 2026. The Dutch and Polish prices also contain the two track lengths of the ride, if the timetable has them. Austria and Italo have almost nothing, because their booking sites failed during the runs.
 
 `cargo run -p btt-fares --example price_seed_report` checks a seed file. It holds out every fifth observation, learns from the rest and reports the median error of the prediction and the share of held-out prices inside the range. It reports these per country and per kind, next to the same numbers for the model at its prior.
 
@@ -313,7 +324,7 @@ The days ahead are the other obvious candidate. A saver fare opens and closes at
 
 `price_tuning` with the mode `groups` reports the scores per country, kind, operator and pricing class. Its column `width` is the mean width of the range on the log scale. Its column `narrow` is the share of ranges that the app shows as one amount, such as `~€10`. A range is narrow when its width in euros is at most 6 percent of its low end, with a minimum of 0.20 euro and a maximum of 4 euro. `BTT_FOLD_BY=route` puts each route in one fold only. `BTT_FOLD_BY=repeated` tests the latest lookup of each route that the seed has more than once, after the model has learned from all other prices.
 
-The first table compares the model with and without the pricing classes and what depends on them, on the 1374 prices of the seed. Without them, the terms price every run. Folds by route test each price three times, in three random splits.
+The first table compares the model with and without the pricing classes and what depends on them, on the first 1374 prices of the seed. The band tables priced a run by its line length in this comparison, and NS had no table. Without them, the terms price every run. Folds by route test each price three times, in three random splits.
 
 | Prices | Folds | Count | Median error, without | Median error, with | Inside, without | Inside, with | Width, without | Width, with | Narrow, with |
 |---|---|---|---|---|---|---|---|---|---|
@@ -336,21 +347,35 @@ No range is narrow without the classes. On a route that the model has a live pri
 | Spain | 1.146 | 1.149 | 0.630 | 0.546 |
 | France | 1.216 | 1.217 | 0.728 | 0.742 |
 
-The band tariffs give most of the gain in Poland. In Hungary, the MÁV table lowers the median error from 1.151 to 1.111 and makes the range 29 percent narrower. The range still holds 81 percent of the Hungarian prices. The mean error of the log price rises from 0.262 to 0.288 with the table, because a few live prices of MÁV are far below the published tariff.
+The length tariffs give most of the gain in Poland. In Hungary, the MÁV table lowers the median error from 1.151 to 1.111 and makes the range 29 percent narrower. The range still holds 81 percent of the Hungarian prices. The mean error of the log price rises from 0.262 to 0.288 with the table, because a few live prices of MÁV are far below the published tariff.
+
+### Accuracy of the length tariffs
+
+The table compares the three possible lengths of a ride. The NS rows test a curve on routes that it is not fitted to, in five folds that are repeated ten times. The rows for Koleje Wielkopolskie compare the published bands with live prices. An exact price is within 1 percent or 1 cent of the live price for NS, and equal to it for Koleje Wielkopolskie.
+
+| Prices | Length | Count | Exact | Within 5 percent | Mean error |
+|---|---|---|---|---|---|
+| NS | Line | 242 | 24 percent | 70 percent | 0.67 euro, 4.5 percent |
+| NS | Track along the stops | 242 | 34 percent | 77 percent | 0.54 euro, 3.5 percent |
+| NS | Shortest track | 242 | 42 percent | 88 percent | 0.25 euro, 2.4 percent |
+| Koleje Wielkopolskie | Track along the stops | 109 | 98 percent | | 0.03 złoty, 0.1 percent |
+| Koleje Wielkopolskie | Shortest track | 109 | 94 percent | | 0.12 złoty, 0.4 percent |
+
+The track length does not correct the prices that depend on more than the distance. On 47 prices of PolRegio, the exact share rises from 40 percent with the line to 51 percent with the track. Most of the other prices are from regional tariffs. On 20 prices of PKP Intercity it rises from 15 to 35 percent, and most of the other prices are promotional fares.
 
 ### Exact share of fixed fares
 
 A fixed fare follows from a tariff, so an estimate is right or wrong and the median error says little about it. `cargo run --release -p btt-fares --example fixed_fare_models -- <prices.jsonl> [pairs.csv]` therefore reports the share of fixed fares that a model predicts exactly, which means within 1 percent or 1 cent. It compares the shipped model with two simpler ones. The first takes the price of the ride of the same operator with the nearest distance. The second fits a step function of the distance per operator.
 
-The table shows the result on the 1116 fixed fares of the seed. With folds by route, both directions of a route are in the same fold. With folds by station, no training price starts or ends at a station of the tested route.
+The table shows the result on the 1286 fixed fares of the seed. The NS curve is fitted to the NS prices of the seed, so the result of the shipped model for NS is not a test on unseen routes. With folds by route, both directions of a route are in the same fold. With folds by station, no training price starts or ends at a station of the tested route.
 
 | Model | Exact, by route | Within 5 percent, by route | Exact, by station | Within 5 percent, by station |
 |---|---|---|---|---|
-| Shipped | 15 percent | 38 percent | 13 percent | 35 percent |
-| Nearest price | 25 percent | 35 percent | 24 percent | 33 percent |
-| Distance steps | 26 percent | 35 percent | 25 percent | 33 percent |
+| Shipped | 21 percent | 47 percent | 20 percent | 45 percent |
+| Nearest price | 25 percent | 38 percent | 24 percent | 37 percent |
+| Distance steps | 27 percent | 40 percent | 25 percent | 38 percent |
 
-Half of the training prices already give the two simpler models an exact share of 22 percent by route. More prices of random routes therefore add little to these models. No model comes near an exact share that would replace a table of prices.
+Half of the training prices already give the two simpler models an exact share of 23 percent by route. More prices of random routes therefore add little to these models. No model comes near an exact share that would replace a table of prices.
 
 A table with the price of every route needs one lookup per station pair and direction. `cargo run --release -p btt-planner --example station_pair_counts -- <bundle>` counts the pairs that each operator connects without a change, and writes the file `pairs.csv` that `fixed_fare_models` reads.
 
@@ -402,7 +427,7 @@ The pricing rules are set by hand from the categories of the seed and the fare r
 
 ### Prices of routes
 
-The last price of a route does not expire. After a change of the tariff, the estimate stays at the old price until the app looks up the route again. The published bands and the terms do not correct it. The key uses the names of the end stations. Two stations with the same name can therefore share a price, and a station with two names in the timetable has two prices. The key also leaves out the path, so two paths with different fares between the same stations share one price. The same holds for the two directions of a route, although some tariffs give them different prices. "Audit of fixed fares" shows how often that happens in the Netherlands.
+The last price of a route does not expire. After a change of the tariff, the estimate stays at the old price until the app looks up the route again. The length tariffs and the terms do not correct it. The key uses the names of the end stations. Two stations with the same name can therefore share a price, and a station with two names in the timetable has two prices. The key also leaves out the path, so two paths with different fares between the same stations share one price. The same holds for the two directions of a route, although some tariffs give them different prices. "Audit of fixed fares" shows how often that happens in the Netherlands.
 
 ### Night trains
 

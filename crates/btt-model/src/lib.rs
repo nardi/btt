@@ -44,8 +44,8 @@ pub use plan::{
     AlternativeKind, ArrivalFootpath, Journey, JourneyChoice, JourneyCostParts, LayoutLink,
     LayoutLinkKind, LayoutLinkSource, LegExtras, LegPlan, LegPlanStation, LegPlanStationIndex,
     LegPlanningResult, NearbyDaySuggestion, NoJourneyReason, PassJourneyOption, PlanningRunId,
-    PlanningSessionEvent, SearchedWindow, StationWay, TrainLabel, TrainRide, TransferAndRide,
-    WayToStationMode,
+    PlanningSessionEvent, RideTrackLength, SearchedWindow, StationWay, TrainLabel, TrainRide,
+    TransferAndRide, WayToStationMode,
 };
 pub use snapshot::{
     SNAPSHOT_SCHEMA_VERSION, SnapshotLeg, StoredSnapshot, TripFileError, TripSnapshot,

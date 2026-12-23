@@ -16,6 +16,7 @@ pub mod scoring;
 pub mod session;
 #[cfg(test)]
 mod stub;
+mod track_graph;
 
 pub use backend::LegPlanningBackend;
 pub use bundle_router::{

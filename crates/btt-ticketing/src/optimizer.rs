@@ -309,6 +309,7 @@ impl<'a> Problem<'a> {
                                 operator: &ride.train_label.operator,
                                 category: &ride.train_label.category,
                                 distance_kilometres: ride.distance_kilometres,
+                                track_length: ride.track_length,
                                 offers_berths: ride.offers_berths,
                                 train,
                                 date: Some(ride.departure_date),
@@ -962,6 +963,7 @@ impl<'a> Problem<'a> {
                     // Rides are far shorter than the 4 million km that `u32` metres hold.
                     #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                     distance_metres: (ride.distance_kilometres * 1000.0).round() as u32,
+                    track_length: ride.track_length,
                     offers_berths: ride.offers_berths,
                     train: ride.train_name().into(),
                 })

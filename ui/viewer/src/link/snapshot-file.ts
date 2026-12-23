@@ -129,6 +129,9 @@ const noCoordinates: Parser<GeoCoordinates[]> = () => [];
 /** Leaves out the layout links of a train, which a snapshot does not carry. */
 const noLayoutLinks: Parser<LayoutLink[]> = () => [];
 
+/** Leaves out the track length of a train, which a snapshot does not carry. */
+const noTrackLength: Parser<null> = () => null;
+
 const ride: Parser<TrainRide> = object<TrainRide>({
   boarding_station: stationIndex,
   departure_time: unsigned32,
@@ -139,6 +142,7 @@ const ride: Parser<TrainRide> = object<TrainRide>({
   intermediate_station_coordinates: noCoordinates,
   path_coordinates: noCoordinates,
   layout_links: noLayoutLinks,
+  track_length: noTrackLength,
 });
 
 const laterRide: Parser<TransferAndRide> = object<TransferAndRide>({ transfer_duration: minutes, ride });
