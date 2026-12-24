@@ -75,7 +75,7 @@ fn main() {
     .expect("bundle loads");
     // Legs joined by same-day stops are planned together, as the app does. The chains come
     // from the report's trip, which older reports have too.
-    let trip = btt_storage::trip_from_document(&read_entry(&mut archive, "trip.json"))
+    let trip = btt_model::trip_from_document(&read_entry(&mut archive, "trip.json"))
         .expect("trip.json loads");
     let replanned_legs: Vec<LegPlanningResult> = leg_chain_inputs(&trip)
         .iter()

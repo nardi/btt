@@ -782,7 +782,6 @@ dependencies = [
  "btt-geo",
  "btt-model",
  "btt-router",
- "btt-storage",
  "btt-ticketing",
  "btt-timetable",
  "chrono",

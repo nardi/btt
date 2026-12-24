@@ -1,10 +1,24 @@
 //! Reading stored trip documents, including documents from older schema versions.
 
-use btt_model::{CURRENT_TRIP_SCHEMA_VERSION, StoredTrip, Trip};
 use serde::Serialize;
 use serde_json::Value;
+use thiserror::Error;
 
-use crate::StorageError;
+use crate::trip::{CURRENT_TRIP_SCHEMA_VERSION, StoredTrip, Trip};
+
+/// Errors from reading or writing a trip document.
+#[derive(Debug, Error)]
+pub enum TripDocumentError {
+    /// The JSON is not valid, or it does not match the trip layout.
+    #[error("invalid trip document: {0}")]
+    Json(#[from] serde_json::Error),
+    /// The document has no schema version.
+    #[error("trip document has no schema version")]
+    MissingSchemaVersion,
+    /// The document comes from a newer BTT version or is corrupt.
+    #[error("trip document has unknown schema version {0}")]
+    UnknownSchemaVersion(u16),
+}
 
 /// Upgrades a trip document by one schema version, in place.
 type TripDocumentMigration = fn(&mut Value);
@@ -107,7 +121,7 @@ struct StoredTripReference<'a> {
 /// # Errors
 ///
 /// Returns an error when serialization fails, which a valid `Trip` never causes.
-pub fn trip_to_document(trip: &Trip) -> Result<String, StorageError> {
+pub fn trip_to_document(trip: &Trip) -> Result<String, TripDocumentError> {
     let stored_trip = StoredTripReference {
         schema_version: CURRENT_TRIP_SCHEMA_VERSION,
         trip,
@@ -121,15 +135,23 @@ pub fn trip_to_document(trip: &Trip) -> Result<String, StorageError> {
 ///
 /// Returns an error when the document is not valid JSON, has no known schema version or does
 /// not match the trip layout after migration.
-pub fn trip_from_document(document: &str) -> Result<Trip, StorageError> {
-    let mut value: Value = serde_json::from_str(document)?;
+pub fn trip_from_document(document: &str) -> Result<Trip, TripDocumentError> {
+    trip_from_document_value(serde_json::from_str(document)?)
+}
+
+/// Upgrades a parsed trip document of any known schema version to the current one.
+///
+/// # Errors
+///
+/// Returns the same errors as [`trip_from_document`].
+pub fn trip_from_document_value(mut value: Value) -> Result<Trip, TripDocumentError> {
     let schema_version = value
         .get("schema_version")
         .and_then(Value::as_u64)
         .and_then(|version| u16::try_from(version).ok())
-        .ok_or(StorageError::MissingSchemaVersion)?;
+        .ok_or(TripDocumentError::MissingSchemaVersion)?;
     if schema_version == 0 || schema_version > CURRENT_TRIP_SCHEMA_VERSION {
-        return Err(StorageError::UnknownSchemaVersion(schema_version));
+        return Err(TripDocumentError::UnknownSchemaVersion(schema_version));
     }
     for migration in &TRIP_DOCUMENT_MIGRATIONS[usize::from(schema_version - 1)..] {
         migration(&mut value);
@@ -141,9 +163,8 @@ pub fn trip_from_document(document: &str) -> Result<Trip, StorageError> {
 
 #[cfg(test)]
 mod tests {
-    use btt_model::{LegTravelMode, PlaceWindowOverride, TicketPreferences};
-
     use super::*;
+    use crate::{LegTravelMode, PlaceWindowOverride, TicketPreferences};
 
     /// A document written by schema version 1. It must keep loading in every later version.
     const TRIP_DOCUMENT_VERSION_1: &str = include_str!("../tests/fixtures/trip_v1.json");
@@ -202,7 +223,7 @@ mod tests {
         );
         assert!(matches!(
             trip_from_document(&document),
-            Err(StorageError::UnknownSchemaVersion(_))
+            Err(TripDocumentError::UnknownSchemaVersion(_))
         ));
     }
 
