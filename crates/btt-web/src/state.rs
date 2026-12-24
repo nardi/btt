@@ -249,6 +249,7 @@ impl WebBackend {
         // The data files are compiled in and a test in `btt-fares` loads them, so this cannot
         // fail.
         let fare_data = Arc::new(FareData::bundled().map_err(|error| error.to_string())?);
+        fare_data.price_model.write().advance_to(today_utc());
         let price_book = Arc::new(PriceBook::from_data(&fare_data));
         let leg_results = WebLegResultStore::new(host.outbox());
         Ok(Self {

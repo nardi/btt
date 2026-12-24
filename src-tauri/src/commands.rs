@@ -290,11 +290,19 @@ async fn quote_ticket(state: &AppState, request: &LiveQuoteRequest) -> Option<Li
         crate::ticket_report::look_up(state, request),
     )
     .await;
+    let estimate = match &outcome {
+        crate::ticket_report::LiveQuoteOutcome::Quoted { .. } => request
+            .run
+            .as_ref()
+            .map(|run| state.first_estimates.find_or_create(run, &state.price_book)),
+        _ => None,
+    };
     let model_estimate = crate::price_learning::learn_from_lookup(state, request, &outcome);
     let quote = match &outcome {
-        crate::ticket_report::LiveQuoteOutcome::Quoted { price } => {
-            Some(LiveQuote::Priced(price.clone()))
-        }
+        crate::ticket_report::LiveQuoteOutcome::Quoted { price } => Some(LiveQuote::Priced {
+            price: price.clone(),
+            estimate,
+        }),
         crate::ticket_report::LiveQuoteOutcome::NotSold => Some(LiveQuote::Unavailable),
         crate::ticket_report::LiveQuoteOutcome::SimilarTrip(similar) => {
             Some(LiveQuote::Similar(similar.clone()))
@@ -359,7 +367,7 @@ pub async fn live_journey_price(
     for item in &strategy.items {
         let mut price = item.price.clone();
         if let Some(request) = &item.live_quote_request
-            && let Some(LiveQuote::Priced(live)) = quote_ticket(&state, request).await
+            && let Some(LiveQuote::Priced { price: live, .. }) = quote_ticket(&state, request).await
         {
             price = live;
             any_live = true;

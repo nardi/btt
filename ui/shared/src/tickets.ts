@@ -193,7 +193,18 @@ export function liveQuoteKey(item: TicketItem): string | null {
 export function livePriceOf(item: TicketItem, live: LivePrices): Price | null {
   const key = liveQuoteKey(item);
   const quote = key === null ? null : (live.get(key) ?? null);
-  return quote === null || typeof quote === "string" ? null : (quote.Priced ?? null);
+  return quote === null || typeof quote === "string" ? null : (quote.Priced?.price ?? null);
+}
+
+/**
+ * Returns the estimate to compare with the live price of a ticket. The price of the ticket itself
+ * is an estimate that can already include the live price.
+ */
+export function estimateOf(item: TicketItem, live: LivePrices): Price {
+  const key = liveQuoteKey(item);
+  const quote = key === null ? null : (live.get(key) ?? null);
+  const priced = quote === null || typeof quote === "string" ? null : (quote.Priced ?? null);
+  return priced?.estimate ?? item.price;
 }
 
 /** Returns the similar trip that the booking site sells in place of the planned one, or `null`. */

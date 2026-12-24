@@ -4,6 +4,7 @@ import type { TicketItem, TicketRide } from "./bindings";
 import {
   adjustedTotal,
   effectivePrice,
+  estimateOf,
   describeJourneyPrice,
   formatEstimate,
   formatEuro,
@@ -105,11 +106,14 @@ describe("live prices", () => {
       covers: [],
       notes: [],
     };
-    const live = new Map([[liveQuoteKey(strategy.items[0]!)!, { Priced: price(4500, "Live") }]]);
+    const live = new Map([[liveQuoteKey(strategy.items[0]!)!, { Priced: { price: price(4500, "Live"), estimate: price(4000, "Range") } }]]);
     expect(adjustedTotal(strategy, live)).toEqual({ low: 8500, high: 8500, kind: "Range" });
     expect(effectivePrice(strategy.items[0]!, live).kind).toBe("Live");
     expect(effectivePrice(strategy.items[1]!, live).kind).toBe("Range");
     expect(liveQuoteKey(strategy.items[2]!)).toBeNull();
+    // The estimate of the live quote replaces the one of the ticket.
+    expect(estimateOf(strategy.items[0]!, live).low).toBe(4000);
+    expect(estimateOf(strategy.items[1]!, live).low).toBe(3000);
   });
 });
 

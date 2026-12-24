@@ -7,6 +7,7 @@
   import {
     adjustedTotal,
     effectivePrice,
+    estimateOf,
     formatEuro,
     formatPrice,
     formatTotal,
@@ -273,7 +274,7 @@
             <p class="detail">{item.detail}</p>
             {#if livePriceOf(item, livePrices) !== null}
               <p class="detail">
-                Estimate was {formatPrice(item.price)}.
+                Estimate was {formatPrice(estimateOf(item, livePrices))}.
               </p>
             {/if}
             {#if similarTripOf(item, livePrices) !== null}
