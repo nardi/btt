@@ -27,6 +27,7 @@ use smol_str::SmolStr;
 use tauri::ipc::Channel;
 
 use crate::log_buffer::RecentLogLines;
+use crate::price_learning::FirstEstimates;
 use crate::synchronization::Synchronizer;
 use crate::ticket_report::LiveQuoteLogEntry;
 use crate::timetable_updates::{
@@ -169,6 +170,8 @@ pub struct AppState {
     pub ticket_plans: Mutex<FxHashMap<TripId, TicketPlanRecord>>,
     /// The most recent live price lookups, for problem reports.
     pub live_quote_log: Mutex<Vec<LiveQuoteLogEntry>>,
+    /// The estimates to compare with the live prices of tickets.
+    pub first_estimates: FirstEstimates,
     /// Trips the frontend has open. Edits lock this map, which keeps edits to one trip in
     /// order.
     open_trips: Mutex<FxHashMap<TripId, OpenTrip>>,
@@ -280,6 +283,7 @@ impl AppState {
             language: "en".into(),
             ticket_plans: Mutex::new(FxHashMap::default()),
             live_quote_log: Mutex::new(Vec::new()),
+            first_estimates: FirstEstimates::default(),
             open_trips: Mutex::new(FxHashMap::default()),
         })
     }

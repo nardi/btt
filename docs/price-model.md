@@ -186,6 +186,10 @@ The app does not store the posterior. At start, it builds the posterior from thr
 
 Each source goes through the same update as a live price. A change of the priors, the kind table or the terms therefore needs no migration, because the next start learns everything again under the new layout. The model then decays to the current day.
 
+A live price also changes the estimate of its own ticket. The app therefore keeps the estimate from before the first live price of a ticket. The Tickets screen shows that estimate as "Estimate was" next to the live price.
+
+The web app learns only from the priors and the seed observations. For the same trip, its estimate can differ from the estimate of a desktop app that has learned from live prices.
+
 ## The seed
 
 A new install has no live prices of its own. The seed gives the model observations for the countries the app has live prices for, before the traveller has looked anything up. The seed run is a mode of the app. With `BTT_PRICE_SEED_OUT` set to a file, the app picks rides across the timetable bundle, prices each through the same live lookups as the Tickets screen, writes every price as a line of JSON and exits. `BTT_PRICE_SEED_RIDES` sets the number of rides per operator, `BTT_PRICE_SEED_OPERATORS` the operators, `BTT_PRICE_SEED_DAYS` the days ahead of the departures and `BTT_PRICE_SEED_RANDOM` the seed of the random choice.

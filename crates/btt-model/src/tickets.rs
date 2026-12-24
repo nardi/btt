@@ -361,8 +361,15 @@ pub struct SiteSearch {
 /// The answer of a booking site about a ticket.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
 pub enum LiveQuote {
-    /// The site sells the ticket at this price.
-    Priced(Price),
+    /// The site sells the ticket.
+    Priced {
+        /// The price on the site.
+        price: Price,
+        /// The estimate before the price model learned this ticket's live prices, or `None` when
+        /// the request had no run. The live price is part of all later estimates, so they do not
+        /// show the difference between the estimate and the live price.
+        estimate: Option<Price>,
+    },
     /// The site shows the trip and sells no ticket for it, such as a train whose sale has not
     /// opened or that is sold out.
     Unavailable,

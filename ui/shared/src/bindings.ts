@@ -125,8 +125,17 @@ export const commands = {
 	 *  problem reports include.
 	 */
 	fetchLiveQuote: (request: LiveQuoteRequest) => typedError<
-/**  The site sells the ticket at this price. */
-({ Priced: Price }) & { Similar?: never } | 
+/**  The site sells the ticket. */
+({ Priced: {
+	/**  The price on the site. */
+	price: Price,
+	/**
+	 *  The estimate before the price model learned this ticket's live prices, or `None` when
+	 *  the request had no run. The live price is part of all later estimates, so they do not
+	 *  show the difference between the estimate and the live price.
+	 */
+	estimate: Price | null,
+} }) & { Similar?: never } | 
 /**
  *  The site shows the trip and sells no ticket for it, such as a train whose sale has not
  *  opened or that is sold out.
@@ -838,8 +847,17 @@ export type LegTravelMode =
 
 /**  The answer of a booking site about a ticket. */
 export type LiveQuote = 
-/**  The site sells the ticket at this price. */
-({ Priced: Price }) & { Similar?: never } | 
+/**  The site sells the ticket. */
+({ Priced: {
+	/**  The price on the site. */
+	price: Price,
+	/**
+	 *  The estimate before the price model learned this ticket's live prices, or `None` when
+	 *  the request had no run. The live price is part of all later estimates, so they do not
+	 *  show the difference between the estimate and the live price.
+	 */
+	estimate: Price | null,
+} }) & { Similar?: never } | 
 /**
  *  The site shows the trip and sells no ticket for it, such as a train whose sale has not
  *  opened or that is sold out.
