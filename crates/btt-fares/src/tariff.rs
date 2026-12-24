@@ -81,8 +81,9 @@ impl TicketPriceSource for DistanceTariff {
 
 /// A tariff whose price is a function of the length of a run, in the operator's currency.
 ///
-/// The price model uses the price for the length of the track as the estimate. An operator sets
-/// the tariff distance itself, and it can differ from that length. The price can then be wrong.
+/// The price model uses the price for the length of the track as the prior of the price. An
+/// operator sets the tariff distance itself, and it can differ from that length. The price can
+/// then be wrong.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct LengthTariff {
     /// Identifies the tariff.
@@ -103,49 +104,11 @@ pub struct LengthTariff {
     pub notes: SmolStr,
     /// The ISO code of the currency of the prices.
     pub currency: SmolStr,
-    /// The length of a run that the tariff uses.
-    length: TariffLength,
-    /// The prices for the length.
-    #[serde(flatten)]
-    prices: LengthPrices,
+    /// One price for each band of distances, in order of distance.
+    bands: Vec<DistanceBand>,
     /// Euro for one unit of `currency`, from the exchange rates of the same file.
     #[serde(skip)]
     euro_per_unit: f64,
-}
-
-/// The length of a run that a `LengthTariff` uses.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum TariffLength {
-    /// The length of the shortest route over the tracks. The tariff does not cover a run with a
-    /// ride whose track length is unknown.
-    ShortestTrack,
-    /// The length of the track along the stops of the train, or the length of the line for a ride
-    /// whose track length is unknown.
-    TrackAlongStopsOrLine,
-}
-
-/// How the price of a `LengthTariff` depends on the length.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum LengthPrices {
-    /// One price for each band of distances, in order of distance.
-    Bands(Vec<DistanceBand>),
-    /// Points of a curve with straight lines between them, in order of distance. The price is
-    /// rounded to a multiple of `CURVE_PRICE_STEP`.
-    Curve(Vec<CurvePoint>),
-}
-
-/// The step of the prices from a curve, in the currency of the tariff.
-const CURVE_PRICE_STEP: f64 = 0.1;
-
-/// One point of the curve of a `LengthTariff`.
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
-struct CurvePoint {
-    /// The distance, in kilometres.
-    kilometres: f64,
-    /// The price of a ticket for the distance.
-    price: f64,
 }
 
 /// One band of a `LengthTariff`.
@@ -158,21 +121,15 @@ struct DistanceBand {
 }
 
 impl LengthTariff {
-    /// Returns the price in the currency of the tariff for a distance in kilometres. A tariff
-    /// with bands uses the distance in whole kilometres. A distance beyond the last band or the
-    /// last point of the curve gets the price of that band or point.
+    /// Returns the price in the currency of the tariff for a distance in kilometres. The bands
+    /// use the distance in whole kilometres. A distance beyond the last band gets the price of
+    /// that band.
     pub fn local_price(&self, kilometres: f64) -> f64 {
-        match &self.prices {
-            LengthPrices::Bands(bands) => bands
-                .iter()
-                .find(|band| kilometres.round() <= band.up_to_kilometres)
-                .or(bands.last())
-                .map_or(0.0, |band| band.price),
-            LengthPrices::Curve(points) => {
-                let price = curve_price(points, kilometres);
-                (price / CURVE_PRICE_STEP).round() * CURVE_PRICE_STEP
-            }
-        }
+        self.bands
+            .iter()
+            .find(|band| kilometres.round() <= band.up_to_kilometres)
+            .or(self.bands.last())
+            .map_or(0.0, |band| band.price)
     }
 
     /// Returns the price in euro for a distance in kilometres.
@@ -181,24 +138,19 @@ impl LengthTariff {
     }
 
     /// Returns the distance of a run in kilometres that sets its price, or `None` when the
-    /// tariff does not cover the run or needs a track length that is unknown.
+    /// tariff does not cover the run. The distance is the length of the track along the stops of
+    /// each train, or the length of the line for a ride whose track length is unknown.
     pub(crate) fn tariff_kilometres(&self, run: &[RideFacts<'_>]) -> Option<f64> {
-        if !self.covers(run) {
-            return None;
-        }
-        run.iter()
-            .map(|ride| match self.length {
-                TariffLength::ShortestTrack => ride
-                    .track_length
-                    .map(|length| f64::from(length.shortest_metres) / 1000.0),
-                TariffLength::TrackAlongStopsOrLine => Some(
+        self.covers(run).then(|| {
+            run.iter()
+                .map(|ride| {
                     ride.track_length
                         .map_or(ride.distance_kilometres, |length| {
                             f64::from(length.along_stops_metres) / 1000.0
-                        }),
-                ),
-            })
-            .sum()
+                        })
+                })
+                .sum()
+        })
     }
 
     /// Returns whether the operators of the tariff run every ride of a run inside its country in
@@ -206,33 +158,20 @@ impl LengthTariff {
     fn covers(&self, run: &[RideFacts<'_>]) -> bool {
         !run.is_empty()
             && run.iter().all(|ride| {
-                self.operators
-                    .iter()
-                    .any(|operator| operator == ride.operator)
-                    && ride.from_country == Some(self.country.as_str())
+                ride.from_country == Some(self.country.as_str())
                     && ride.to_country == Some(self.country.as_str())
-                    && (self.categories.is_empty()
-                        || self
-                            .categories
-                            .iter()
-                            .any(|category| category.eq_ignore_ascii_case(ride.category)))
+                    && self.covers_trains(ride.operator, ride.category)
             })
     }
-}
 
-/// Returns the price of a distance on the straight lines between the points of a curve.
-fn curve_price(points: &[CurvePoint], kilometres: f64) -> f64 {
-    let next = points.partition_point(|point| point.kilometres < kilometres);
-    match (
-        next.checked_sub(1).and_then(|last| points.get(last)),
-        points.get(next),
-    ) {
-        (Some(last), Some(next)) => {
-            let share = (kilometres - last.kilometres) / (next.kilometres - last.kilometres);
-            last.price + share * (next.price - last.price)
-        }
-        (Some(point), None) | (None, Some(point)) => point.price,
-        (None, None) => 0.0,
+    /// Returns whether the tariff prices the trains of an operator with a category.
+    pub(crate) fn covers_trains(&self, operator: &str, category: &str) -> bool {
+        self.operators.iter().any(|listed| listed == operator)
+            && (self.categories.is_empty()
+                || self
+                    .categories
+                    .iter()
+                    .any(|listed| listed.eq_ignore_ascii_case(category)))
     }
 }
 
@@ -302,20 +241,15 @@ pub(crate) fn length_tariffs_from_toml(text: &str) -> Result<Vec<LengthTariff>, 
                     ),
                 });
             };
-            let distances: Vec<f64> = match &tariff.prices {
-                LengthPrices::Bands(bands) => {
-                    bands.iter().map(|band| band.up_to_kilometres).collect()
-                }
-                LengthPrices::Curve(points) => {
-                    points.iter().map(|point| point.kilometres).collect()
-                }
-            };
-            let ordered = distances.windows(2).all(|pair| pair[0] < pair[1]);
-            if distances.is_empty() || !ordered {
+            let ordered = tariff
+                .bands
+                .windows(2)
+                .all(|pair| pair[0].up_to_kilometres < pair[1].up_to_kilometres);
+            if tariff.bands.is_empty() || !ordered {
                 return Err(FareDataError::InvalidValue {
                     file: "tariffs.toml",
                     message: format!(
-                        "The prices of the length tariff {} are empty or not in order of distance.",
+                        "The bands of the length tariff {} are empty or not in order of distance.",
                         tariff.id
                     ),
                 });
@@ -480,37 +414,15 @@ mod tests {
     }
 
     #[test]
-    fn a_curve_gives_the_price_between_its_points_in_steps() {
-        let points =
-            [(10.0, 4.0), (20.0, 6.02)].map(|(kilometres, price)| CurvePoint { kilometres, price });
-        let tariff = LengthTariff {
-            prices: LengthPrices::Curve(points.to_vec()),
-            ..length_tariff("ns-second-class")
-        };
-        for (kilometres, price) in [
-            (5.0, 4.0),
-            (10.0, 4.0),
-            (15.0, 5.0),
-            (20.0, 6.0),
-            (90.0, 6.0),
-        ] {
-            assert!(
-                (tariff.local_price(kilometres) - price).abs() < 1e-9,
-                "{kilometres} km"
-            );
-        }
-    }
-
-    #[test]
-    fn each_tariff_uses_its_own_track_length() {
+    fn a_length_tariff_uses_the_track_along_the_stops() {
         let known = Some(RideTrackLength {
             along_stops_metres: 54_000,
             shortest_metres: 52_000,
         });
-        let ride = |operator, country, track_length| RideFacts {
-            from_country: Some(country),
-            to_country: Some(country),
-            operator,
+        let polish = |track_length| RideFacts {
+            from_country: Some("PL"),
+            to_country: Some("PL"),
+            operator: "koleje-wielkopolskie",
             category: "IC",
             distance_kilometres: 50.0,
             track_length,
@@ -520,16 +432,11 @@ mod tests {
             from_station: "",
             to_station: "",
         };
-        let polish = |track| ride("koleje-wielkopolskie", "PL", track);
         let tariff = length_tariff("polish-regional-basic");
         assert_eq!(
             tariff.tariff_kilometres(&[polish(known), polish(None)]),
             Some(104.0)
         );
-        let dutch = |track| ride("ns", "NL", track);
-        let tariff = length_tariff("ns-second-class");
-        assert_eq!(tariff.tariff_kilometres(&[dutch(known)]), Some(52.0));
-        assert_eq!(tariff.tariff_kilometres(&[dutch(known), dutch(None)]), None);
     }
 
     #[test]

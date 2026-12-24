@@ -1,28 +1,36 @@
 //! Tunes the priors of the price model by cross-validation on a file of live prices.
 //!
-//! The observations are split into five folds by a hash of their route, so a route is never in
-//! the training and the test part at once. The shipped model learns online from the training
-//! part of each fold, as in the app, and predicts the test part. The split is repeated with
-//! several seeds of the hash to make the scores less noisy.
+//! The observations are split into five folds by a hash of their route, so a route is never in the
+//! training and the test part at once. Both directions of a route are in the same fold. The shipped
+//! model learns online from the training part of each fold, as in the app, and predicts the test
+//! part. The split is repeated with several seeds of the hash to make the scores less noisy.
 //!
 //! The report shows the median error as a factor, the mean absolute error of the log price, the
-//! share of test prices inside the range and the mean negative log density of the log price
-//! under the predicted normal distribution, which rewards a range that is both narrow and
-//! right. It also shows the mean width of the range on the log scale and the share of ranges
-//! that are narrow enough to show as one amount.
+//! share of test prices inside the range and the mean negative log density of the log price under
+//! the predicted normal distribution, which rewards a range that is both narrow and right. It also
+//! shows the mean width of the range on the log scale and the share of ranges that are narrow
+//! enough to show as one amount. The last two columns are the share of errors of at most 1 percent
+//! and of at most 5 percent.
 //!
 //! `BTT_FOLD_BY` selects the folds, by `route`, `operator`, `country` or `repeated`. With
 //! `repeated`, there is one split. Its test part holds the last lookup of each route that the
 //! file has more than one price for, and its training part holds all other prices.
 //!
+//! `BTT_CONFIG` names a file to use in place of the shipped `price_model.toml`.
+//!
 //! Run `cargo run --release -p btt-fares --example price_tuning -- <prices.jsonl> [mode]`, where
-//! the mode is `variants` (the default), `tune` or `groups`.
+//! the mode is `variants` (the default), `tune`, `tune-density`, `score`, `groups` or `fare-rise`.
+//!
+//! The mode `fare-rise` takes a factor, such as 1.06. It multiplies every fixed fare by the factor
+//! on the first days of the next year, and shows the mean error of each operator after the model
+//! has learned from some of the new prices.
 
 use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use btt_fares::{PriceModel, seed_observations};
-use btt_model::PriceObservation;
+use btt_fares::{PriceModel, PricingClass, seed_observations};
+use btt_model::{EuroCents, PriceObservation};
+use chrono::NaiveDate;
 
 #[path = "shared/evaluation.rs"]
 mod evaluation;
@@ -38,6 +46,15 @@ const SPLITS: u64 = 3;
 
 /// Half the width of the 80 percent range in standard deviations.
 const INTERVAL_HALF_WIDTH: f64 = 1.281_551_565_5;
+
+/// The largest error of the log price that counts as exact.
+const EXACT_LIMIT: f64 = 0.01;
+
+/// The largest error of the log price that counts as close.
+const CLOSE_LIMIT: f64 = 0.05;
+
+/// The numbers of new prices per operator that the mode `fare-rise` compares.
+const NEW_PRICE_COUNTS: [usize; 4] = [0, 3, 10, 30];
 
 /// Errors and hits of the predictions for the test parts.
 #[derive(Default, Clone)]
@@ -93,7 +110,7 @@ impl Score {
             self.narrow as f64 / self.errors.len().max(1) as f64,
         );
         println!(
-            "{name:<44} {:>5} {:>7.3}x {:>7.4} {:>6.1}% {:>7.4} {:>7.4} {:>6.1}%",
+            "{name:<44} {:>5} {:>7.3}x {:>7.4} {:>6.1}% {:>7.4} {:>7.4} {:>6.1}% {:>5.0}% {:>5.0}%",
             self.errors.len(),
             median.exp(),
             self.mean_error(),
@@ -101,7 +118,18 @@ impl Score {
             self.mean_density(),
             mean(&self.widths),
             narrow * 100.0,
+            self.share_within(EXACT_LIMIT) * 100.0,
+            self.share_within(CLOSE_LIMIT) * 100.0,
         );
+    }
+
+    /// Returns the share of the predictions with an error of the log price up to a limit.
+    fn share_within(&self, limit: f64) -> f64 {
+        // Counts are small enough for `f64`.
+        #[expect(clippy::cast_precision_loss)]
+        let share = self.errors.iter().filter(|error| **error <= limit).count() as f64
+            / self.errors.len().max(1) as f64;
+        share
     }
 }
 
@@ -123,6 +151,13 @@ struct Labelled {
     /// Whether this is the last lookup of a route that has more than one price. Such a price
     /// forms the test part of the folds `Folds::RepeatedRoute`.
     last_of_repeated_route: bool,
+}
+
+impl Labelled {
+    /// Returns whether the fare of the run is fixed.
+    fn is_fixed(&self) -> bool {
+        self.groups[3] == format!("pricing {}", PricingClass::Fixed.text())
+    }
 }
 
 /// Returns the first seed of the splits, from `BTT_SPLIT_OFFSET`, so a tuned configuration can
@@ -185,7 +220,13 @@ fn fold_of(labelled: &Labelled, split: u64, folds: Folds) -> u64 {
     (split + split_offset()).hash(&mut hasher);
     let run = &labelled.observation.run;
     match folds {
-        Folds::Route => (&run.from_station, &run.to_station).hash(&mut hasher),
+        // The model uses the last price of a route in both directions, so both directions are in
+        // the same fold.
+        Folds::Route => {
+            let mut stations = [&run.from_station, &run.to_station];
+            stations.sort_unstable();
+            stations.hash(&mut hasher);
+        }
         Folds::Operator => run
             .rides
             .iter()
@@ -282,7 +323,7 @@ fn value_of(config_text: &str, path: &str) -> f64 {
 }
 
 /// The values the tuning tries, by their dotted path.
-const TUNED: [&str; 26] = [
+const TUNED: [&str; 34] = [
     "noise.standard_deviation",
     "noise.prior_weight",
     "noise.kind_weight",
@@ -308,6 +349,14 @@ const TUNED: [&str; 26] = [
     "spread.country_category",
     "spread.border_base",
     "spread.border_operator",
+    "spread.operator_knot",
+    "spread.operator_year",
+    "length_tariff.level",
+    "length_tariff.knot",
+    "length_tariff.year",
+    "length_tariff.noise",
+    "length_tariff.tariff_share",
+    "length_tariff.other_fare",
     "interval_share",
 ];
 
@@ -361,7 +410,7 @@ fn tune(observations: &[Labelled], start: String, by_density: bool) {
                     .collect()
             };
             for candidate in candidates {
-                // Only optional terms may drop out, and a noise of 0 breaks the model.
+                // Only optional terms can drop out, and a noise of 0 is not valid.
                 if candidate == 0.0 && !path.starts_with("spread.") {
                     continue;
                 }
@@ -416,6 +465,14 @@ fn variants() -> Vec<(&'static str, Vec<(&'static str, f64)>)> {
             vec![("spread.country_category", 0.0)],
         ),
         (
+            "without operator knots",
+            vec![("spread.operator_knot", 0.0)],
+        ),
+        (
+            "without corrections of length tariffs in their year",
+            vec![("length_tariff.level", 0.0), ("length_tariff.knot", 0.0)],
+        ),
+        (
             "with a fixed border surcharge",
             vec![
                 ("spread.border", 0.2),
@@ -447,6 +504,8 @@ fn variants() -> Vec<(&'static str, Vec<(&'static str, f64)>)> {
                 ("spread.border", 0.2),
                 ("spread.border_base", 0.0),
                 ("spread.border_operator", 0.0),
+                ("spread.operator_knot", 0.0),
+                ("spread.operator_year", 0.0),
             ],
         ),
     ]
@@ -473,11 +532,99 @@ fn mark_last_of_repeated_routes(observations: &mut [Labelled]) {
     }
 }
 
+/// Returns an observation with its price multiplied by a factor and another day of lookup.
+fn raised(observation: &PriceObservation, factor: f64, day: NaiveDate) -> PriceObservation {
+    let mut raised = observation.clone();
+    raised.price = EuroCents::from_euro(observation.price.euro() * factor);
+    raised.looked_up_on = day;
+    raised
+}
+
+/// Prints the mean error of each operator with fixed fares after a rise of its fares at the start
+/// of the next year, for each number of new prices in `NEW_PRICE_COUNTS`. The model learns from
+/// the training part of a fold at the old prices first. The new prices are from routes in the
+/// training part, and the errors are from the test part.
+fn print_errors_after_fare_rise(config_text: &str, observations: &[Labelled], factor: f64) {
+    let last_day = observations
+        .iter()
+        .map(|labelled| labelled.observation.looked_up_on)
+        .max()
+        .expect("the file has prices");
+    let day = NaiveDate::from_ymd_opt(chrono::Datelike::year(&last_day) + 1, 1, 5)
+        .expect("the day exists");
+    let mut errors: BTreeMap<&str, [Vec<f64>; NEW_PRICE_COUNTS.len()]> = BTreeMap::new();
+    for (split, fold) in (0..SPLITS).flat_map(|split| (0..FOLDS).map(move |fold| (split, fold))) {
+        let mut model = PriceModel::with_config(config_text).expect("the configuration loads");
+        let (test, training): (Vec<&Labelled>, Vec<&Labelled>) = observations
+            .iter()
+            .partition(|labelled| in_test_part(labelled, split, fold, Folds::Route));
+        for labelled in &training {
+            model.observe(&labelled.observation);
+        }
+        model.advance_to(day);
+        let mut training_of_operator: BTreeMap<&str, Vec<&Labelled>> = BTreeMap::new();
+        for labelled in training.into_iter().filter(|labelled| labelled.is_fixed()) {
+            training_of_operator
+                .entry(&labelled.groups[1])
+                .or_default()
+                .push(labelled);
+        }
+        for (operator, mut own) in training_of_operator {
+            // A hash of the route selects routes of every length.
+            own.sort_by_key(|labelled| {
+                let mut hasher = DefaultHasher::new();
+                let run = &labelled.observation.run;
+                (split, fold, &run.from_station, &run.to_station).hash(&mut hasher);
+                hasher.finish()
+            });
+            let mut model = model.clone();
+            let mut learned = 0;
+            for (position, count) in NEW_PRICE_COUNTS.into_iter().enumerate() {
+                for labelled in own.iter().take(count).skip(learned) {
+                    model.observe(&raised(&labelled.observation, factor, day));
+                }
+                learned = count;
+                for labelled in test
+                    .iter()
+                    .filter(|labelled| labelled.groups[1] == operator && labelled.is_fixed())
+                {
+                    let rides = evaluation::route_facts(&labelled.observation.run);
+                    let estimate = model.estimate(&rides).expect("the run has rides");
+                    let log_price = (labelled.observation.price.euro() * factor).ln();
+                    errors.entry(operator).or_default()[position]
+                        .push((estimate.median.ln() - log_price).abs());
+                }
+            }
+        }
+    }
+    print!("{:<44} {:>5}", "mean error by new prices", "count");
+    for count in NEW_PRICE_COUNTS {
+        print!(" {count:>7}");
+    }
+    println!();
+    for (operator, by_count) in errors {
+        print!("{operator:<44} {:>5}", by_count[0].len());
+        for errors in by_count {
+            print!(" {:>7.4}", mean(&errors));
+        }
+        println!();
+    }
+}
+
 /// Prints the header of a table of scores.
 fn print_header() {
     println!(
-        "{:<44} {:>5} {:>8} {:>7} {:>7} {:>7} {:>7} {:>7}",
-        "configuration", "count", "median", "mean", "inside", "density", "width", "narrow"
+        "{:<44} {:>5} {:>8} {:>7} {:>7} {:>7} {:>7} {:>7} {:>6} {:>6}",
+        "configuration",
+        "count",
+        "median",
+        "mean",
+        "inside",
+        "density",
+        "width",
+        "narrow",
+        "exact",
+        "close"
     );
 }
 
@@ -487,6 +634,10 @@ fn main() {
         .nth(2)
         .unwrap_or_else(|| "variants".to_owned());
     let text = std::fs::read_to_string(&path).expect("the file reads");
+    let config = std::env::var("BTT_CONFIG").map_or_else(
+        |_| SHIPPED_CONFIG.to_owned(),
+        |path| std::fs::read_to_string(path).expect("the configuration reads"),
+    );
     let prior = PriceModel::prior().expect("the model files load");
     let mut observations: Vec<Labelled> = seed_observations(&text)
         .expect("the file parses")
@@ -519,27 +670,22 @@ fn main() {
     print_header();
     match mode.as_str() {
         "tune" | "tune-density" => {
-            // The search starts from the file `BTT_TUNE_FROM` names, or else the shipped
-            // configuration, and writes its result to `BTT_TUNED_OUT`.
-            let start = std::env::var("BTT_TUNE_FROM").map_or_else(
-                |_| SHIPPED_CONFIG.to_owned(),
-                |path| std::fs::read_to_string(path).expect("the start configuration reads"),
-            );
-            tune(&observations, start, mode == "tune-density");
+            // The search writes its result to `BTT_TUNED_OUT`.
+            tune(&observations, config, mode == "tune-density");
         }
         "score" => {
-            let path = std::env::args().nth(3).expect("pass a configuration");
-            let config = std::fs::read_to_string(path).expect("the configuration reads");
-            let (total, groups) = score(&config, &observations, folds_from_environment());
+            let (total, _) = score(&config, &observations, folds_from_environment());
             total.print("all");
-            if std::env::args().any(|argument| argument == "--groups") {
-                for (name, group) in groups {
-                    group.print(&name);
-                }
-            }
+        }
+        "fare-rise" => {
+            let factor = std::env::args()
+                .nth(3)
+                .and_then(|text| text.parse().ok())
+                .expect("pass a factor for the fares");
+            print_errors_after_fare_rise(&config, &observations, factor);
         }
         "groups" => {
-            let (total, groups) = score(SHIPPED_CONFIG, &observations, folds_from_environment());
+            let (total, groups) = score(&config, &observations, folds_from_environment());
             total.print("all");
             for (name, group) in groups {
                 group.print(&name);
@@ -547,8 +693,7 @@ fn main() {
         }
         _ => {
             for (name, changes) in variants() {
-                let (route, operator) =
-                    score_both(&configured(SHIPPED_CONFIG, &changes), &observations);
+                let (route, operator) = score_both(&configured(&config, &changes), &observations);
                 route.print(&format!("{name}, routes"));
                 operator.print(&format!("{name}, operators"));
             }

@@ -30,8 +30,8 @@ pub use input::{
 pub use operators::OperatorEnd;
 pub use place_search::PlaceIndex;
 pub use pricing::{
-    JourneyPricer, NoPrice, PriceMode, RidePassRow, RidePassTable, RidePriceClass, RidePriceRow,
-    RidePriceTable,
+    JourneyPricer, NoPrice, PriceMode, RidePassRow, RidePassTable, RidePriceClass, RidePriceCurve,
+    RidePriceCurveRequest,
 };
 pub use ride_path::REGIONAL_CATEGORIES;
 pub use session::{

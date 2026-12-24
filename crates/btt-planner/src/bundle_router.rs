@@ -188,7 +188,13 @@ impl<P: JourneyPricer> TimetableBundleRouter<P> {
         let operators = OperatorTable::bundled();
         // The prices are a snapshot of the model at the moment the bundle loads. What the model
         // learns later changes no plan that is under way.
-        let ride_prices = RidePrices::build(&bundle, &operators, &routes_with_berths, &pricer);
+        let ride_prices = RidePrices::build(
+            &bundle,
+            &operators,
+            &routes_with_berths,
+            &track_graph,
+            &pricer,
+        );
         let epoch = NaiveDate::from_ymd_opt(1970, 1, 1).unwrap_or_default();
         let start_days = (bundle.validity_start() - epoch).num_days();
         let bundle_start_unix_minutes =
@@ -2117,17 +2123,18 @@ mod tests {
 
     use super::*;
 
-    /// The price row of a flat price in euro cents: a constant log price.
-    fn flat_price_row(cents: EuroCents) -> crate::pricing::RidePriceRow {
-        #[expect(clippy::cast_possible_truncation)]
-        let constant = (f64::from(cents.0) / 100.0).ln() as f32;
-        crate::pricing::RidePriceRow {
-            constant,
-            distance: 0.0,
-            curve: 0.0,
-            base: 0.0,
-            shift: 0.0,
-        }
+    /// Returns the price curves of classes of rides that have a flat price.
+    fn flat_price_curves(
+        requests: &[crate::pricing::RidePriceCurveRequest],
+        price: impl Fn(&crate::pricing::RidePriceClass) -> EuroCents,
+    ) -> Vec<crate::pricing::RidePriceCurve> {
+        requests
+            .iter()
+            .map(|request| {
+                let euro = price(&request.class).euro();
+                crate::pricing::RidePriceCurve::new(request.longest_kilometres, |_| euro)
+            })
+            .collect()
     }
 
     /// A pricer that returns the same range for every journey, which shows that prices reach
@@ -2141,17 +2148,11 @@ mod tests {
             Some(self.0)
         }
 
-        fn price_table(
+        fn price_curves(
             &self,
-            classes: &[crate::pricing::RidePriceClass],
-        ) -> Option<crate::pricing::RidePriceTable> {
-            Some(crate::pricing::RidePriceTable {
-                rows: classes
-                    .iter()
-                    .map(|_| flat_price_row(self.0.median()))
-                    .collect(),
-                reference_kilometres: 1.0,
-            })
+            requests: &[crate::pricing::RidePriceCurveRequest],
+        ) -> Option<Vec<crate::pricing::RidePriceCurve>> {
+            Some(flat_price_curves(requests, |_| self.0.median()))
         }
     }
 
@@ -2482,24 +2483,17 @@ mod tests {
             Some(EuroRange::new(cents, cents, cents).unwrap())
         }
 
-        fn price_table(
+        fn price_curves(
             &self,
-            classes: &[crate::pricing::RidePriceClass],
-        ) -> Option<crate::pricing::RidePriceTable> {
-            Some(crate::pricing::RidePriceTable {
-                rows: classes
-                    .iter()
-                    .map(|class| {
-                        let cents = if class.category == "ICE" {
-                            self.ice
-                        } else {
-                            self.regional
-                        };
-                        flat_price_row(cents)
-                    })
-                    .collect(),
-                reference_kilometres: 1.0,
-            })
+            requests: &[crate::pricing::RidePriceCurveRequest],
+        ) -> Option<Vec<crate::pricing::RidePriceCurve>> {
+            Some(flat_price_curves(requests, |class| {
+                if class.category == "ICE" {
+                    self.ice
+                } else {
+                    self.regional
+                }
+            }))
         }
     }
 
@@ -2835,24 +2829,17 @@ mod tests {
             Some(EuroRange::new(cents, cents, cents).unwrap())
         }
 
-        fn price_table(
+        fn price_curves(
             &self,
-            classes: &[crate::pricing::RidePriceClass],
-        ) -> Option<crate::pricing::RidePriceTable> {
-            Some(crate::pricing::RidePriceTable {
-                rows: classes
-                    .iter()
-                    .map(|class| {
-                        let cents = if class.category == "ICE" {
-                            self.ice
-                        } else {
-                            self.regional
-                        };
-                        flat_price_row(cents)
-                    })
-                    .collect(),
-                reference_kilometres: 1.0,
-            })
+            requests: &[crate::pricing::RidePriceCurveRequest],
+        ) -> Option<Vec<crate::pricing::RidePriceCurve>> {
+            Some(flat_price_curves(requests, |class| {
+                if class.category == "ICE" {
+                    self.ice
+                } else {
+                    self.regional
+                }
+            }))
         }
 
         fn pass_price_table(

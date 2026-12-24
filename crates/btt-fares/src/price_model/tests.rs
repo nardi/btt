@@ -329,7 +329,9 @@ fn the_table_prices_single_rides_as_the_model_estimates_them() {
         ("db-fernverkehr", "ICE", false, Some("DE")),
         ("oebb", "RJX", false, Some("AT")),
         ("oebb", "NJ", true, Some("AT")),
-        ("ns", "IC", false, Some("NL")),
+        // A fixed fare with learned knots, and one with a length tariff.
+        ("ns", "Intercity", false, Some("NL")),
+        ("koleje-wielkopolskie", "R", false, Some("PL")),
         ("cfl", "RE", false, Some("LU")),
         ("renfe", "ALVIA", false, Some("ES")),
         ("snalltaget", "NJ", true, Some("SE")),
@@ -359,15 +361,7 @@ fn the_table_prices_single_rides_as_the_model_estimates_them() {
         let share = (state >> 33) as f64 / f64::from(u32::MAX);
         5.0 + share * 1495.0
     };
-    for &(operator, category, offers_berths, country) in &classes {
-        let row = *table
-            .row(&crate::price_table::RouteClass {
-                operator: operator.into(),
-                category: category.into(),
-                offers_berths,
-                country: country.map(Into::into),
-            })
-            .unwrap();
+    for (&(operator, category, offers_berths, country), row) in classes.iter().zip(table.rows()) {
         for _ in 0..125 {
             let kilometres = distance();
             let facts = [RideFacts {
@@ -384,17 +378,10 @@ fn the_table_prices_single_rides_as_the_model_estimates_them() {
                 to_station: "",
             }];
             let estimate = model.estimate(&facts).unwrap().median;
-            let shift = f64::from(row.shift);
-            let u = ((kilometres + shift) / (f64::from(table.reference_kilometres()) + shift)).ln();
-            let base = 10.0 / (kilometres + 5.0);
-            let tabled = (f64::from(row.constant)
-                + f64::from(row.distance) * u
-                + f64::from(row.curve) * u * u
-                + f64::from(row.base) * base)
-                .exp();
+            let tabled = row.price_euro(kilometres);
             let share = (tabled - estimate) / estimate;
             assert!(
-                share.abs() < 0.001,
+                share.abs() < 1e-9,
                 "{operator} {category} at {kilometres:.0} km: table {tabled:.4}, estimate {estimate:.4}"
             );
         }
@@ -609,56 +596,159 @@ fn an_observation_without_a_fare_kind_has_an_unknown_kind() {
     assert_eq!(observation.fare_kind, FareKind::Unknown);
 }
 
-#[test]
-fn a_length_tariff_sets_the_estimate_of_a_fixed_fare() {
-    let mut model = prior_model();
-    // The basic tariff of Koleje Wielkopolskie has 29.70 zloty for 91 to 100 km.
-    let covered = ride(
+/// Returns a ride of 95 kilometres that the length tariff of Koleje Wielkopolskie covers.
+fn covered_ride<'a>() -> RideFacts<'a> {
+    ride(
         "koleje-wielkopolskie",
         "Koleje Wielkopolskie",
         "PL",
         "PL",
         95.0,
-    );
-    let rates = crate::tariff::exchange_rates(crate::TARIFFS_TOML).unwrap();
-    let euro = 29.7 * rates.pln_to_eur;
-    // Live prices without station names change the noise and leave the median at the price of the tariff.
-    for price in [euro, 2.0 * euro] {
-        assert!(model.observe(&observation(&covered, price, day(1))));
-        let estimate = model.estimate(&[covered]).unwrap();
-        assert_eq!(estimate.basis, EstimateBasis::LengthTariff);
-        assert!((estimate.median / euro - 1.0).abs() < 1e-9);
+    )
+}
+
+/// Returns the price in euro that the length tariff has for `covered_ride`, which is 29.70 zloty for
+/// 91 to 100 kilometres.
+fn covered_ride_tariff() -> f64 {
+    29.7 * crate::tariff::exchange_rates(crate::TARIFFS_TOML)
+        .unwrap()
+        .pln_to_eur
+}
+
+/// Returns the fifth day of January of a year.
+fn start_of(year: i32) -> NaiveDate {
+    NaiveDate::from_ymd_opt(year, 1, 5).unwrap()
+}
+
+#[test]
+fn a_length_tariff_is_the_prior_of_a_fixed_fare() {
+    let mut model = prior_model();
+    let (covered, tariff) = (covered_ride(), covered_ride_tariff());
+    let estimate = model.estimate(&[covered]).unwrap();
+    assert_eq!(estimate.basis, EstimateBasis::LengthTariff);
+    assert!((estimate.median / tariff - 1.0).abs() < 1e-9);
+    // Prices in the year of the tariff change the estimate by less than one percent.
+    for _ in 0..5 {
+        assert!(model.observe(&observation(&covered, tariff * 1.03, day(200))));
     }
-    assert_eq!(model.observation_count(), 2);
+    let corrected = median(&model, &covered) / tariff;
+    assert!(corrected > 1.0 && corrected < 1.01, "{corrected}");
+}
+
+#[test]
+fn a_few_prices_teach_the_rise_of_a_length_tariff() {
+    let mut model = prior_model();
+    let (covered, tariff) = (covered_ride(), covered_ride_tariff());
+    model.observe(&observation(&covered, tariff, day(200)));
+    for _ in 0..3 {
+        model.observe(&observation(&covered, tariff * 1.06, start_of(2027)));
+    }
+    let risen = |model: &PriceModel| median(model, &covered) / tariff;
+    assert!((risen(&model) - 1.06).abs() < 0.01, "{}", risen(&model));
+    // The rise is a change of the whole tariff, so it holds at another distance.
+    let longer = ride("koleje-wielkopolskie", "R", "PL", "PL", 45.0);
+    let factor = median(&model, &longer) / median(&prior_model(), &longer);
+    assert!((factor - 1.06).abs() < 0.01, "{factor}");
+    // The rise stays in the estimate at the start of the year after it.
+    model.advance_to(NaiveDate::from_ymd_opt(2027, 12, 31).unwrap());
+    let before = risen(&model);
+    model.advance_to(NaiveDate::from_ymd_opt(2028, 1, 1).unwrap());
+    assert!(before > 1.03);
+    assert!((risen(&model) - before).abs() < 0.001);
+}
+
+#[test]
+fn a_price_of_another_fare_does_not_correct_a_length_tariff() {
+    let mut model = prior_model();
+    let (covered, tariff) = (covered_ride(), covered_ride_tariff());
+    model.advance_to(start_of(2027));
+    for _ in 0..5 {
+        model.observe(&observation(&covered, tariff * 0.6, start_of(2027)));
+    }
+    let corrected = median(&model, &covered) / tariff;
+    assert!((corrected - 1.0).abs() < 0.01, "{corrected}");
+}
+
+#[test]
+fn a_few_prices_teach_the_rise_of_a_fixed_fare_without_a_length_tariff() {
+    let intercity = ride("ns", "Intercity", "NL", "NL", 80.0);
+    let mut model = PriceModel::bundled().unwrap();
+    let before = median(&model, &intercity);
+    for _ in 0..5 {
+        model.observe(&observation(&intercity, before * 1.06, start_of(2027)));
+    }
+    let year = Feature::OperatorYear("ns".into(), 2027);
+    assert!(model.mean_of(&year) > 0.02, "{}", model.mean_of(&year));
+    // The year term holds for the operator, so the estimate of a shorter ride rises too.
+    let shorter = ride("ns", "Intercity", "NL", "NL", 30.0);
+    let factor = median(&model, &shorter) / median(&PriceModel::bundled().unwrap(), &shorter);
+    assert!(factor > 1.02, "{factor}");
+}
+
+#[test]
+fn the_knots_learn_the_distance_curve_of_an_operator() {
+    let mut model = prior_model();
+    let at = |kilometres| ride("ns", "Intercity", "NL", "NL", kilometres);
+    // The prices have a step between 60 and 80 kilometres, which no smooth term has.
+    let prices = [
+        (20.0, 6.0),
+        (40.0, 10.0),
+        (60.0, 14.0),
+        (80.0, 21.0),
+        (120.0, 28.0),
+    ];
+    for _ in 0..40 {
+        for (kilometres, euro) in prices {
+            model.observe(&observation(&at(kilometres), euro, day(10)));
+        }
+    }
+    for (kilometres, euro) in prices {
+        let factor = median(&model, &at(kilometres)) / euro;
+        assert!((factor - 1.0).abs() < 0.03, "{kilometres} km: {factor}");
+    }
+}
+
+#[test]
+fn the_shortest_track_length_is_the_distance_of_a_ride() {
+    let model = PriceModel::bundled().unwrap();
+    let line = ride("ns", "Intercity", "NL", "NL", 60.0);
+    let track = RideFacts {
+        track_length: Some(RideTrackLength {
+            along_stops_metres: 90_000,
+            shortest_metres: 80_000,
+        }),
+        ..line
+    };
+    let same_length = ride("ns", "Intercity", "NL", "NL", 80.0);
+    assert!(median(&model, &track) > median(&model, &line));
+    assert!((median(&model, &track) / median(&model, &same_length) - 1.0).abs() < 1e-9);
 }
 
 #[test]
 fn a_live_price_of_a_covered_run_changes_the_price_table() {
     let mut model = prior_model();
-    let covered = ride("polregio", "R", "PL", "PL", 100.0);
-    assert_eq!(
-        model.estimate(&[covered]).unwrap().basis,
-        EstimateBasis::LengthTariff
-    );
-    let row_constant =
-        |model: &PriceModel| model.route_row("polregio", "R", false, Some("PL")).constant;
-    let before = row_constant(&model);
-    for day_number in 1..=5 {
-        model.observe(&observation(&covered, 60.0, day(day_number)));
+    let covered = covered_ride();
+    let class = RouteClass {
+        operator: covered.operator.into(),
+        category: covered.category.into(),
+        offers_berths: false,
+        country: Some("PL".into()),
+    };
+    let before = model.price_row(&class).price_euro(95.0);
+    assert!((before / covered_ride_tariff() - 1.0).abs() < 1e-9);
+    for _ in 0..5 {
+        model.observe(&observation(&covered, before * 1.05, start_of(2027)));
     }
-    let after = row_constant(&model);
-    assert!(after > before + 0.5, "{before} and {after}");
+    let after = model.price_row(&class).price_euro(95.0);
+    assert!((after / before - 1.05).abs() < 0.01, "{before} and {after}");
 }
 
 #[test]
-fn a_run_without_a_covering_length_tariff_uses_the_terms() {
-    let abroad = ride(
-        "koleje-wielkopolskie",
-        "Koleje Wielkopolskie",
-        "PL",
-        "DE",
-        95.0,
-    );
+fn a_run_without_a_covering_length_tariff_uses_the_price_levels() {
+    let abroad = RideFacts {
+        to_country: Some("DE"),
+        ..covered_ride()
+    };
     let estimate = prior_model().estimate(&[abroad]).unwrap();
     assert_eq!(estimate.basis, EstimateBasis::Terms);
 }

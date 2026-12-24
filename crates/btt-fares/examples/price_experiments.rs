@@ -1,10 +1,11 @@
 //! Compares sets of terms for the price model by cross-validation on a file of live prices.
 //!
-//! Each set is a Bayesian ridge regression on the log price with the same kind of one-hot terms
-//! as the model, fitted in one batch. The observations are split into five folds by a hash of
-//! their route, so a route is never in the training and the test part at once. The report shows
-//! the median error as a factor, the mean absolute error of the log price and the share of test
-//! prices inside the 80 percent range, with the shipped model as the reference.
+//! Each set is a Bayesian ridge regression on the log price with the same kind of one-hot terms as
+//! the model, fitted in one batch. The observations are split into five folds by a hash of their
+//! route, so a direction of a route is never in the training and the test part at once. The other
+//! direction can be in the training part. The report shows the median error as a factor, the mean
+//! absolute error of the log price and the share of test prices inside the 80 percent range, with
+//! the shipped model as the reference.
 //!
 //! Run `cargo run --release -p btt-fares --example price_experiments -- <prices.jsonl>`.
 

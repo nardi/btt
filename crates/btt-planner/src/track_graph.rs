@@ -52,7 +52,11 @@ impl TrackGraph {
     }
 
     /// Returns the length of the track between two stations that follow each other on a train.
-    fn edge_metres(&self, one: BundleStationIndex, other: BundleStationIndex) -> Option<u32> {
+    pub(crate) fn edge_metres(
+        &self,
+        one: BundleStationIndex,
+        other: BundleStationIndex,
+    ) -> Option<u32> {
         if one == other {
             return Some(0);
         }

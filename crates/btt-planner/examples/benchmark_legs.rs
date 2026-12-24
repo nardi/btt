@@ -93,35 +93,32 @@ impl JourneyPricer for TicketingPricer {
         Some(btt_planner::RidePassTable { rows })
     }
 
-    fn price_table(
+    fn price_curves(
         &self,
-        classes: &[btt_planner::RidePriceClass],
-    ) -> Option<btt_planner::RidePriceTable> {
+        requests: &[btt_planner::RidePriceCurveRequest],
+    ) -> Option<Vec<btt_planner::RidePriceCurve>> {
         let model = self.data.price_model.read();
-        let classes: Vec<btt_fares::RouteClass> = classes
+        let classes: Vec<btt_fares::RouteClass> = requests
             .iter()
-            .map(|class| btt_fares::RouteClass {
-                operator: class.operator.clone(),
-                category: class.category.clone(),
-                offers_berths: class.offers_berths,
-                country: btt_fares::country_of_time_zone(&class.time_zone).map(Into::into),
+            .map(|request| btt_fares::RouteClass {
+                operator: request.class.operator.clone(),
+                category: request.class.category.clone(),
+                offers_berths: request.class.offers_berths,
+                country: btt_fares::country_of_time_zone(&request.class.time_zone).map(Into::into),
             })
             .collect();
         let table = btt_fares::PriceTable::from_model(&model, &classes);
-        Some(btt_planner::RidePriceTable {
-            rows: table
-                .rows()
+        Some(
+            requests
                 .iter()
-                .map(|row| btt_planner::RidePriceRow {
-                    constant: row.constant,
-                    distance: row.distance,
-                    curve: row.curve,
-                    base: row.base,
-                    shift: row.shift,
+                .zip(table.rows())
+                .map(|(request, row)| {
+                    btt_planner::RidePriceCurve::new(request.longest_kilometres, |kilometres| {
+                        row.price_euro(kilometres)
+                    })
                 })
                 .collect(),
-            reference_kilometres: table.reference_kilometres(),
-        })
+        )
     }
 }
 

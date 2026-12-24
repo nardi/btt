@@ -53,6 +53,15 @@ impl<'a> RideFacts<'a> {
         }
     }
 
+    /// Returns the distance in kilometres that the price model uses: the length of the shortest
+    /// route over the tracks, or the length of the line when no track length is known.
+    pub fn model_kilometres(&self) -> f64 {
+        self.track_length
+            .map_or(self.distance_kilometres, |length| {
+                f64::from(length.shortest_metres) / 1000.0
+            })
+    }
+
     /// Returns the facts of the rides of a run as a live price request describes it, with the
     /// day of the first departure on every ride. The run names only its end stations, so the
     /// first ride has its boarding station and the last ride its alighting station.

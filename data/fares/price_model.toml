@@ -1,16 +1,22 @@
 # The price model, which estimates the lowest single fare for one adult in second class.
 #
-# The model is a Bayesian linear regression on the logarithm of the price. It splits the log
-# price into a level per country, an offset per operator and a shape that all countries share:
+# The model has a prior and a learned part. The prior of a run with a fixed fare is the length
+# tariff of its operator in `tariffs.toml`, when one covers the run. The prior of every other run
+# is a sum of price levels:
 #
 #   log(price) = global + country + operator + kind + country × kind + category + border
 #
 # where the global, country, operator and kind terms each have an intercept and a slope on the
 # distance `u = log((km + shift) / (reference + shift))`. The intercepts are the log price at the
 # reference distance. Countries and operators also have a base fare term and a bend in `u`, and
-# a category has an offset for its operator and one for its country. The values of the spreads
-# and the noise come from `cargo run --release -p btt-fares --example price_tuning`. This file holds the prior of every term. The app starts from it, replays
-# the observations in `price_seed.jsonl` and then the live prices it has seen itself.
+# a category has an offset for its operator and one for its country.
+#
+# The learned part is a Bayesian linear regression on the logarithm of the price. It updates the
+# levels, or the corrections of a length tariff, with every live price. This file holds the prior
+# mean and the prior standard deviation of every term. The app starts from it, and learns from the
+# observations in `price_seed.jsonl` and then from the live prices it has seen itself. The values
+# of the spreads and the noise come from
+# `cargo run --release -p btt-fares --example price_tuning`.
 
 # Days after which an observation counts half.
 half_life_days = 182.0
@@ -22,6 +28,8 @@ outlier_limit = 2.1
 default_shift_kilometres = 14.0
 # The distance at which the intercepts hold, in kilometres.
 reference_kilometres = 100.0
+# The year of the price levels in this file. Fixed fares can change in every later year.
+price_year = 2026
 
 # The noise of a single fare around the model, as a standard deviation of the log price. The
 # noise of a kind of train in every country starts from it, and the prior weight is the number of
@@ -48,6 +56,20 @@ kept_runs = 64
 [route]
 standard_deviation = 0.02
 
+# The corrections of a published length tariff, as standard deviations of the log price. The model
+# trusts the tariff in its own year, so `level` and `knot` are small. `year` is the change from one
+# year to the next after that. `noise` is the noise of a ticket at the tariff. It is larger than
+# the rounding of a price, so that one price from another fare cannot fix the correction of a new
+# year. `tariff_share` is the share of the live prices that are at the tariff. The other live
+# prices are from another fare, at `other_fare` from the tariff, and have a small effect.
+[length_tariff]
+level = 0.005
+knot = 0.002
+year = 0.04
+noise = 0.02
+tariff_share = 0.7
+other_fare = 0.5
+
 # The level that every country starts from: the price per kilometre of a slope of 1, so
 # `euro_per_kilometre × (km + shift)`. This is a lowest fare between a saver fare and a regional
 # fare, and the terms below move away from it.
@@ -70,6 +92,10 @@ operator = 0.21
 operator_slope = 0.1
 operator_base = 0.3
 operator_curve = 0.1
+# The learned distance curve of an operator with fixed fares has 13 knots between 5 and 700
+# kilometres. `operator_year` is the change of its fares from one year to the next.
+operator_knot = 0.05
+operator_year = 0.05
 kind = 0.2
 kind_slope = 0.05
 country_kind = 0.2
