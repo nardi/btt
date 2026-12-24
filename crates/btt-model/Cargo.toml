@@ -11,6 +11,7 @@ license-file.workspace = true
 chrono.workspace = true
 flate2.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 smallvec.workspace = true
 smol_str.workspace = true
 specta.workspace = true
@@ -24,7 +25,6 @@ uuid = { workspace = true, features = ["js"] }
 
 [dev-dependencies]
 proptest.workspace = true
-serde_json.workspace = true
 specta-serde.workspace = true
 
 [lints]

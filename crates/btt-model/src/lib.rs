@@ -21,6 +21,7 @@ pub mod tickets;
 pub mod time;
 pub mod traveller;
 pub mod trip;
+pub mod trip_document;
 
 pub use bounded::ValueOutOfRangeError;
 pub use command_error::CommandError;
@@ -65,4 +66,7 @@ pub use trip::{
     CURRENT_TRIP_SCHEMA_VERSION, ChosenJourney, FareType, InterrailPassPolicy, LegTransferOverride,
     PassDays, PriceWeight, StoredTrip, TicketPreferences, TransferAversion, TravelClass,
     TravellerId, Trip, TripId, TripPreferences, TripSummary, TripSummaryStop,
+};
+pub use trip_document::{
+    TripDocumentError, trip_from_document, trip_from_document_value, trip_to_document,
 };

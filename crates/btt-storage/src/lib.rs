@@ -4,23 +4,20 @@
 //! JSON migrations can edit old documents without old type definitions. Caches use `postcard`,
 //! because only BTT reads them and a format change only needs a cache flush.
 
-mod trip_document;
-
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use btt_model::{
     EuroCents, ForeignAmount, LegPlanningResult, PlaceSearchResult, PriceObservation,
-    RunDescription, Traveller, TravellerId, Trip, TripId, TripSummary,
+    RunDescription, Traveller, TravellerId, Trip, TripDocumentError, TripId, TripSummary,
+    trip_from_document, trip_to_document,
 };
 use chrono::NaiveDate;
 use rusqlite::{Connection, OptionalExtension, params};
 use rusqlite_migration::{M, Migrations};
 use thiserror::Error;
 use uuid::Uuid;
-
-pub use trip_document::{trip_from_document, trip_to_document};
 
 /// Seconds a cached place search stays valid. Place names and positions rarely change.
 const PLACE_SEARCH_CACHE_LIFETIME_SECONDS: i64 = 30 * 24 * 60 * 60;
@@ -101,15 +98,12 @@ pub enum StorageError {
     /// The schema could not be brought to the current version.
     #[error("database migration failed: {0}")]
     Migration(#[from] rusqlite_migration::Error),
-    /// A JSON document could not be read or written.
-    #[error("invalid trip document: {0}")]
-    TripDocument(#[from] serde_json::Error),
-    /// A trip document has no schema version.
-    #[error("trip document has no schema version")]
-    MissingSchemaVersion,
-    /// A trip document comes from a newer BTT version or is corrupt.
-    #[error("trip document has unknown schema version {0}")]
-    UnknownSchemaVersion(u16),
+    /// A trip document could not be read or written.
+    #[error(transparent)]
+    TripDocument(#[from] TripDocumentError),
+    /// A traveller document could not be read or written.
+    #[error("invalid traveller document: {0}")]
+    TravellerDocument(#[from] serde_json::Error),
     /// A cache entry could not be read or written.
     #[error("invalid cache entry: {0}")]
     CacheEntry(#[from] postcard::Error),
@@ -212,7 +206,7 @@ impl Storage {
             .prepare_cached("SELECT document FROM trips WHERE trip_id = ?1")?
             .query_row([trip_id.0.as_bytes()], |row| row.get(0))
             .optional()?;
-        document.as_deref().map(trip_from_document).transpose()
+        Ok(document.as_deref().map(trip_from_document).transpose()?)
     }
 
     /// Inserts or replaces a trip.
@@ -587,7 +581,7 @@ mod tests {
     use super::*;
 
     fn example_trip() -> Trip {
-        trip_from_document(include_str!("../tests/fixtures/trip_v1.json")).unwrap()
+        trip_from_document(include_str!("../../btt-model/tests/fixtures/trip_v1.json")).unwrap()
     }
 
     #[test]

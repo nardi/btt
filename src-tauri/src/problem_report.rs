@@ -13,6 +13,7 @@ use btt_backend::problem_report::{
     report_zip, reported_legs,
 };
 use btt_model::{Trip, TripId};
+use btt_storage::StorageError;
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, State};
 use tauri_plugin_dialog::DialogExt;
@@ -87,7 +88,10 @@ pub async fn export_problem_report(
     };
     let files = [
         ("report.json", report_json(&summary)?),
-        ("trip.json", btt_storage::trip_to_document(&trip)?),
+        (
+            "trip.json",
+            btt_model::trip_to_document(&trip).map_err(StorageError::from)?,
+        ),
         ("legs.json", report_json(&legs)?),
         ("view.json", report_json(&view)?),
         ("tickets.json", report_json(&tickets)?),
