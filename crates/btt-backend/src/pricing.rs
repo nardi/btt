@@ -5,7 +5,8 @@ use std::sync::Arc;
 use btt_fares::{FareData, PriceBook};
 use btt_model::{EuroRange, Journey, LegPlanStation};
 use btt_planner::{
-    JourneyPricer, RidePassRow, RidePassTable, RidePriceClass, RidePriceRow, RidePriceTable,
+    JourneyPricer, RidePassRow, RidePassTable, RidePriceClass, RidePriceCurve,
+    RidePriceCurveRequest,
 };
 
 /// Prices a journey through the ticket optimizer, so the price the plan shows and the price
@@ -65,32 +66,28 @@ impl JourneyPricer for PriceBookJourneyPricer {
         Some(RidePassTable { rows })
     }
 
-    fn price_table(&self, classes: &[RidePriceClass]) -> Option<RidePriceTable> {
+    fn price_curves(&self, requests: &[RidePriceCurveRequest]) -> Option<Vec<RidePriceCurve>> {
         let model = self.data.price_model.read();
-        let classes: Vec<btt_fares::RouteClass> = classes
+        let classes: Vec<btt_fares::RouteClass> = requests
             .iter()
-            .map(|class| btt_fares::RouteClass {
-                operator: class.operator.clone(),
-                category: class.category.clone(),
-                offers_berths: class.offers_berths,
-                country: btt_fares::country_of_time_zone(&class.time_zone).map(Into::into),
+            .map(|request| btt_fares::RouteClass {
+                operator: request.class.operator.clone(),
+                category: request.class.category.clone(),
+                offers_berths: request.class.offers_berths,
+                country: btt_fares::country_of_time_zone(&request.class.time_zone).map(Into::into),
             })
             .collect();
         let table = btt_fares::PriceTable::from_model(&model, &classes);
-        let rows = table
-            .rows()
-            .iter()
-            .map(|row| RidePriceRow {
-                constant: row.constant,
-                distance: row.distance,
-                curve: row.curve,
-                base: row.base,
-                shift: row.shift,
-            })
-            .collect();
-        Some(RidePriceTable {
-            rows,
-            reference_kilometres: table.reference_kilometres(),
-        })
+        Some(
+            requests
+                .iter()
+                .zip(table.rows())
+                .map(|(request, row)| {
+                    RidePriceCurve::new(request.longest_kilometres, |kilometres| {
+                        row.price_euro(kilometres)
+                    })
+                })
+                .collect(),
+        )
     }
 }

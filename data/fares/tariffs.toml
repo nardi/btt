@@ -18,19 +18,16 @@ notes = "Basic fare of the 2026 tariff, which applies when no better offer exist
 # The exchange rate is a fixed rough value.
 euro_per_crown = 0.040938
 
-# Tariffs whose price depends only on the length of a run. The price model uses that price for a
-# run of the fixed pricing class that one of the operators runs inside the country. `categories`
-# limits the tariff to some categories of trains. Without it, the tariff prices every category of
-# the fixed class. `length` names the length that sets the price:
-# - `track_along_stops_or_line` is the length of the track along the stops of the train. It is the
-#   length of the line for a ride whose track length is unknown.
-# - `shortest_track` is the length of the shortest route over the tracks. The tariff does not price
-#   a run with a ride whose track length is unknown.
-# The prices are `bands` or a `curve`:
-# - Each band holds the distances up to `up_to_kilometres`, in whole kilometres. A distance beyond
-#   the last band gets the price of the last band.
-# - A curve has straight lines between its points, and the price is rounded to a multiple of 0.10.
-#   A distance beyond the last point gets the price of the last point.
+# Tariffs whose price depends only on the length of a run. The price is the prior of the price
+# model for a run of the fixed pricing class that the operators of the tariff run inside the
+# country. The model corrects it with live prices. `categories` limits the tariff to some
+# categories of trains. Without it, the tariff prices every category of the fixed class.
+#
+# The length is the length of the track along the stops of the train. It is the length of the line
+# for a ride whose track length is unknown. Each band holds the distances up to
+# `up_to_kilometres`, in whole kilometres. A distance beyond the last band gets the price of the
+# last band. `as_of` is the first day that the prices are valid. The model expects that the prices
+# can change in every later year.
 
 [[length_tariff]]
 id = "polish-regional-basic"
@@ -40,7 +37,6 @@ currency = "PLN"
 source = "https://polregio.pl/media/29637/tekst-jednolity-tpr-zm-nr-24-ca%C5%82o%C5%9B%C4%87-od-01092026.pdf"
 as_of = "2026-09-01"
 notes = "Normal single ticket in the basic tariff of PolRegio, table 1 of part III of the tariff. The tariff of Koleje Wielkopolskie has the same table. Some voivodeships have tariffs of their own with other prices."
-length = "track_along_stops_or_line"
 bands = [
     { up_to_kilometres = 5, price = 6.10 },
     { up_to_kilometres = 10, price = 6.70 },
@@ -83,7 +79,6 @@ currency = "PLN"
 source = "https://www.intercity.pl/pl/dokumenty/Przepisy%20i%20taryfy/Cennik_uslug_przewozowych_PKP_Intercity_tekst_ujednolicony_obowiazuje_od_23.07.2026_r.pdf"
 as_of = "2026-07-23"
 notes = "Normal single ticket in second class of TLK and IC trains, at the base fare. Promotion fares are lower."
-length = "track_along_stops_or_line"
 bands = [
     { up_to_kilometres = 40, price = 15 },
     { up_to_kilometres = 45, price = 17 },
@@ -172,7 +167,6 @@ currency = "HUF"
 source = "https://www.mavcsoport.hu/sites/default/files/upload/page/menetdijtablazat_i._kotet_belfoldi_2_kiadas_ervenyes_2025.10.01-tol.pdf"
 as_of = "2025-10-01"
 notes = "Normal domestic single ticket in second class. The edition of 2 November 2026 has the same bands. The last band holds every distance above 500 km."
-length = "track_along_stops_or_line"
 bands = [
     { up_to_kilometres = 10, price = 400 },
     { up_to_kilometres = 15, price = 450 },
@@ -214,48 +208,3 @@ pln_to_eur = 0.22818
 sek_to_eur = 0.089095
 dkk_to_eur = 0.13379
 huf_to_eur = 0.0027267
-
-[[length_tariff]]
-id = "ns-second-class"
-operators = ["ns"]
-country = "NL"
-currency = "EUR"
-source = "https://www.ns.nl/en"
-as_of = "2026-10-08"
-notes = "Full fare single ticket in second class. NS sets the price by its own tariff units for each pair of stations, so a price can differ from the curve. The curve is fitted to 242 NS prices of October and December 2026 by the length of the shortest route over the tracks."
-length = "shortest_track"
-curve = [
-    { kilometres = 0, price = 3.00 },
-    { kilometres = 4, price = 3.00 },
-    { kilometres = 8, price = 3.01 },
-    { kilometres = 12, price = 4.02 },
-    { kilometres = 16, price = 4.90 },
-    { kilometres = 20, price = 5.88 },
-    { kilometres = 24, price = 6.70 },
-    { kilometres = 28, price = 7.59 },
-    { kilometres = 32, price = 8.25 },
-    { kilometres = 36, price = 9.51 },
-    { kilometres = 40, price = 10.21 },
-    { kilometres = 44, price = 11.20 },
-    { kilometres = 48, price = 11.81 },
-    { kilometres = 52, price = 13.25 },
-    { kilometres = 56, price = 13.71 },
-    { kilometres = 60, price = 14.53 },
-    { kilometres = 68, price = 16.51 },
-    { kilometres = 76, price = 18.62 },
-    { kilometres = 84, price = 19.57 },
-    { kilometres = 92, price = 21.63 },
-    { kilometres = 100, price = 22.77 },
-    { kilometres = 108, price = 24.13 },
-    { kilometres = 116, price = 25.48 },
-    { kilometres = 124, price = 26.35 },
-    { kilometres = 132, price = 26.99 },
-    { kilometres = 140, price = 27.61 },
-    { kilometres = 155, price = 29.48 },
-    { kilometres = 170, price = 31.29 },
-    { kilometres = 185, price = 32.05 },
-    { kilometres = 200, price = 33.11 },
-    { kilometres = 215, price = 33.31 },
-    { kilometres = 230, price = 33.31 },
-    { kilometres = 245, price = 33.31 },
-]

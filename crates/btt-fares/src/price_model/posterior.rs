@@ -1,7 +1,7 @@
 //! A Bayesian linear regression with a normal prior that learns from one observation at a time
 //! and forgets old observations by decaying towards its prior.
 
-use nalgebra::{Cholesky, DMatrix, DVector};
+use nalgebra::{Cholesky, DMatrix, DMatrixView, DVector};
 
 /// A sparse feature vector as pairs of a feature index and its value.
 pub(crate) type SparseFeatures = [(usize, f64)];
@@ -44,24 +44,33 @@ impl Posterior {
         self.mean.len()
     }
 
-    /// Adds a weight with its prior and returns its index.
+    /// Adds weights with the mean and the standard deviation of their priors. The index of the
+    /// first one is the number of weights before the call.
     ///
-    /// No observation has involved the new weight yet, so its posterior is its prior and it has
-    /// no correlation with the other weights.
-    pub(crate) fn add_weight(&mut self, mean: f64, standard_deviation: f64) -> usize {
-        let index = self.len();
-        let size = index + 1;
-        let precision = 1.0 / (standard_deviation * standard_deviation);
-        self.prior_mean.resize_vertically_mut(size, mean);
-        self.prior_precision.resize_vertically_mut(size, precision);
+    /// No observation has involved the new weights yet, so their posterior is their prior and
+    /// they have no correlation with the other weights. Each call copies both matrices, so one
+    /// call with many weights is cheaper than many calls.
+    pub(crate) fn add_weights(&mut self, priors: &[(f64, f64)]) {
+        if priors.is_empty() {
+            return;
+        }
+        let first_index = self.len();
+        let size = first_index + priors.len();
+        self.prior_mean.resize_vertically_mut(size, 0.0);
+        self.prior_precision.resize_vertically_mut(size, 0.0);
+        self.information.resize_vertically_mut(size, 0.0);
+        self.mean.resize_vertically_mut(size, 0.0);
         self.precision.resize_mut(size, size, 0.0);
-        self.precision[(index, index)] = precision;
-        self.information
-            .resize_vertically_mut(size, precision * mean);
-        self.mean.resize_vertically_mut(size, mean);
         self.covariance.resize_mut(size, size, 0.0);
-        self.covariance[(index, index)] = 1.0 / precision;
-        index
+        for (index, &(mean, standard_deviation)) in (first_index..).zip(priors) {
+            let precision = 1.0 / (standard_deviation * standard_deviation);
+            self.prior_mean[index] = mean;
+            self.prior_precision[index] = precision;
+            self.information[index] = precision * mean;
+            self.mean[index] = mean;
+            self.precision[(index, index)] = precision;
+            self.covariance[(index, index)] = 1.0 / precision;
+        }
     }
 
     /// Returns the mean `xᵀ μ` and the variance `xᵀ Σ x` of the prediction for a feature vector.
@@ -102,19 +111,24 @@ impl Posterior {
         let denominator = noise_variance + variance;
         self.mean
             .axpy((y - predicted) / denominator, &covariance_column, 1.0);
-        self.covariance.ger(
-            -1.0 / denominator,
-            &covariance_column,
-            &covariance_column,
-            1.0,
-        );
+        // A weight that has no correlation with the features has a zero in the column, and its
+        // covariances stay as they are.
+        for (index, &value) in covariance_column.iter().enumerate() {
+            if value != 0.0 {
+                self.covariance.column_mut(index).axpy(
+                    -value / denominator,
+                    &covariance_column,
+                    1.0,
+                );
+            }
+        }
     }
 
     /// Moves the posterior towards the prior, keeping `data_weight` of what the observations
     /// added, and recomputes the mean and the covariance from the precision.
     ///
-    /// Moving towards the prior adds a full-rank term to the precision, so this takes a
-    /// Cholesky factorization. It also clears the rounding errors that the rank-one updates of
+    /// Moving towards the prior adds a full-rank term to the precision, so this inverts the whole
+    /// matrix. The inversion also clears the rounding errors that the rank-one updates of
     /// the covariance collect.
     pub(crate) fn decay(&mut self, data_weight: f64) {
         let prior_weight = 1.0 - data_weight;
@@ -130,13 +144,50 @@ impl Posterior {
 
     /// Recomputes the mean and the covariance from the precision and the information.
     pub(crate) fn refactor(&mut self) {
-        // The prior keeps the precision positive definite, so the factorization only fails on
-        // a matrix that rounding has broken, and then the current mean and covariance stay.
-        if let Some(factor) = Cholesky::new(self.precision.clone()) {
-            self.mean = factor.solve(&self.information);
-            self.covariance = factor.inverse();
+        // The prior keeps the precision positive definite, so the inversion only fails on a
+        // matrix that rounding has broken, and then the current mean and covariance stay.
+        if let Some(covariance) = inverse(self.precision.as_view()) {
+            self.mean = &covariance * &self.information;
+            self.covariance = covariance;
         }
     }
+}
+
+/// The number of rows up to which `inverse` uses a Cholesky factorization.
+const LARGEST_FACTORED_SIZE: usize = 48;
+
+/// Returns the inverse of a symmetric positive definite matrix, or nothing when the matrix is not
+/// positive definite.
+///
+/// This is the block inversion with the Schur complement. Nearly all of its work is in matrix
+/// products, which `nalgebra` computes several times faster than a triangular solve.
+fn inverse(matrix: DMatrixView<'_, f64>) -> Option<DMatrix<f64>> {
+    let size = matrix.nrows();
+    if size <= LARGEST_FACTORED_SIZE {
+        return Cholesky::new(matrix.clone_owned()).map(|factor| factor.inverse());
+    }
+    let first = size / 2;
+    let second = size - first;
+    let first_inverse = inverse(matrix.view((0, 0), (first, first)).as_view())?;
+    let coupling = matrix.view((0, first), (first, second));
+    let projection = &first_inverse * coupling;
+    let complement = matrix.view((first, first), (second, second)) - coupling.tr_mul(&projection);
+    let second_inverse = inverse(complement.as_view())?;
+    let corner = -(&projection * &second_inverse);
+    let mut result = DMatrix::zeros(size, size);
+    result
+        .view_mut((0, 0), (first, first))
+        .copy_from(&(first_inverse - &corner * projection.transpose()));
+    result
+        .view_mut((0, first), (first, second))
+        .copy_from(&corner);
+    result
+        .view_mut((first, 0), (second, first))
+        .copy_from(&corner.transpose());
+    result
+        .view_mut((first, first), (second, second))
+        .copy_from(&second_inverse);
+    Some(result)
 }
 
 #[cfg(test)]
@@ -147,8 +198,8 @@ mod tests {
     #[test]
     fn many_observations_find_the_least_squares_line() {
         let mut posterior = Posterior::new();
-        let intercept = posterior.add_weight(0.0, 100.0);
-        let slope = posterior.add_weight(0.0, 100.0);
+        let (intercept, slope) = (0, 1);
+        posterior.add_weights(&[(0.0, 100.0); 2]);
         for step in 0..20 {
             let t = f64::from(step) / 4.0;
             posterior.observe(&[(intercept, 1.0), (slope, t)], 2.0 + 3.0 * t, 0.01);
@@ -160,8 +211,8 @@ mod tests {
     #[test]
     fn the_updated_covariance_matches_the_inverse_of_the_precision() {
         let mut posterior = Posterior::new();
-        let first = posterior.add_weight(1.0, 0.5);
-        let second = posterior.add_weight(-1.0, 0.3);
+        let (first, second) = (0, 1);
+        posterior.add_weights(&[(1.0, 0.5), (-1.0, 0.3)]);
         posterior.observe(&[(first, 1.0), (second, 2.0)], 0.4, 0.09);
         posterior.observe(&[(first, 1.0)], 1.5, 0.09);
         let updated_mean = posterior.mean.clone();
@@ -174,7 +225,8 @@ mod tests {
     #[test]
     fn a_full_decay_returns_to_the_prior() {
         let mut posterior = Posterior::new();
-        let weight = posterior.add_weight(1.0, 0.5);
+        let weight = 0;
+        posterior.add_weights(&[(1.0, 0.5)]);
         posterior.observe(&[(weight, 1.0)], 3.0, 0.01);
         assert!(posterior.mean[weight] > 2.5);
         posterior.decay(0.0);
@@ -185,13 +237,36 @@ mod tests {
     #[test]
     fn a_new_weight_keeps_the_others_as_they_are() {
         let mut posterior = Posterior::new();
-        let first = posterior.add_weight(0.0, 1.0);
+        let (first, second) = (0, 1);
+        posterior.add_weights(&[(0.0, 1.0)]);
         posterior.observe(&[(first, 1.0)], 2.0, 0.5);
         let mean = posterior.mean[first];
-        let second = posterior.add_weight(5.0, 2.0);
+        posterior.add_weights(&[(5.0, 2.0)]);
         assert!((posterior.mean[first] - mean).abs() < 1e-12);
         assert!((posterior.mean[second] - 5.0).abs() < 1e-12);
         assert!(posterior.covariance[(first, second)].abs() < 1e-12);
         assert!((posterior.covariance[(second, second)] - 4.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn the_inverse_of_a_large_matrix_matches_its_factorization() {
+        // An odd size above two block divisions, with a value outside the diagonal in each row.
+        let size = 4 * LARGEST_FACTORED_SIZE + 3;
+        let matrix = DMatrix::from_fn(size, size, |row, column| {
+            // The indices are small, so the conversion is exact.
+            #[expect(clippy::cast_precision_loss)]
+            let distance = row.abs_diff(column) as f64;
+            0.8_f64.powf(distance) + if row == column { 1.0 } else { 0.0 }
+        });
+        let result = inverse(matrix.as_view()).unwrap();
+        let expected = Cholesky::new(matrix).unwrap().inverse();
+        assert!((result - expected).amax() < 1e-10);
+    }
+
+    #[test]
+    fn a_matrix_that_is_not_positive_definite_has_no_inverse() {
+        let mut matrix = DMatrix::<f64>::identity(100, 100);
+        matrix[(70, 70)] = -1.0;
+        assert!(inverse(matrix.as_view()).is_none());
     }
 }

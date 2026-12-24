@@ -1,12 +1,13 @@
 //! Compares kinds of model for the ticket price, by cross-validation on a file of live prices.
 //!
 //! The reference is the shipped kind of model, a Bayesian ridge regression on the log price with
-//! one-hot terms, fitted in one batch. The others add a learner for what the terms miss:
-//! gradient boosted trees on the residuals of the regression, a Gaussian process on those
-//! residuals, and trees on their own. The residuals that the learners are trained on come from an
-//! inner cross-validation, so they are as large as the residuals on prices the regression has not
-//! seen. The observations are split into five folds by a hash of their route, so a route is never
-//! in the training and the test part at once.
+//! one-hot terms, fitted in one batch. The others add a learner for what the terms miss: gradient
+//! boosted trees on the residuals of the regression, a Gaussian process on those residuals, and
+//! trees on their own. The residuals that the learners are trained on come from an inner
+//! cross-validation, so they are as large as the residuals on prices the regression has not seen.
+//! The observations are split into five folds by a hash of their route, so a direction of a route
+//! is never in the training and the test part at once. The other direction can be in the training
+//! part.
 //!
 //! Run `cargo run --release -p btt-fares --example price_model_families -- <prices.jsonl>`.
 

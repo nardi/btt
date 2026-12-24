@@ -2,8 +2,10 @@
 
 use btt_model::{EuroRange, Journey, LegPlanStation};
 
-use btt_timetable::RaptorRouteIndex;
+use btt_timetable::{BundleStationIndex, RaptorRouteIndex};
 use smol_str::SmolStr;
+
+use crate::track_graph::TrackGraph;
 
 /// Which tickets a leg is searched with: single tickets, or the travel days of a pass. A pass
 /// covers a ride for nothing but what it charges on top, such as a reservation, and a ride
@@ -56,10 +58,11 @@ pub trait JourneyPricer: Send + Sync + 'static {
         None
     }
 
-    /// Returns the prices of the classes of rides the planner searches over, or `None` when
-    /// the planner should search without prices. The rows come from the same model that
-    /// prices tickets, and are a snapshot: what the model learns later does not change them.
-    fn price_table(&self, classes: &[RidePriceClass]) -> Option<RidePriceTable>;
+    /// Returns the price curves of the classes of rides the planner searches over, one for each
+    /// request in the order of the requests. Returns `None` when the planner should search
+    /// without prices. The curves come from the same model that prices tickets, and are a
+    /// snapshot: what the model learns later does not change them.
+    fn price_curves(&self, requests: &[RidePriceCurveRequest]) -> Option<Vec<RidePriceCurve>>;
 
     /// Returns what rides of the classes cost on the days of a pass, or `None` when no pass
     /// covers any of them. The rows follow the same rules the ticket optimizer applies to a
@@ -79,12 +82,12 @@ impl JourneyPricer for NoPrice {
         None
     }
 
-    fn price_table(&self, _: &[RidePriceClass]) -> Option<RidePriceTable> {
+    fn price_curves(&self, _: &[RidePriceCurveRequest]) -> Option<Vec<RidePriceCurve>> {
         None
     }
 }
 
-/// A class of rides that share one price row: their operator, their category, whether their
+/// A class of rides that share one price curve: their operator, their category, whether their
 /// trains have berths and the time zone of the station they board at, which says the country.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RidePriceClass {
@@ -98,52 +101,57 @@ pub struct RidePriceClass {
     pub time_zone: SmolStr,
 }
 
-/// The log price of the rides of one class, as the search computes it. The price of a ride of
-/// `kilometres` is `exp(constant + distance·u + curve·u² + base·b)`, where `u` is the log of
-/// the kilometres over the reference distance and `b` fades with the distance the way the
-/// price model's base term does.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct RidePriceRow {
-    /// The log price at the reference distance, with every offset of the class.
-    pub constant: f32,
-    /// The coefficient of the log distance, the sum of every slope of the class.
-    pub distance: f32,
-    /// The coefficient of the squared log distance.
-    pub curve: f32,
-    /// The coefficient of the base term, which stands in for a base fare.
-    pub base: f32,
-    /// The kilometres the country's tariff shifts the distance by.
-    pub shift: f32,
+/// A class of rides and the distance up to which the search needs its prices.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RidePriceCurveRequest {
+    /// The class of the rides.
+    pub class: RidePriceClass,
+    /// The longest distance the search prices, in whole kilometres.
+    pub longest_kilometres: u32,
 }
 
-/// The price rows of the classes of rides of one bundle, built once from the model that
-/// prices tickets.
-#[derive(Debug, Clone, Default)]
-pub struct RidePriceTable {
-    /// One row per class, in the order the classes were given.
-    pub rows: Vec<RidePriceRow>,
-    /// The distance the log price divides by, in kilometres.
-    pub reference_kilometres: f32,
+/// The prices of the rides of one class by distance.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RidePriceCurve {
+    /// The price in euro cents at each whole number of kilometres, from zero kilometres on.
+    /// The curve has at least two prices.
+    cents: Vec<u32>,
 }
 
-/// The prices the search adds to the cost of a ride: the row of each class of ride, the class
+impl RidePriceCurve {
+    /// Creates the curve of a function that returns the price in euros at a distance in
+    /// kilometres. A price that is not a number counts as zero, and a price above
+    /// `MAXIMUM_CURVE_CENTS` counts as `MAXIMUM_CURVE_CENTS`.
+    pub fn new(longest_kilometres: u32, price_euro: impl Fn(f64) -> f64) -> Self {
+        let cents = (0..=longest_kilometres.max(1))
+            .map(|kilometre| {
+                let cents = (price_euro(f64::from(kilometre)) * 100.0).round();
+                // The cast maps a value that is not a number and a negative value to zero.
+                #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let cents = cents as u32;
+                cents.min(MAXIMUM_CURVE_CENTS)
+            })
+            .collect();
+        Self { cents }
+    }
+}
+
+/// The prices the search adds to the cost of a ride: the price curve of each class of ride, the class
 /// of each boarding position, the distance between the stops of each route and the operator of
 /// each route. Built once when the bundle loads, so the search reads flat arrays.
 #[derive(Debug, Clone, Default)]
 pub struct RidePrices {
     /// Where each route's boarding positions start in `row_of_boarding` and `stop_distances`.
     route_offsets: Vec<u32>,
-    /// The row of each boarding position of each route, or `NO_ROW` when the ride has no
-    /// price.
+    /// The class of each boarding position of each route, which is the row of its price curve, or
+    /// `NO_ROW` when the ride has no price.
     row_of_boarding: Vec<u16>,
     /// The distance from the first stop to each stop of each route, in units of 100 metres.
     stop_distances: Vec<u16>,
     /// The operator of each route, as an index into the classes, for rides that continue a
     /// ticket run.
     operator_of_route: Vec<u16>,
-    /// One row per class of ride.
-    rows: Vec<RidePriceRow>,
-    /// What rides of each class cost on the days of a pass, in the same order as the rows.
+    /// What rides of each class cost on the days of a pass, in the order of the classes.
     pass_rows: Vec<RidePassRow>,
     /// The time zone of each class, as an index into the zones of `utc_offset_minutes`.
     zone_of_row: Vec<u16>,
@@ -152,14 +160,13 @@ pub struct RidePrices {
     utc_offset_minutes: Vec<i16>,
     /// Number of days the bundle runs, which is the stride of `utc_offset_minutes`.
     validity_days: u16,
-    /// The distance the log price divides by, in kilometres.
-    reference_kilometres: f32,
     /// Where the prices of each row start in `curve_cents`, with one more entry for the end.
     curve_start: Vec<u32>,
     /// The price of a ride of a whole number of kilometres in euro cents, for each row from
-    /// zero kilometres on. A row covers twice its longest route, which holds a ride that
-    /// continues a run. The search looks prices up here, because the formula costs a logarithm
-    /// and an exponential and the search asks for millions of prices.
+    /// zero kilometres on. A row covers its longest route after the longest route of its
+    /// operator, which is the longest run that a ride can continue. The search looks prices up
+    /// here, because the price model costs several logarithms and an exponential per price and
+    /// the search needs millions of prices.
     curve_cents: Vec<u32>,
 }
 
@@ -197,61 +204,79 @@ fn zone_index(zones: &mut Vec<SmolStr>, time_zone: &SmolStr) -> Option<u16> {
     u16::try_from(position).ok()
 }
 
-/// Returns the price of a ride of a distance in whole euro cents, from the formula.
-fn exact_cents(row: RidePriceRow, reference_kilometres: f32, kilometres: f64) -> u32 {
-    // Prices stay far below the range of `u32` cents, and a price that is not a number counts
-    // as nothing.
-    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let cents = unrounded_cents(row, reference_kilometres, kilometres).round() as u32;
-    cents.min(MAXIMUM_CURVE_CENTS)
-}
-
-/// Returns the curves of the rows, as where each row's prices start and the prices. A row's
-/// curve reaches twice its longest route, in whole kilometres and one more, so that a price
-/// between two kilometres always has both of them.
-fn price_curves(
-    rows: &[RidePriceRow],
-    reference_kilometres: f32,
-    longest_units_of_row: &[u32],
-) -> (Vec<u32>, Vec<u32>) {
-    let mut starts = Vec::with_capacity(rows.len() + 1);
-    let mut cents = Vec::new();
-    for (index, &row) in rows.iter().enumerate() {
+/// Returns the prices of all curves in one list, with where the prices of each curve start and
+/// one more entry for the end.
+fn joined_curves(curves: &[RidePriceCurve]) -> (Vec<u32>, Vec<u32>) {
+    let mut starts = Vec::with_capacity(curves.len() + 1);
+    let mut cents = Vec::with_capacity(curves.iter().map(|curve| curve.cents.len()).sum());
+    for curve in curves {
         starts.push(u32::try_from(cents.len()).unwrap_or(u32::MAX));
-        let longest_units = longest_units_of_row.get(index).copied().unwrap_or(0);
-        let kilometres = (2 * longest_units).div_ceil(10) + 1;
-        cents.extend(
-            (0..=kilometres)
-                .map(|kilometre| exact_cents(row, reference_kilometres, f64::from(kilometre))),
-        );
+        cents.extend_from_slice(&curve.cents);
     }
     starts.push(u32::try_from(cents.len()).unwrap_or(u32::MAX));
     (starts, cents)
 }
 
-/// Returns the price of a ride of a distance in euro cents, before it is rounded.
-fn unrounded_cents(row: RidePriceRow, reference_kilometres: f32, kilometres: f64) -> f64 {
-    let shift = f64::from(row.shift);
-    let distance = ((kilometres + shift) / (f64::from(reference_kilometres) + shift)).ln();
-    let base = 10.0 / (kilometres + 5.0);
-    let log_price = f64::from(row.constant)
-        + f64::from(row.distance) * distance
-        + f64::from(row.curve) * distance * distance
-        + f64::from(row.base) * base;
-    log_price.exp() * 100.0
+/// Returns the length of the track between two stations that follow each other on a train, or
+/// the length of the straight line when the bundle has no track length, in units of 100 metres.
+fn hop_units(
+    bundle: &btt_timetable::LoadedTimetableBundle,
+    track_graph: &TrackGraph,
+    from: BundleStationIndex,
+    to: BundleStationIndex,
+) -> u32 {
+    if let Some(metres) = track_graph.edge_metres(from, to) {
+        return (metres + 50) / 100;
+    }
+    let metres = bundle
+        .station_coordinates(from)
+        .haversine_distance_meters(bundle.station_coordinates(to));
+    // The distance is far below the range of `u32` hundreds of metres.
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let hundreds = (metres / 100.0).round() as u32;
+    hundreds
+}
+
+/// Returns the price curves of the classes. Each curve reaches the longest route of its class
+/// after the longest route of any class of the same operator, and one kilometre more, so that a
+/// price between two whole kilometres has both of them.
+fn curves_of(
+    pricer: &impl JourneyPricer,
+    classes: &[RidePriceClass],
+    longest_units_of_row: &[u32],
+) -> Option<Vec<RidePriceCurve>> {
+    let mut longest_of_operator: rustc_hash::FxHashMap<&str, u32> =
+        rustc_hash::FxHashMap::default();
+    for (class, &units) in classes.iter().zip(longest_units_of_row) {
+        let longest = longest_of_operator.entry(&class.operator).or_default();
+        *longest = (*longest).max(units);
+    }
+    let requests: Vec<RidePriceCurveRequest> = classes
+        .iter()
+        .zip(longest_units_of_row)
+        .map(|(class, &units)| RidePriceCurveRequest {
+            class: class.clone(),
+            longest_kilometres: (units + longest_of_operator[class.operator.as_str()]).div_ceil(10)
+                + 1,
+        })
+        .collect();
+    pricer.price_curves(&requests)
 }
 
 impl RidePrices {
     /// Builds the prices of all rides of a bundle: the classes of its routes' boarding
-    /// positions, filled with the rows the pricer gives. Returns `None` when the pricer knows
+    /// positions, with the price curves the pricer gives. Returns `None` when the pricer knows
     /// no prices, in which case the search runs without them.
     ///
-    /// The distances are straight lines between consecutive stops, which matches how tickets
-    /// are priced closely enough for a search that the ranking corrects.
-    pub fn build(
+    /// A distance follows the stops of the route, along the track where the bundle has track
+    /// lengths and in straight lines elsewhere. The price of a ticket uses the shortest route
+    /// between the ends of the run. The two can differ when the train makes a detour, and the
+    /// ranking corrects the difference with the price of the ticket.
+    pub(crate) fn build(
         bundle: &btt_timetable::LoadedTimetableBundle,
         operators: &crate::operators::OperatorTable,
         routes_with_berths: &[bool],
+        track_graph: &TrackGraph,
         pricer: &impl JourneyPricer,
     ) -> Option<Self> {
         let mut route_offsets: Vec<u32> = Vec::with_capacity(bundle.route_count());
@@ -292,13 +317,7 @@ impl RidePrices {
             for position in 0..route.stop_count {
                 let station = bundle.pattern_stop(&route, position).station();
                 if let Some(previous) = previous_station.replace(station) {
-                    let metres = bundle
-                        .station_coordinates(previous)
-                        .haversine_distance_meters(bundle.station_coordinates(station));
-                    // The distance is far below the range of `u32` hundreds of metres.
-                    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                    let hundreds = (metres / 100.0).round() as u32;
-                    units = units.saturating_add(hundreds);
+                    units = units.saturating_add(hop_units(bundle, track_graph, previous, station));
                 }
                 stop_distances.push(u16::try_from(units).unwrap_or(u16::MAX));
                 // An operator the app cannot name gets no price and no price term.
@@ -334,12 +353,8 @@ impl RidePrices {
                 *longest = (*longest).max(units);
             }
         }
-        let table = pricer.price_table(&classes)?;
-        let (curve_start, curve_cents) = price_curves(
-            &table.rows,
-            table.reference_kilometres,
-            &longest_units_of_row,
-        );
+        let curves = curves_of(pricer, &classes, &longest_units_of_row)?;
+        let (curve_start, curve_cents) = joined_curves(&curves);
         let pass_rows = pass_rows_of(pricer, &classes);
         let validity_days = bundle.validity_days();
         Some(Self {
@@ -347,12 +362,10 @@ impl RidePrices {
             row_of_boarding,
             stop_distances,
             operator_of_route,
-            rows: table.rows,
             pass_rows,
             zone_of_row,
             utc_offset_minutes: utc_offsets(&zones, bundle.validity_start(), validity_days),
             validity_days,
-            reference_kilometres: table.reference_kilometres,
             curve_start,
             curve_cents,
         })
@@ -410,25 +423,20 @@ impl RidePrices {
         to.saturating_sub(from)
     }
 
-    /// Returns the price of a distance in whole euro cents, rounded the way the plan shows
-    /// prices. The curve of the row gives it between two whole kilometres, which differs from
-    /// the formula by less than a cent for any ride long enough to matter, and a distance past
-    /// the curve takes the formula.
+    /// Returns the price of a distance in whole euro cents, interpolated between two whole
+    /// kilometres. A distance past the curve has the last price of the curve. That does not
+    /// occur for a run of at most two rides, because the curve is long enough for them.
     fn price_cents(&self, row_index: usize, distance_units: u32) -> u32 {
         let start = self.curve_start[row_index] as usize;
-        let end = self.curve_start[row_index + 1] as usize;
+        let curve = &self.curve_cents[start..self.curve_start[row_index + 1] as usize];
         let whole_kilometres = (distance_units / 10) as usize;
-        if start + whole_kilometres + 1 < end {
-            let low = self.curve_cents[start + whole_kilometres];
-            let high = self.curve_cents[start + whole_kilometres + 1];
-            let tenths = distance_units % 10;
-            return (low * (10 - tenths) + high * tenths + 5) / 10;
+        match curve.get(whole_kilometres..whole_kilometres + 2) {
+            Some(&[low, high]) => {
+                let tenths = distance_units % 10;
+                (low * (10 - tenths) + high * tenths + 5) / 10
+            }
+            _ => curve.last().copied().unwrap_or(0),
         }
-        exact_cents(
-            self.rows[row_index],
-            self.reference_kilometres,
-            f64::from(distance_units) / 10.0,
-        )
     }
 
     /// Returns the price of a ride in whole euro cents, charged as the extra over the ride
@@ -557,30 +565,23 @@ fn utc_offsets(
 mod tests {
     use super::*;
 
-    /// Returns the row of a ride whose price grows with the distance, at a price of
-    /// `e^constant` euro for a ride of the reference distance.
-    fn row(constant: f32) -> RidePriceRow {
-        RidePriceRow {
-            constant,
-            distance: 0.7,
-            curve: 0.0,
-            base: 0.0,
-            shift: 10.0,
-        }
+    /// Returns a curve of 300 kilometres whose price increases with the distance, at a price of
+    /// `reference_euro` for a ride of 100 kilometres.
+    fn curve(reference_euro: f64) -> RidePriceCurve {
+        RidePriceCurve::new(301, |kilometres| {
+            reference_euro * ((kilometres + 10.0) / 110.0).powf(0.7)
+        })
     }
 
     /// The prices of one route of four stops, 50 kilometres apart. The first two stops are in
     /// an expensive class and the last two in a cheap one, like a route that crosses a border.
     fn border_prices() -> RidePrices {
-        let rows = vec![row(3.0), row(1.0)];
-        // The route is 150 kilometres long, which is 1500 units of 100 metres.
-        let (curve_start, curve_cents) = price_curves(&rows, 100.0, &[1500, 1500]);
+        let (curve_start, curve_cents) = joined_curves(&[curve(20.0), curve(3.0)]);
         RidePrices {
             route_offsets: vec![0],
             row_of_boarding: vec![0, 0, 1, 1],
             stop_distances: vec![0, 500, 1000, 1500],
             operator_of_route: vec![0],
-            rows,
             pass_rows: vec![
                 RidePassRow {
                     takes: true,
@@ -594,7 +595,6 @@ mod tests {
             zone_of_row: vec![0, 0],
             utc_offset_minutes: vec![0],
             validity_days: 1,
-            reference_kilometres: 100.0,
             curve_start,
             curve_cents,
         }
@@ -646,29 +646,61 @@ mod tests {
     }
 
     #[test]
-    fn the_curve_agrees_with_the_formula_to_a_cent() {
+    fn a_price_between_two_kilometres_is_interpolated() {
         let prices = border_prices();
-        for row_index in 0..2 {
-            for units in (50..=3000).step_by(7) {
-                let row = prices.rows[row_index];
-                let exact = exact_cents(row, 100.0, f64::from(units) / 10.0);
-                let looked_up = prices.price_cents(row_index, units);
-                assert!(
-                    looked_up.abs_diff(exact) <= 1,
-                    "row {row_index} at {units} units: {looked_up} against {exact}"
-                );
-            }
+        let (low, high) = (prices.price_cents(0, 500), prices.price_cents(0, 510));
+        assert!(low < high);
+        assert_eq!(prices.price_cents(0, 505), (low + high).div_ceil(2));
+    }
+
+    #[test]
+    fn a_curve_limits_prices_that_are_too_high_or_not_a_number() {
+        let curve = RidePriceCurve::new(2, |kilometres| match kilometres {
+            kilometres if kilometres < 0.5 => f64::NAN,
+            kilometres if kilometres < 1.5 => 12.344,
+            _ => f64::INFINITY,
+        });
+        assert_eq!(curve.cents, [0, 1234, MAXIMUM_CURVE_CENTS]);
+    }
+
+    #[test]
+    fn a_distance_past_the_curve_has_the_last_price() {
+        let prices = border_prices();
+        assert_eq!(prices.price_cents(0, 5000), prices.price_cents(0, 3010));
+    }
+
+    /// A pricer that returns the longest distance of each request as the price in euro cents.
+    struct LongestDistancePricer;
+
+    impl JourneyPricer for LongestDistancePricer {
+        fn journey_price(&self, _: &Journey, _: &[LegPlanStation]) -> Option<EuroRange> {
+            None
+        }
+
+        fn price_curves(&self, requests: &[RidePriceCurveRequest]) -> Option<Vec<RidePriceCurve>> {
+            Some(
+                requests
+                    .iter()
+                    .map(|request| {
+                        RidePriceCurve::new(1, |_| f64::from(request.longest_kilometres) / 100.0)
+                    })
+                    .collect(),
+            )
         }
     }
 
     #[test]
-    fn a_distance_past_the_curve_takes_the_formula() {
-        let prices = border_prices();
-        // The curve reaches twice the longest route, which is 300 kilometres.
-        let units = 5000;
-        assert_eq!(
-            prices.price_cents(0, units),
-            exact_cents(prices.rows[0], 100.0, 500.0)
-        );
+    fn a_curve_covers_a_ride_after_the_longest_route_of_the_operator() {
+        let class = |operator: &str, category: &str| RidePriceClass {
+            operator: operator.into(),
+            category: category.into(),
+            offers_berths: false,
+            time_zone: "Europe/Amsterdam".into(),
+        };
+        let classes = [class("ns", "SPR"), class("ns", "IC"), class("arriva", "ST")];
+        let curves = curves_of(&LongestDistancePricer, &classes, &[400, 2000, 305]).unwrap();
+        let longest: Vec<u32> = curves.iter().map(|curve| curve.cents[0]).collect();
+        // A stopping train of 40 kilometres can continue an intercity of 200 kilometres.
+        assert_eq!(longest, [241, 401, 62]);
     }
 }

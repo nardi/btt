@@ -2,13 +2,15 @@
 //! the operator, the kind of train and the distance of a run, and learns from every live price
 //! the app sees.
 //!
-//! The model is a Bayesian linear regression on the log price with one-hot features. The log
-//! price is a level per country, an offset per operator and a shape that all countries share.
-//! A run with a fixed fare takes the last live price of its route or the price of a length tariff
-//! instead, when one of them is known.
+//! The model has a prior and a learned part. The prior of a run is the published length tariff of
+//! its operator, or price levels per country, operator and kind of train when no length tariff
+//! covers the run. The learned part is a Bayesian linear regression on the log price. It corrects
+//! both priors with the same update for every live price, from the seed or from the app. A run
+//! with a fixed fare takes the last live price of its route instead, when one is known.
 //! `docs/price-model.md` describes the model and the reasons for its form.
 
 mod config;
+pub(crate) mod distance_knots;
 mod posterior;
 
 use std::collections::HashMap;
@@ -17,19 +19,25 @@ use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use btt_model::{
     EuroCents, FareKind, Price, PriceKind, PriceObservation, PriceSource, RideTrackLength,
 };
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate};
 use smol_str::SmolStr;
 
 use crate::FareDataError;
 use crate::price_book::{RideFacts, TicketPriceSource};
+use crate::price_table::{PriceRow, RouteClass, RowPrior};
 use crate::tariff::{LengthTariff, length_tariffs_from_toml};
 use config::ModelConfig;
 pub use config::{PricingClass, TrainKind};
+use distance_knots::{KNOT_COUNT, knot_values};
 use posterior::Posterior;
 
 /// Live prices below this many euro are left out, because their logarithm says nothing about
 /// a fare, such as the zero of free travel.
 const LOWEST_OBSERVED_EURO: f64 = 0.5;
+
+/// The lowest probability that a live price is at the tariff. It keeps the noise of an update
+/// finite.
+const LOWEST_TARIFF_PROBABILITY: f64 = 1e-9;
 
 /// A term of the regression.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -72,6 +80,37 @@ enum Feature {
     BorderBase,
     /// The border surcharge of one operator.
     BorderOperator(SmolStr),
+    /// The offset of an operator with fixed fares at one knot of the distance.
+    OperatorKnot(SmolStr, usize),
+    /// The change of the fixed fares of an operator from the year before to this year.
+    OperatorYear(SmolStr, i32),
+    /// The correction of the length tariff of an operator at every distance.
+    TariffLevel(SmolStr),
+    /// The correction of the length tariff of an operator at one knot of the distance.
+    TariffKnot(SmolStr, usize),
+    /// The change of the length tariff of an operator from the year before to this year.
+    TariffYear(SmolStr, i32),
+}
+
+/// The prior of the log price of a run. The learned terms correct it with live prices.
+#[derive(Debug, Clone, Copy)]
+enum RunPrior {
+    /// The published price of the length tariff of the operator, for a fixed fare.
+    LengthTariff(TariffPrice),
+    /// The price levels of `price_model.toml` for the country, the operator and the kind of
+    /// train. The levels are the prior means of the terms.
+    PriceLevels,
+}
+
+/// The price of a length tariff for a run.
+#[derive(Debug, Clone, Copy)]
+struct TariffPrice {
+    /// The log of the price in euro.
+    log_price: f64,
+    /// The distance that sets the price, in kilometres.
+    kilometres: f64,
+    /// The year of the first day that the tariff is valid.
+    year: i32,
 }
 
 /// What the model reads from a run of trains.
@@ -85,15 +124,16 @@ struct RunSummary<'a> {
     country: Option<SmolStr>,
     /// The kind with the highest rank among the rides.
     kind: TrainKind,
-    /// The total length of the rides.
+    /// The total distance of the rides, from `RideFacts::model_kilometres`.
     kilometres: f64,
     /// Whether the rides touch more than one country.
     crosses_border: bool,
     /// The pricing class of the longest ride.
     pricing: PricingClass,
-    /// The log of the published price in euro for the distance of the run, when the fare is
-    /// fixed and a length tariff covers the run.
-    tariff_log_price: Option<f64>,
+    /// Where the log price of the run starts from.
+    prior: RunPrior,
+    /// The year of the lookup, which sets the changes of fixed fares that count.
+    year: i32,
     /// The route of the run, when the rides name its end stations.
     route: Option<RouteKey>,
 }
@@ -188,7 +228,8 @@ pub struct PriceEstimate {
 pub enum EstimateBasis {
     /// The terms of the model.
     Terms,
-    /// The price of a length tariff, for a run with a fixed fare.
+    /// The price of a length tariff with the corrections from live prices, for a run with a fixed
+    /// fare.
     LengthTariff,
     /// The last live price of the same route, for a run with a fixed fare.
     LastRoutePrice,
@@ -368,11 +409,18 @@ impl PriceModel {
         self.observation_count
     }
 
+    /// Returns the year of the day that the posterior holds for, or the year of the price levels
+    /// before the first observation.
+    fn current_year(&self) -> i32 {
+        self.current_day
+            .map_or(self.config.price_year, |day| day.year())
+    }
+
     /// Reads what the model needs from a run of rides, or `None` for an empty run.
     fn run_summary<'a>(&self, rides: &[RideFacts<'a>]) -> Option<RunSummary<'a>> {
         let longest = rides
             .iter()
-            .max_by(|a, b| a.distance_kilometres.total_cmp(&b.distance_kilometres))?;
+            .max_by(|a, b| a.model_kilometres().total_cmp(&b.model_kilometres()))?;
         let kind = rides
             .iter()
             .map(|ride| {
@@ -398,13 +446,21 @@ impl PriceModel {
             first_country.map(SmolStr::from)
         };
         let pricing = self.config.pricing_of(longest.operator, longest.category);
-        let kilometres = rides.iter().map(|ride| ride.distance_kilometres).sum();
-        let tariff_log_price = match pricing {
-            PricingClass::Fixed => self.length_tariffs.iter().find_map(|tariff| {
-                let kilometres = tariff.tariff_kilometres(rides)?;
-                Some(tariff.price_euro(kilometres).ln())
-            }),
-            PricingClass::Dynamic => None,
+        let kilometres = rides.iter().map(RideFacts::model_kilometres).sum();
+        let prior = match pricing {
+            PricingClass::Fixed => self
+                .length_tariffs
+                .iter()
+                .find_map(|tariff| {
+                    let kilometres = tariff.tariff_kilometres(rides)?;
+                    Some(RunPrior::LengthTariff(TariffPrice {
+                        log_price: tariff.price_euro(kilometres).ln(),
+                        kilometres,
+                        year: tariff.as_of.year(),
+                    }))
+                })
+                .unwrap_or(RunPrior::PriceLevels),
+            PricingClass::Dynamic => RunPrior::PriceLevels,
         };
         let route = RouteKey::new(
             longest.operator,
@@ -419,7 +475,8 @@ impl PriceModel {
             kilometres,
             crosses_border,
             pricing,
-            tariff_log_price,
+            prior,
+            year: self.current_year(),
             route,
         })
     }
@@ -428,6 +485,7 @@ impl PriceModel {
     fn prior_of(&self, feature: &Feature) -> (f64, f64) {
         let config = &self.config;
         let spread = &config.spread;
+        let corrections = &config.length_tariff;
         // The log price at the reference distance, for a price per kilometre and a shift.
         let level = |euro_per_kilometre: f64, shift: f64| {
             (euro_per_kilometre * (config.reference_kilometres + shift)).ln()
@@ -477,11 +535,42 @@ impl PriceModel {
             Feature::CountryCategory(..) => (0.0, spread.country_category),
             Feature::BorderBase => (0.0, spread.border_base),
             Feature::BorderOperator(_) => (0.0, spread.border_operator),
+            Feature::OperatorKnot(..) => (0.0, spread.operator_knot),
+            Feature::OperatorYear(..) => (0.0, spread.operator_year),
+            Feature::TariffLevel(_) => (0.0, corrections.level),
+            Feature::TariffKnot(..) => (0.0, corrections.knot),
+            Feature::TariffYear(..) => (0.0, corrections.year),
         }
     }
 
-    /// Returns the terms of a run with their values.
+    /// Returns the terms that correct the prior of a run, with their values.
     fn features_of(&self, summary: &RunSummary<'_>) -> Vec<(Feature, f64)> {
+        match &summary.prior {
+            RunPrior::LengthTariff(tariff) => self.tariff_features_of(summary, tariff),
+            RunPrior::PriceLevels => self.level_features_of(summary),
+        }
+    }
+
+    /// Returns the terms that correct the length tariff of an operator, with their values.
+    fn tariff_features_of(
+        &self,
+        summary: &RunSummary<'_>,
+        tariff: &TariffPrice,
+    ) -> Vec<(Feature, f64)> {
+        let operator = SmolStr::from(summary.operator);
+        let mut features = vec![(Feature::TariffLevel(operator.clone()), 1.0)];
+        for (knot, value) in knot_values(tariff.kilometres) {
+            features.push((Feature::TariffKnot(operator.clone(), knot), value));
+        }
+        for year in tariff.year + 1..=summary.year {
+            features.push((Feature::TariffYear(operator.clone(), year), 1.0));
+        }
+        features.retain(|(feature, _)| self.prior_of(feature).1 > 0.0);
+        features
+    }
+
+    /// Returns the terms of the price levels of a run, with their values.
+    fn level_features_of(&self, summary: &RunSummary<'_>) -> Vec<(Feature, f64)> {
         let shift = self.config.shift_kilometres(summary.country.as_deref());
         let distance = ((summary.kilometres.max(0.0) + shift)
             / (self.config.reference_kilometres + shift))
@@ -520,6 +609,14 @@ impl PriceModel {
                 Feature::Category(summary.operator.into(), summary.category.clone()),
                 1.0,
             ));
+        }
+        if summary.pricing == PricingClass::Fixed && !summary.operator.is_empty() {
+            for (knot, value) in knot_values(summary.kilometres) {
+                features.push((Feature::OperatorKnot(summary.operator.into(), knot), value));
+            }
+            for year in self.config.price_year + 1..=summary.year {
+                features.push((Feature::OperatorYear(summary.operator.into(), year), 1.0));
+            }
         }
         if summary.crosses_border {
             features.push((Feature::Border, 1.0));
@@ -571,20 +668,15 @@ impl PriceModel {
     }
 
     /// Estimates the log price of a run without the live prices of other runs, or returns `None`
-    /// for an empty run. The mean is the price of a length tariff, or comes from the weights
-    /// when no length tariff prices the run.
+    /// for an empty run. The mean is the prior of the run with the corrections of the terms.
     fn log_estimate<'a>(&self, rides: &[RideFacts<'a>]) -> Option<LogEstimate<'a>> {
         let summary = self.run_summary(rides)?;
-        if let Some(tariff_log_price) = summary.tariff_log_price {
-            return Some(LogEstimate {
-                mean: tariff_log_price,
-                parameter_variance: 0.0,
-                noise_variance: self.noise_variance(&summary),
-                summary,
-            });
-        }
         let mut known = Vec::new();
-        let mut prior_mean = 0.0;
+        let mut prior_mean = match &summary.prior {
+            RunPrior::LengthTariff(tariff) => tariff.log_price,
+            // The prior means of the terms contain the price levels.
+            RunPrior::PriceLevels => 0.0,
+        };
         let mut prior_variance = 0.0;
         for (feature, value) in self.features_of(&summary) {
             if let Some(&index) = self.feature_indices.get(&feature) {
@@ -631,7 +723,11 @@ impl PriceModel {
         }
         let mut best: Option<(f64, &LiveRun, Vec<SmolStr>)> = None;
         for run in self.live_runs.iter().filter(|run| run.date == date) {
-            let run_kilometres: f64 = run.rides.iter().map(|ride| ride.kilometres).sum();
+            let run_kilometres: f64 = run
+                .rides
+                .iter()
+                .map(|ride| ride.facts().model_kilometres())
+                .sum();
             if run_kilometres <= 0.0 {
                 continue;
             }
@@ -639,7 +735,7 @@ impl PriceModel {
             let mut trains = Vec::new();
             for ride in rides.iter().filter(|ride| !ride.train.is_empty()) {
                 if let Some(other) = run.rides.iter().find(|other| other.train == ride.train) {
-                    overlap += ride.distance_kilometres * other.kilometres;
+                    overlap += ride.model_kilometres() * other.facts().model_kilometres();
                     trains.push(SmolStr::from(ride.train));
                 }
             }
@@ -675,9 +771,8 @@ impl PriceModel {
     /// Estimates the lowest fare of a run, or returns `None` for an empty run.
     ///
     /// The last live price of the same route sets the estimate of a fixed fare. Without such a
-    /// price, a length tariff sets it, when one prices the run. Every other estimate comes from
-    /// the terms. A live price of a run on the same trains and day changes an estimate from a
-    /// length tariff or the terms.
+    /// price, the estimate is the prior of the run with the corrections of the terms. A live price
+    /// of a run on the same trains and day then changes the estimate.
     pub fn estimate(&self, rides: &[RideFacts<'_>]) -> Option<PriceEstimate> {
         let log = self.log_estimate(rides)?;
         let (mean, variance, shared_trains, basis) = if let Some(last_log_price) =
@@ -704,10 +799,9 @@ impl PriceModel {
                 log.mean + shift,
                 variance - noise_reduction,
                 trains,
-                if log.summary.tariff_log_price.is_some() {
-                    EstimateBasis::LengthTariff
-                } else {
-                    EstimateBasis::Terms
+                match log.summary.prior {
+                    RunPrior::LengthTariff(_) => EstimateBasis::LengthTariff,
+                    RunPrior::PriceLevels => EstimateBasis::Terms,
                 },
             )
         };
@@ -737,14 +831,21 @@ impl PriceModel {
     /// Prices a run as a range, or returns `None` for an empty run.
     pub fn price(&self, rides: &[RideFacts<'_>]) -> Option<Price> {
         let estimate = self.estimate(rides)?;
-        let kilometres: f64 = rides.iter().map(|ride| ride.distance_kilometres).sum();
+        let kilometres: f64 = rides.iter().map(RideFacts::model_kilometres).sum();
         let operator = rides
             .iter()
-            .max_by(|a, b| a.distance_kilometres.total_cmp(&b.distance_kilometres))
+            .max_by(|a, b| a.model_kilometres().total_cmp(&b.model_kilometres()))
             .map(|ride| ride.operator)
             .unwrap_or_default();
         let basis = if estimate.basis == EstimateBasis::LengthTariff {
-            "It takes the price of the tariff of the operator for this distance.".to_owned()
+            if estimate.operator_observations > 0 {
+                format!(
+                    "It starts from the published tariff of {operator} and has learned from {}.",
+                    live_price_count_text(estimate.operator_observations)
+                )
+            } else {
+                format!("It starts from the published tariff of {operator}.")
+            }
         } else if estimate.operator_observations > 0 {
             format!(
                 "It has learned from {} of {operator}.",
@@ -789,18 +890,6 @@ impl PriceModel {
         })
     }
 
-    /// Returns the index of a term, adding it at its prior when no observation has involved it.
-    fn index_of(&mut self, feature: Feature) -> usize {
-        if let Some(&index) = self.feature_indices.get(&feature) {
-            return index;
-        }
-        let (mean, standard_deviation) = self.prior_of(&feature);
-        let index = self.posterior.add_weight(mean, standard_deviation);
-        self.observation_counts.push(0);
-        self.feature_indices.insert(feature, index);
-        index
-    }
-
     /// Forgets old observations up to a day: the posterior moves towards the prior by the share
     /// of the half life that passed since the day it holds for. A day before that changes
     /// nothing.
@@ -826,6 +915,93 @@ impl PriceModel {
         self.live_runs.retain(|run| run.date >= day);
     }
 
+    /// Returns the terms with their index in the posterior, and counts one observation for each.
+    /// A term that no observation has involved enters the posterior at its prior.
+    fn indices_of(&mut self, features: Vec<(Feature, f64)>) -> Vec<(usize, f64)> {
+        let mut new_priors = Vec::new();
+        let terms = features
+            .into_iter()
+            .map(|(feature, value)| {
+                let index = if let Some(&index) = self.feature_indices.get(&feature) {
+                    index
+                } else {
+                    let index = self.observation_counts.len();
+                    new_priors.push(self.prior_of(&feature));
+                    self.observation_counts.push(0);
+                    self.feature_indices.insert(feature, index);
+                    index
+                };
+                self.observation_counts[index] += 1;
+                (index, value)
+            })
+            .collect();
+        self.posterior.add_weights(&new_priors);
+        terms
+    }
+
+    /// Updates the terms of the price levels with a log price. Returns the squared residual that
+    /// the noise of the run learns from.
+    fn learn_levels(&mut self, terms: &[(usize, f64)], log_price: f64, noise_variance: f64) -> f64 {
+        let (predicted, parameter_variance) = self.posterior.moments(terms);
+        // The largest squared residual that counts in full.
+        let limit = self.config.outlier_limit.powi(2) * (noise_variance + parameter_variance);
+        let squared_residual = (log_price - predicted).powi(2);
+        // An outlier counts as if its noise were large enough to put it at the limit.
+        let effective_variance = if squared_residual > limit {
+            noise_variance * squared_residual / limit
+        } else {
+            noise_variance
+        };
+        self.posterior.observe(terms, log_price, effective_variance);
+        self.residual_after_update(terms, log_price, effective_variance)
+            .min(limit)
+    }
+
+    /// Updates the corrections of a length tariff with the log of a live price over the price of
+    /// the tariff. Returns the squared residual that the noise of the run learns from.
+    ///
+    /// Not every ticket is at the tariff, because a region can have a fare of its own. The live
+    /// price is at the tariff or is another fare, and its residual gives the probability of each.
+    /// The update multiplies the information of the price by that probability. A price that is far
+    /// from the corrected tariff therefore changes the corrections by almost nothing.
+    fn learn_corrections(
+        &mut self,
+        terms: &[(usize, f64)],
+        log_ratio: f64,
+        group_noise_variance: f64,
+    ) -> f64 {
+        let corrections = &self.config.length_tariff;
+        let noise_variance = corrections.noise.powi(2);
+        let (predicted, parameter_variance) = self.posterior.moments(terms);
+        let squared_residual = (log_ratio - predicted).powi(2);
+        // The density of the residual under a normal distribution, without the constant factor.
+        let density = |variance: f64| (-0.5 * squared_residual / variance).exp() / variance.sqrt();
+        let at_tariff = corrections.tariff_share * density(noise_variance + parameter_variance);
+        let other_fare = (1.0 - corrections.tariff_share) * density(corrections.other_fare.powi(2));
+        let probability = at_tariff / (at_tariff + other_fare);
+        let effective_variance = noise_variance / probability.max(LOWEST_TARIFF_PROBABILITY);
+        self.posterior.observe(terms, log_ratio, effective_variance);
+        let limit = self.config.outlier_limit.powi(2)
+            * group_noise_variance.max(noise_variance + parameter_variance);
+        self.residual_after_update(terms, log_ratio, effective_variance)
+            .min(limit)
+    }
+
+    /// Returns the squared residual of a value after an update with it, which does not contain
+    /// the error of a prior that the data have since corrected. That residual is smaller than the
+    /// noise by the leverage, the share of the observation that the weights took up. The result is
+    /// therefore scaled back up.
+    fn residual_after_update(
+        &self,
+        terms: &[(usize, f64)],
+        value: f64,
+        effective_variance: f64,
+    ) -> f64 {
+        let (updated, updated_variance) = self.posterior.moments(terms);
+        let leverage = (updated_variance / effective_variance).min(0.95);
+        (value - updated).powi(2) / (1.0 - leverage)
+    }
+
     /// Learns from a live price. Returns whether the model used it. It leaves out prices that
     /// are close to zero and runs without rides.
     pub fn observe(&mut self, observation: &PriceObservation) -> bool {
@@ -846,52 +1022,30 @@ impl PriceModel {
         // dynamic fare, so it does not set the price of its route.
         if observation.fare_kind == FareKind::Saver {
             summary.pricing = PricingClass::Dynamic;
-            summary.tariff_log_price = None;
+            summary.prior = RunPrior::PriceLevels;
         }
+        summary.year = observation.looked_up_on.year();
         let groups = noise_groups(&summary);
         let noise_variance = self.noise_variance(&summary);
-        let features = self.features_of(&summary);
         self.advance_to(observation.looked_up_on);
-        let sparse: Vec<(usize, f64)> = features
-            .into_iter()
-            .map(|(feature, value)| (self.index_of(feature), value))
-            .collect();
         let log_price = euro.ln();
-        let (predicted, parameter_variance) = self.posterior.moments(&sparse);
-        let residual = log_price - predicted;
-        // The largest squared residual that counts in full.
-        let limit = self.config.outlier_limit.powi(2) * (noise_variance + parameter_variance);
-        let squared_residual = residual * residual;
-        // An outlier counts as if its noise were large enough to put it at the limit.
-        let effective_variance = if squared_residual > limit {
-            noise_variance * squared_residual / limit
-        } else {
-            noise_variance
-        };
-        // The live price of a run with a length tariff teaches the terms as well, because the rows
-        // of the price table of the search contain the terms and no length tariff.
-        self.posterior
-            .observe(&sparse, log_price, effective_variance);
-        // The noise of a run with a length tariff learns from the residual of its price. The noise
-        // of every other run learns from the residual after the update, which no longer carries the
-        // error of a prior that the data have since corrected. That residual is smaller than the
-        // noise by the share of the observation the weights took up, its leverage, so it is
-        // scaled back up.
-        let noise_part = if let Some(tariff_log_price) = summary.tariff_log_price {
-            let tariff_limit = self.config.outlier_limit.powi(2) * noise_variance;
-            (log_price - tariff_log_price).powi(2).min(tariff_limit)
-        } else {
-            let (updated, updated_variance) = self.posterior.moments(&sparse);
-            let leverage = (updated_variance / effective_variance).min(0.95);
-            ((log_price - updated).powi(2) / (1.0 - leverage)).min(limit)
+        // The live price of a run with a length tariff teaches the levels as well, because
+        // operators without a length tariff share the levels of the country and the kind of train.
+        let levels = self.level_features_of(&summary);
+        let levels = self.indices_of(levels);
+        let level_noise = self.learn_levels(&levels, log_price, noise_variance);
+        let noise_part = match summary.prior {
+            RunPrior::LengthTariff(tariff) => {
+                let corrections = self.tariff_features_of(&summary, &tariff);
+                let corrections = self.indices_of(corrections);
+                self.learn_corrections(&corrections, log_price - tariff.log_price, noise_variance)
+            }
+            RunPrior::PriceLevels => level_noise,
         };
         for group in groups {
             let noise = self.noise.entry(group).or_default();
             noise.squared_residuals += noise_part;
             noise.weight += 1.0;
-        }
-        for &(index, _) in &sparse {
-            self.observation_counts[index] += 1;
         }
         self.observation_count += 1;
         self.keep_live_run(observation, log_price);
@@ -954,7 +1108,7 @@ impl PriceModel {
 
 /// Returns the value of the base fare terms for a distance in kilometres, which is 1 at 5 km
 /// and fades to 0.1 at 95 km.
-fn base_term(kilometres: f64) -> f64 {
+pub(crate) fn base_term(kilometres: f64) -> f64 {
     10.0 / (kilometres.max(0.0) + 5.0)
 }
 
@@ -1098,60 +1252,79 @@ impl PriceModel {
         )
     }
 
-    /// Returns the log price of one class of rides from the posterior mean of the model.
+    /// Returns the prices of one class of rides from the posterior mean of the model.
     ///
-    /// The constant gathers every offset of the class, the distance gathers every slope, and
-    /// the curve and the base hold the terms of an operator's own tariff. The border surcharge
-    /// is left out, because the search prices a ride by the station it boards at.
-    pub fn route_row(
-        &self,
-        operator: &str,
-        category: &str,
-        offers_berths: bool,
-        country: Option<&str>,
-    ) -> crate::price_table::PriceRow {
-        let kind = self.config.kind_of(operator, category, offers_berths);
-        let category: SmolStr = category.to_uppercase().into();
+    /// The row holds the length tariff that covers the class inside its country, or else the sums
+    /// of the levels and the slopes of the class. The border surcharge is left out, because the
+    /// search prices a ride by the station it boards at.
+    pub(crate) fn price_row(&self, class: &RouteClass) -> PriceRow {
+        let pricing = self.pricing_of(&class.operator, &class.category);
+        let tariff = match pricing {
+            PricingClass::Fixed => self.length_tariffs.iter().find(|tariff| {
+                class.country.as_ref() == Some(&tariff.country)
+                    && tariff.covers_trains(&class.operator, &class.category)
+            }),
+            PricingClass::Dynamic => None,
+        };
+        let operator = &class.operator;
+        // The sum of the changes of the fixed fares since the year of the prior.
+        let changes = |first_year: i32, term: fn(SmolStr, i32) -> Feature| -> f64 {
+            (first_year + 1..=self.current_year())
+                .map(|year| self.mean_of(&term(operator.clone(), year)))
+                .sum()
+        };
+        let knots = |term: fn(SmolStr, usize) -> Feature| -> [f64; KNOT_COUNT] {
+            std::array::from_fn(|knot| self.mean_of(&term(operator.clone(), knot)))
+        };
+        if let Some(tariff) = tariff {
+            return PriceRow {
+                constant: self.mean_of(&Feature::TariffLevel(operator.clone()))
+                    + changes(tariff.as_of.year(), Feature::TariffYear),
+                knots: knots(Feature::TariffKnot),
+                prior: RowPrior::LengthTariff(tariff.clone()),
+            };
+        }
+        let kind = self
+            .config
+            .kind_of(operator, &class.category, class.offers_berths);
+        let category: SmolStr = class.category.to_uppercase().into();
         let mut constant = self.mean_of(&Feature::Intercept) + self.mean_of(&Feature::Kind(kind));
         let mut distance = self.mean_of(&Feature::Slope) + self.mean_of(&Feature::KindSlope(kind));
         let mut curve = 0.0;
         let mut base = self.mean_of(&Feature::Base);
-        if let Some(code) = country {
-            constant += self.mean_of(&Feature::Country(code.into()))
-                + self.mean_of(&Feature::CountryKind(code.into(), kind))
-                + self.mean_of(&Feature::CountryCategory(code.into(), category.clone()));
-            distance += self.mean_of(&Feature::CountrySlope(code.into()));
-            curve += self.mean_of(&Feature::CountryCurve(code.into()));
-            base += self.mean_of(&Feature::CountryBase(code.into()));
+        if let Some(code) = &class.country {
+            constant += self.mean_of(&Feature::Country(code.clone()))
+                + self.mean_of(&Feature::CountryKind(code.clone(), kind))
+                + self.mean_of(&Feature::CountryCategory(code.clone(), category.clone()));
+            distance += self.mean_of(&Feature::CountrySlope(code.clone()));
+            curve += self.mean_of(&Feature::CountryCurve(code.clone()));
+            base += self.mean_of(&Feature::CountryBase(code.clone()));
         }
+        let mut operator_knots = [0.0; KNOT_COUNT];
         // The model gives an operator without a name no terms of its own.
         if !operator.is_empty() {
-            constant += self.mean_of(&Feature::Operator(operator.into()))
-                + self.mean_of(&Feature::Category(operator.into(), category));
-            distance += self.mean_of(&Feature::OperatorSlope(operator.into()));
-            curve += self.mean_of(&Feature::OperatorCurve(operator.into()));
-            base += self.mean_of(&Feature::OperatorBase(operator.into()));
+            constant += self.mean_of(&Feature::Operator(operator.clone()))
+                + self.mean_of(&Feature::Category(operator.clone(), category));
+            distance += self.mean_of(&Feature::OperatorSlope(operator.clone()));
+            curve += self.mean_of(&Feature::OperatorCurve(operator.clone()));
+            base += self.mean_of(&Feature::OperatorBase(operator.clone()));
+            if pricing == PricingClass::Fixed {
+                constant += changes(self.config.price_year, Feature::OperatorYear);
+                operator_knots = knots(Feature::OperatorKnot);
+            }
         }
-        crate::price_table::PriceRow {
-            constant: row_f32(constant),
-            distance: row_f32(distance),
-            curve: row_f32(curve),
-            base: row_f32(base),
-            shift: row_f32(self.config.shift_kilometres(country)),
+        PriceRow {
+            constant,
+            knots: operator_knots,
+            prior: RowPrior::PriceLevels {
+                distance,
+                curve,
+                base,
+                shift_kilometres: self.config.shift_kilometres(class.country.as_deref()),
+                reference_kilometres: self.config.reference_kilometres,
+            },
         }
     }
-
-    /// Returns the distance the log price divides by, in kilometres.
-    pub fn reference_kilometres(&self) -> f32 {
-        row_f32(self.config.reference_kilometres)
-    }
-}
-
-/// Narrows a posterior weight to the `f32` the price rows hold. The narrowing loses no
-/// weight that matters, because the model's prices are estimates with a wide range.
-#[expect(clippy::cast_possible_truncation)]
-fn row_f32(value: f64) -> f32 {
-    value as f32
 }
 
 #[cfg(test)]

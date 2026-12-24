@@ -129,6 +129,46 @@ pub(crate) struct Spread {
     /// Of the border surcharge of one operator. A spread of 0 leaves the term out.
     #[serde(default)]
     pub border_operator: f64,
+    /// Of each knot of the distance curve of an operator with fixed fares. A spread of 0 leaves
+    /// the terms out.
+    #[serde(default)]
+    pub operator_knot: f64,
+    /// Of the change of the fixed fares of an operator from one year to the next. A spread of 0
+    /// leaves the terms out.
+    #[serde(default)]
+    pub operator_year: f64,
+}
+
+/// How live prices correct a published length tariff.
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct TariffCorrections {
+    /// Prior standard deviation of the correction of an operator at every distance.
+    pub level: f64,
+    /// Prior standard deviation of the correction of an operator at each knot of the distance.
+    pub knot: f64,
+    /// Prior standard deviation of the change from one year to the next, for the years after the
+    /// year of the tariff.
+    pub year: f64,
+    /// Standard deviation of the log price of a ticket at the tariff around the corrected tariff.
+    pub noise: f64,
+    /// The share of the live prices that are at the tariff, before the model sees the price. The
+    /// other live prices are from another fare, such as the tariff of a region.
+    pub tariff_share: f64,
+    /// Standard deviation of the log price of another fare around the tariff.
+    pub other_fare: f64,
+}
+
+impl Default for TariffCorrections {
+    fn default() -> Self {
+        Self {
+            level: 0.005,
+            knot: 0.002,
+            year: 0.04,
+            noise: 0.02,
+            tariff_share: 0.7,
+            other_fare: 0.5,
+        }
+    }
 }
 
 /// How much a live price for one run says about another run that rides some of the same trains.
@@ -275,8 +315,13 @@ pub(crate) struct ModelConfig {
     pub default_shift_kilometres: f64,
     /// The distance at which the intercepts hold.
     pub reference_kilometres: f64,
+    /// The year of the price levels in the file. Fixed fares can change in every later year.
+    pub price_year: i32,
     /// The prior of the noise.
     pub noise: NoisePrior,
+    /// How live prices correct a published length tariff.
+    #[serde(default)]
+    pub length_tariff: TariffCorrections,
     /// How live prices of runs that share trains inform each other.
     #[serde(default)]
     pub shared_trains: SharedTrains,
@@ -323,7 +368,9 @@ impl ModelConfig {
         }
         let shares_valid = config.interval_share > 0.0
             && config.interval_share < 1.0
-            && (0.0..1.0).contains(&config.shared_trains.common_share);
+            && (0.0..1.0).contains(&config.shared_trains.common_share)
+            && config.length_tariff.tariff_share > 0.0
+            && config.length_tariff.tariff_share < 1.0;
         let positive = [
             config.half_life_days,
             config.outlier_limit,
@@ -333,6 +380,8 @@ impl ModelConfig {
             config.global.intercept_standard_deviation,
             config.global.slope_standard_deviation,
             config.route.standard_deviation,
+            config.length_tariff.noise,
+            config.length_tariff.other_fare,
         ]
         .into_iter()
         .chain(
@@ -345,9 +394,9 @@ impl ModelConfig {
         if !shares_valid || !positive {
             return Err(FareDataError::InvalidValue {
                 file: "price_model.toml",
-                message: "the interval share must lie between 0 and 1, the common share of \
-                          shared trains from 0 up to 1, and half lives, prices, distances and \
-                          standard deviations must be positive"
+                message: "The interval share and the tariff share must be between 0 and 1. The \
+                          common share of shared trains must be at least 0 and less than 1. Half \
+                          lives, prices, distances and standard deviations must be positive."
                     .to_owned(),
             });
         }
