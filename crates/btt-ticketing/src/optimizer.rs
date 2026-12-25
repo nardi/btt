@@ -1346,3 +1346,296 @@ impl StrategyBuilder {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    //! Demonstrations for `Problem`: which rides a pass covers, what a night ride costs, and a
+    //! comparison with an exhaustive search on random small trips.
+
+    use btt_fares::{FareData, PassKind, PriceAgeGroup, PriceBook, RideFacts};
+    use btt_model::{AgeGroup, EuroCents, TicketPreferences, TravelClass};
+    use proptest::prelude::{Strategy, prop, prop_assert_eq, proptest};
+
+    use crate::optimizer::{Problem, Settings};
+    use crate::rides::RideInput;
+    use crate::ticket_testing::{date, fare_data, middle_total, ride};
+
+    /// A pass covers one journey out of the country of residence and one back.
+    ///
+    /// The ride at home between the two journeys is not covered.
+    #[test]
+    fn the_country_of_residence_allows_one_journey_each_way() {
+        let rides = vec![
+            ride(0, ("NL", "NL"), "IC", 50.0, false),
+            ride(0, ("NL", "DE"), "ICE", 400.0, false),
+            ride(1, ("DE", "DE"), "ICE", 400.0, false),
+            ride(2, ("NL", "NL"), "IC", 50.0, false),
+            ride(3, ("DE", "NL"), "ICE", 400.0, false),
+            ride(3, ("NL", "NL"), "IC", 50.0, false),
+        ];
+        let data = fare_data();
+        let book = PriceBook::from_data(data);
+        let preferences = TicketPreferences::default();
+        let settings = Settings {
+            class: TravelClass::Second,
+            age_group: AgeGroup::Adult,
+            residence_country: Some("NL"),
+            preferences: &preferences,
+            purchase_date: date(0),
+            today: date(0),
+            single_ticket_percent: 100,
+        };
+        let problem = Problem::new(&rides, data, &book, &settings);
+        assert_eq!(
+            problem.pass_covers_ride(),
+            vec![true, true, true, false, true, true]
+        );
+    }
+
+    /// A pass does not cover the operator `flixtrain`, also with the category of a covered train.
+    #[test]
+    fn a_flixtrain_with_an_ic_category_is_not_covered_by_a_pass() {
+        let mut flix = ride(0, ("DE", "DE"), "IC", 600.0, false);
+        flix.train_label.operator = "flixtrain".into();
+        let data = fare_data();
+        let book = PriceBook::from_data(data);
+        let preferences = TicketPreferences::default();
+        let settings = Settings {
+            class: TravelClass::Second,
+            age_group: AgeGroup::Adult,
+            residence_country: None,
+            preferences: &preferences,
+            purchase_date: date(0),
+            today: date(0),
+            single_ticket_percent: 100,
+        };
+        let rides = [flix];
+        let problem = Problem::new(&rides, data, &book, &settings);
+        assert_eq!(problem.pass_covers_ride(), vec![false]);
+    }
+
+    /// The accommodation price depends on whether the traveller has a pass.
+    ///
+    /// On a pass it is the whole reservation. Without a pass it is the extra on top of the
+    /// ticket.
+    #[test]
+    fn a_night_ride_costs_the_accommodation_on_a_pass_and_the_extra_over_the_seat_without() {
+        let mut night = ride(0, ("AT", "CH"), "NJ", 770.0, true);
+        night.train_label.operator = "oebb".into();
+        let data = fare_data();
+        let book = PriceBook::from_data(data);
+        let preferences = TicketPreferences::default();
+        let settings = Settings {
+            class: TravelClass::Second,
+            age_group: AgeGroup::Adult,
+            residence_country: None,
+            preferences: &preferences,
+            purchase_date: date(0),
+            today: date(0),
+            single_ticket_percent: 100,
+        };
+        let rides = [night];
+        let problem = Problem::new(&rides, data, &book, &settings);
+        let with_pass = problem.accommodation_price(0, true).unwrap();
+        let without_pass = problem.accommodation_price(0, false).unwrap();
+        assert_eq!(with_pass.source.name, "ÖBB night train offers");
+        assert_eq!(without_pass.source.name, "ÖBB night train offers");
+        assert!(with_pass.source.note.contains("reservation"));
+        assert!(without_pass.source.note.contains("on top of the ticket"));
+        // The ticket of the same ride is priced from the same offers, not from the distance.
+        let ticket = book.price_run(&[RideFacts {
+            from_country: Some("AT"),
+            to_country: Some("CH"),
+            operator: "oebb",
+            category: "NJ",
+            distance_kilometres: 770.0,
+            offers_berths: true,
+            train: "",
+            date: None,
+        }]);
+        assert_eq!(ticket.source.name, "ÖBB night train offers");
+        assert!(ticket.high.0 < 20_000, "{ticket:?}");
+    }
+
+    /// Every price the exhaustive search needs, from the same book as the optimizer.
+    struct Brute<'a> {
+        rides: &'a [RideInput],
+        book: &'a PriceBook,
+    }
+
+    impl Brute<'_> {
+        /// Returns the price of one ticket for the rides from `first` to `last`.
+        fn run_price(&self, first: usize, last: usize) -> u64 {
+            let facts: Vec<RideFacts<'_>> = self.rides[first..=last]
+                .iter()
+                .map(|ride| RideFacts {
+                    from_country: ride.from_country.as_deref(),
+                    to_country: ride.to_country.as_deref(),
+                    operator: &ride.train_label.operator,
+                    category: &ride.train_label.category,
+                    distance_kilometres: ride.distance_kilometres,
+                    offers_berths: ride.offers_berths,
+                    train: "",
+                    date: None,
+                })
+                .collect();
+            u64::from(self.book.price_run(&facts).middle().0)
+        }
+
+        /// The cheapest cover of the rides of `range` that need a ticket, by plain recursion.
+        fn partition(&self, range: &std::ops::Range<usize>, needs: &dyn Fn(usize) -> bool) -> u64 {
+            self.partition_from(range.start, range.end, needs)
+        }
+
+        /// Returns the cheapest cover of the rides from `index` up to `end`.
+        fn partition_from(&self, index: usize, end: usize, needs: &dyn Fn(usize) -> bool) -> u64 {
+            if index >= end {
+                return 0;
+            }
+            if !needs(index) {
+                return self.partition_from(index + 1, end, needs);
+            }
+            let mut best = u64::MAX;
+            for last in index..end {
+                if !needs(last) {
+                    break;
+                }
+                best = best
+                    .min(self.run_price(index, last) + self.partition_from(last + 1, end, needs));
+            }
+            best
+        }
+    }
+
+    /// The cheapest total over single tickets and every pass, start and set of travel days.
+    fn exhaustive_best(rides: &[RideInput], data: &FareData, book: &PriceBook) -> u64 {
+        let brute = Brute { rides, book };
+        let mut days: Vec<std::ops::Range<usize>> = Vec::new();
+        for (index, ride) in rides.iter().enumerate() {
+            match days.last_mut() {
+                Some(day) if rides[day.start].departure_date == ride.departure_date => {
+                    day.end = index + 1;
+                }
+                _ => days.push(index..index + 1),
+            }
+        }
+        let singles: Vec<u64> = days
+            .iter()
+            .map(|day| brute.partition(day, &|_| true))
+            .collect();
+        let mut best: u64 = singles.iter().sum();
+        for pass in &data.passes.passes {
+            let price = u64::from(
+                pass.price(PriceAgeGroup::Adult, TravelClass::Second)
+                    .unwrap()
+                    .0,
+            );
+            for start_day in &days {
+                let start = rides[start_day.start].departure_date;
+                let end = pass.last_valid_date(start);
+                let on_pass = |index: usize| {
+                    rides[index].departure_date >= start && rides[index].arrival_date <= end
+                };
+                // Cost of each day on the pass, or `None` when no ride of it can use the pass.
+                let on_pass_costs: Vec<Option<u64>> = days
+                    .iter()
+                    .map(|day| {
+                        if !day.clone().any(on_pass) {
+                            return None;
+                        }
+                        let reservations: u64 = day
+                            .clone()
+                            .filter(|&index| on_pass(index))
+                            .filter_map(|index| {
+                                let ride = &rides[index];
+                                data.reservations
+                                    .for_ride(
+                                        ride.from_country.as_deref(),
+                                        ride.to_country.as_deref(),
+                                        &ride.train_label.category,
+                                        false,
+                                    )
+                                    .filter(|rule| rule.mode.is_charged(false))
+                            })
+                            .map(|rule| {
+                                let fee = rule.fee(TravelClass::Second);
+                                let low = EuroCents::from_euro(fee.low);
+                                let high = EuroCents::from_euro(fee.high);
+                                u64::from(low.0.midpoint(high.0))
+                            })
+                            .sum();
+                        Some(brute.partition(day, &|index| !on_pass(index)) + reservations)
+                    })
+                    .collect();
+                let usable: Vec<usize> = (0..days.len())
+                    .filter(|&index| on_pass_costs[index].is_some())
+                    .collect();
+                let limit = match pass.kind {
+                    PassKind::Flexi { travel_days } => usize::from(travel_days),
+                    PassKind::Continuous => usable.len(),
+                };
+                for mask in 0u32..(1 << usable.len()) {
+                    if mask.count_ones() as usize > limit {
+                        continue;
+                    }
+                    let mut total = price;
+                    for (day_index, singles_cost) in singles.iter().enumerate() {
+                        let chosen = usable
+                            .iter()
+                            .position(|&usable_day| usable_day == day_index)
+                            .is_some_and(|position| mask & (1 << position) != 0);
+                        total += if chosen {
+                            on_pass_costs[day_index].unwrap()
+                        } else {
+                            *singles_cost
+                        };
+                    }
+                    best = best.min(total);
+                }
+            }
+        }
+        best
+    }
+
+    /// Generates the day, country indices, category index and kilometres of a ride.
+    fn arbitrary_ride() -> impl Strategy<Value = (u32, usize, usize, usize, f64)> {
+        (0u32..6, 0usize..4, 0usize..4, 0usize..5, 20.0f64..1800.0)
+    }
+
+    proptest! {
+        /// The optimizer finds the same cheapest total as an exhaustive search.
+        ///
+        /// The search tries every pass, start, set of travel days and way to split a day into
+        /// tickets, on random trips of at most nine rides.
+        #[test]
+        fn matches_the_exhaustive_search(mut raw in prop::collection::vec(arbitrary_ride(), 1..10)) {
+            let countries = ["DE", "FR", "IT", "AT"];
+            let categories = ["ICE", "TGV INOUI", "FR", "RJX", "REX"];
+            raw.sort_by_key(|ride| ride.0);
+            let rides: Vec<RideInput> = raw
+                .iter()
+                .map(|&(day, from, to, category, kilometres)| {
+                    ride(day, (countries[from], countries[to]), categories[category], kilometres, false)
+                })
+                .collect();
+            let data = fare_data();
+            let book = PriceBook::from_data(data);
+            let preferences = TicketPreferences::default();
+            let settings = Settings {
+                class: TravelClass::Second,
+                age_group: AgeGroup::Adult,
+                residence_country: None,
+                preferences: &preferences,
+                purchase_date: date(0),
+                today: date(0),
+                single_ticket_percent: 100,
+            };
+            let problem = Problem::new(&rides, data, &book, &settings);
+            let strategies = problem.strategies();
+            let found = strategies.iter().map(middle_total).min().unwrap();
+            let expected = exhaustive_best(&rides, data, &book);
+            // The optimizer lists the best pass of each kind, and the cheapest of all is among them.
+            prop_assert_eq!(found, expected);
+        }
+    }
+}
