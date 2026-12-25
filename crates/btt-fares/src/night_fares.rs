@@ -15,7 +15,7 @@ use nalgebra::{DMatrix, DVector};
 use serde::Deserialize;
 
 use crate::FareDataError;
-use crate::price_book::{RideFacts, TicketPriceSource};
+use crate::price_source::{RideFacts, TicketPriceSource};
 
 /// The factor from the straight line between the end stations of a night train to the length of
 /// its line. The planner measures rides along the line, and a night train runs about a third
@@ -34,357 +34,6 @@ const EUROPEAN_SLEEPER: &str = "european-sleeper";
 
 /// The id in `operators.toml` of Snälltåget.
 const SNALLTAGET: &str = "snalltaget";
-
-/// An operator of night trains, whose prices are fitted to the offers of its own booking site.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum NightOperator {
-    /// The Nightjet and the EuroNight trains that the ÖBB shop sells.
-    Oebb,
-    /// The trains of European Sleeper.
-    EuropeanSleeper,
-    /// The night trains of Snälltåget.
-    Snalltaget,
-}
-
-impl NightOperator {
-    /// Returns the night operator of a train from its operator and category, or `None` for a
-    /// train that has no fitted prices. The ÖBB shop sells the trains of its categories whoever
-    /// runs them.
-    pub fn of(operator: &str, category: &str) -> Option<Self> {
-        if NIGHT_CATEGORIES.contains(&category.to_lowercase().as_str()) {
-            Some(Self::Oebb)
-        } else if operator == EUROPEAN_SLEEPER {
-            Some(Self::EuropeanSleeper)
-        } else if operator == SNALLTAGET {
-            Some(Self::Snalltaget)
-        } else {
-            None
-        }
-    }
-
-    /// Returns the name of the offers that the prices are fitted to, for the note of a price.
-    fn offers_name(self) -> &'static str {
-        match self {
-            Self::Oebb => "ÖBB night train offers",
-            Self::EuropeanSleeper => "European Sleeper offers",
-            Self::Snalltaget => "Snälltåget offers",
-        }
-    }
-}
-
-/// The share of the prices that the range of an estimate holds, as a number of standard
-/// deviations of the log price: 1.28 holds 80 percent.
-const RANGE_STANDARD_DEVIATIONS: f64 = 1.28;
-
-/// The smallest standard deviation of the log price that a fit reports, so a range never
-/// collapses to a point.
-const SMALLEST_SPREAD: f64 = 0.1;
-
-/// A kind of accommodation on a night train.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
-#[serde(rename_all = "UPPERCASE")]
-pub enum Accommodation {
-    /// A seat in a seating car.
-    Seat,
-    /// A berth in a couchette compartment of four or six.
-    Couchette,
-    /// A berth in a sleeper compartment of one to three.
-    Berth,
-}
-
-/// What a price holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum PriceBasis {
-    /// The lowest price without a pass, which holds the ticket and the accommodation.
-    WithoutPass,
-    /// The lowest price for a holder of an Interrail pass, which holds the accommodation and the
-    /// reservation, and no ticket.
-    WithPass,
-    /// The lowest price without a pass, less the price of a seat of the same tariff on the same
-    /// train.
-    /// Added to the price of a ticket that holds a seat, it makes the price of the
-    /// accommodation. A seat has none.
-    ExtraOverSeat,
-}
-
-/// What one compartment of a train costs by tariff, as the shop lists it.
-#[derive(Debug, Clone, Deserialize)]
-struct Compartment {
-    /// The kind of accommodation.
-    #[serde(rename = "type")]
-    kind: String,
-    /// The price of each tariff without a pass, in euro.
-    #[serde(default)]
-    prices: HashMap<String, f64>,
-    /// The price of each tariff for a holder of a pass, in euro.
-    #[serde(default)]
-    pass: HashMap<String, f64>,
-}
-
-/// A station of a night train.
-#[derive(Debug, Clone, Deserialize)]
-struct TrainStation {
-    /// The name of the station.
-    name: String,
-}
-
-/// One night train with its offers on a day, one line of `night_fares.jsonl`.
-#[derive(Debug, Clone, Deserialize)]
-struct NightTrainOffers {
-    /// The first station.
-    from: TrainStation,
-    /// The last station.
-    to: TrainStation,
-    /// The day the offers were collected, as `YYYY-MM-DD`.
-    collected_on: String,
-    /// The train, such as `NJ 466`.
-    train: String,
-    /// The distance in a straight line between the end stations, in kilometres.
-    straight_kilometres: f64,
-    /// The compartments of the train.
-    compartments: Vec<Compartment>,
-}
-
-impl NightTrainOffers {
-    /// Returns the lowest price of an accommodation among the tariffs and the compartments.
-    fn lowest(&self, accommodation: Accommodation, with_pass: bool) -> Option<f64> {
-        let wanted = match accommodation {
-            Accommodation::Seat => "SEAT",
-            Accommodation::Couchette => "COUCHETTE",
-            Accommodation::Berth => "BERTH",
-        };
-        self.compartments
-            .iter()
-            .filter(|compartment| compartment.kind == wanted)
-            .flat_map(|compartment| {
-                if with_pass {
-                    compartment.pass.values()
-                } else {
-                    compartment.prices.values()
-                }
-            })
-            .copied()
-            .reduce(f64::min)
-    }
-
-    /// Returns the tariffs that the train sells without a pass.
-    fn tariffs(&self) -> Vec<String> {
-        let mut tariffs: Vec<String> = self
-            .compartments
-            .iter()
-            .flat_map(|compartment| compartment.prices.keys().cloned())
-            .collect();
-        tariffs.sort_unstable();
-        tariffs.dedup();
-        tariffs
-    }
-
-    /// Returns the lowest price of an accommodation in a tariff without a pass.
-    fn lowest_of_tariff(&self, accommodation: Accommodation, tariff: &str) -> Option<f64> {
-        let wanted = match accommodation {
-            Accommodation::Seat => "SEAT",
-            Accommodation::Couchette => "COUCHETTE",
-            Accommodation::Berth => "BERTH",
-        };
-        self.compartments
-            .iter()
-            .filter(|compartment| compartment.kind == wanted)
-            .filter_map(|compartment| compartment.prices.get(tariff))
-            .copied()
-            .reduce(f64::min)
-    }
-
-    /// Returns the price of the measure of the train, or `None` when the train has none.
-    fn price(&self, accommodation: Accommodation, basis: PriceBasis) -> Option<f64> {
-        match basis {
-            PriceBasis::WithoutPass => self.lowest(accommodation, false),
-            PriceBasis::WithPass => self.lowest(accommodation, true),
-            PriceBasis::ExtraOverSeat => {
-                if accommodation == Accommodation::Seat {
-                    return None;
-                }
-                // The extra is taken within one tariff, because a seat and a bed of different
-                // tariffs differ by more than the bed.
-                self.tariffs()
-                    .into_iter()
-                    .filter_map(|tariff| {
-                        let bed = self.lowest_of_tariff(accommodation, &tariff)?;
-                        let seat = self.lowest_of_tariff(Accommodation::Seat, &tariff)?;
-                        (bed > seat).then_some(bed - seat)
-                    })
-                    .reduce(f64::min)
-            }
-        }
-    }
-}
-
-/// A ridge regression of the log price on the log distance and the kind of train.
-#[derive(Debug, Clone)]
-struct Fit {
-    /// The weights: the log price at the reference distance, the slope on the log distance and
-    /// the offset of a EuroNight.
-    weights: [f64; 3],
-    /// The standard deviation of the log price around the fit.
-    spread: f64,
-    /// The number of trains the fit uses.
-    count: usize,
-}
-
-/// The ridge penalty on the slope and the offset of a EuroNight.
-const RIDGE: f64 = 1.0;
-
-impl Fit {
-    /// Returns the features of a train.
-    fn features(kilometres: f64, euronight: bool) -> [f64; 3] {
-        [
-            1.0,
-            (kilometres / REFERENCE_KILOMETRES).ln(),
-            f64::from(u8::from(euronight)),
-        ]
-    }
-
-    /// Fits observations of a log price, or returns `None` with fewer than five.
-    fn new(observations: &[([f64; 3], f64)]) -> Option<Self> {
-        if observations.len() < 5 {
-            return None;
-        }
-        let mut gram = DMatrix::<f64>::zeros(3, 3);
-        let mut moment = DVector::<f64>::zeros(3);
-        for (features, log_price) in observations {
-            let x = DVector::from_row_slice(features);
-            gram += &x * x.transpose();
-            moment += &x * *log_price;
-        }
-        // The level is not penalized, the slope and the offset are.
-        gram[(1, 1)] += RIDGE;
-        gram[(2, 2)] += RIDGE;
-        let solved = gram.lu().solve(&moment)?;
-        let weights = [solved[0], solved[1], solved[2]];
-        let squares: f64 = observations
-            .iter()
-            .map(|(features, log_price)| {
-                let predicted: f64 = features.iter().zip(&weights).map(|(x, w)| x * w).sum();
-                (log_price - predicted).powi(2)
-            })
-            .sum();
-        // Counts are small enough for `f64`.
-        #[expect(clippy::cast_precision_loss)]
-        let degrees = (observations.len() as f64 - 3.0).max(1.0);
-        Some(Self {
-            weights,
-            spread: (squares / degrees).sqrt().max(SMALLEST_SPREAD),
-            count: observations.len(),
-        })
-    }
-
-    /// Returns the median, the low and the high end of a range, in euro.
-    fn range(&self, kilometres: f64, euronight: bool) -> (f64, f64, f64) {
-        let features = Self::features(kilometres, euronight);
-        let log_price: f64 = features.iter().zip(&self.weights).map(|(x, w)| x * w).sum();
-        let half_width = RANGE_STANDARD_DEVIATIONS * self.spread;
-        (
-            log_price.exp(),
-            (log_price - half_width).exp(),
-            (log_price + half_width).exp(),
-        )
-    }
-}
-
-/// An estimate of a price, in euro.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct NightEstimate {
-    /// The median of the price.
-    pub median: f64,
-    /// The low end of the range that holds four of five prices.
-    pub low: f64,
-    /// The high end of that range.
-    pub high: f64,
-    /// The number of trains the estimate is fitted to.
-    pub trains: usize,
-}
-
-/// How well a measure is predicted on trains the fit has not seen.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct MeasureScore {
-    /// The accommodation.
-    pub accommodation: Accommodation,
-    /// What the price holds.
-    pub basis: PriceBasis,
-    /// The number of trains scored.
-    pub count: usize,
-    /// The median error as a factor, such as 1.2 for 20 percent off.
-    pub median_error: f64,
-    /// The median error of a price that ignores the distance and the kind of train, which is the
-    /// median of the other trains.
-    pub baseline_median_error: f64,
-    /// The share of the prices inside the range of their estimate.
-    pub inside_share: f64,
-}
-
-/// The measures that the fit covers.
-const MEASURES: [(Accommodation, PriceBasis); 9] = [
-    (Accommodation::Seat, PriceBasis::WithoutPass),
-    (Accommodation::Seat, PriceBasis::WithPass),
-    (Accommodation::Seat, PriceBasis::ExtraOverSeat),
-    (Accommodation::Couchette, PriceBasis::WithoutPass),
-    (Accommodation::Couchette, PriceBasis::WithPass),
-    (Accommodation::Couchette, PriceBasis::ExtraOverSeat),
-    (Accommodation::Berth, PriceBasis::WithoutPass),
-    (Accommodation::Berth, PriceBasis::WithPass),
-    (Accommodation::Berth, PriceBasis::ExtraOverSeat),
-];
-
-/// Reads the trains from the text of `night_fares.jsonl`.
-fn parse_trains(text: &str) -> Result<Vec<NightTrainOffers>, FareDataError> {
-    text.lines()
-        .filter(|line| !line.trim().is_empty())
-        .map(|line| {
-            serde_json::from_str(line).map_err(|error| FareDataError::InvalidValue {
-                file: "night_fares.jsonl",
-                message: error.to_string(),
-            })
-        })
-        .collect()
-}
-
-/// Returns the features and the log price of a measure for every train that has one.
-fn observations(
-    trains: &[NightTrainOffers],
-    accommodation: Accommodation,
-    basis: PriceBasis,
-) -> Vec<([f64; 3], f64)> {
-    trains
-        .iter()
-        .filter_map(|train| {
-            let price = train.price(accommodation, basis)?;
-            let features = Fit::features(
-                train.straight_kilometres * LINE_PER_STRAIGHT,
-                train.train.starts_with("EN"),
-            );
-            (price > 0.0).then(|| (features, price.ln()))
-        })
-        .collect()
-}
-
-/// Returns the fold of a train, by its two stations without regard to their order.
-fn fold_of(train: &NightTrainOffers, folds: usize) -> usize {
-    let mut stations = [train.from.name.as_str(), train.to.name.as_str()];
-    stations.sort_unstable();
-    let hash = stations
-        .iter()
-        .flat_map(|name| name.bytes())
-        .fold(0_u64, |hash, byte| {
-            hash.wrapping_mul(31).wrapping_add(u64::from(byte))
-        });
-    // The remainder is below `folds`, so it fits in `usize`.
-    usize::try_from(hash % folds as u64).unwrap_or(0)
-}
-
-/// Returns the median of some numbers, which it sorts.
-fn median_of(values: &mut [f64]) -> f64 {
-    values.sort_by(f64::total_cmp);
-    values[values.len() / 2]
-}
 
 /// The prices of night trains, fitted to the offers of the booking sites of their operators.
 #[derive(Debug, Clone)]
@@ -600,9 +249,10 @@ impl NightFares {
     }
 }
 
-/// Prices the runs of night trains from the offers of the booking sites.
+/// `NightTrainTickets` is the price source for the runs of night trains, fitted to the offers of
+/// the booking sites.
 #[derive(Debug, Clone)]
-pub struct NightTrainTickets(pub NightFares);
+pub(crate) struct NightTrainTickets(pub(crate) NightFares);
 
 impl TicketPriceSource for NightTrainTickets {
     fn price_run(&self, run: &[RideFacts<'_>]) -> Option<Price> {
@@ -669,18 +319,371 @@ impl TicketPriceSource for NightTrainTickets {
     }
 }
 
+/// An estimate of a price, in euro.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NightEstimate {
+    /// The median of the price.
+    pub median: f64,
+    /// The low end of the range that holds four of five prices.
+    pub low: f64,
+    /// The high end of that range.
+    pub high: f64,
+    /// The number of trains the estimate is fitted to.
+    pub trains: usize,
+}
+
+/// An operator of night trains, whose prices are fitted to the offers of its own booking site.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NightOperator {
+    /// The Nightjet and the EuroNight trains that the ÖBB shop sells.
+    Oebb,
+    /// The trains of European Sleeper.
+    EuropeanSleeper,
+    /// The night trains of Snälltåget.
+    Snalltaget,
+}
+
+impl NightOperator {
+    /// Returns the night operator of a train from its operator and category, or `None` for a
+    /// train that has no fitted prices. The ÖBB shop sells the trains of its categories whoever
+    /// runs them.
+    pub fn of(operator: &str, category: &str) -> Option<Self> {
+        if NIGHT_CATEGORIES.contains(&category.to_lowercase().as_str()) {
+            Some(Self::Oebb)
+        } else if operator == EUROPEAN_SLEEPER {
+            Some(Self::EuropeanSleeper)
+        } else if operator == SNALLTAGET {
+            Some(Self::Snalltaget)
+        } else {
+            None
+        }
+    }
+
+    /// Returns the name of the offers that the prices are fitted to, for the note of a price.
+    fn offers_name(self) -> &'static str {
+        match self {
+            Self::Oebb => "ÖBB night train offers",
+            Self::EuropeanSleeper => "European Sleeper offers",
+            Self::Snalltaget => "Snälltåget offers",
+        }
+    }
+}
+
+/// The share of the prices that the range of an estimate holds, as a number of standard
+/// deviations of the log price: 1.28 holds 80 percent.
+const RANGE_STANDARD_DEVIATIONS: f64 = 1.28;
+
+/// The smallest standard deviation of the log price that a fit reports, so a range never
+/// collapses to a point.
+const SMALLEST_SPREAD: f64 = 0.1;
+
+/// A kind of accommodation on a night train.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum Accommodation {
+    /// A seat in a seating car.
+    Seat,
+    /// A berth in a couchette compartment of four or six.
+    Couchette,
+    /// A berth in a sleeper compartment of one to three.
+    Berth,
+}
+
+/// What a price holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PriceBasis {
+    /// The lowest price without a pass, which holds the ticket and the accommodation.
+    WithoutPass,
+    /// The lowest price for a holder of an Interrail pass, which holds the accommodation and the
+    /// reservation, and no ticket.
+    WithPass,
+    /// The lowest price without a pass, less the price of a seat of the same tariff on the same
+    /// train.
+    /// Added to the price of a ticket that holds a seat, it makes the price of the
+    /// accommodation. A seat has none.
+    ExtraOverSeat,
+}
+
+/// What one compartment of a train costs by tariff, as the shop lists it.
+#[derive(Debug, Clone, Deserialize)]
+struct Compartment {
+    /// The kind of accommodation.
+    #[serde(rename = "type")]
+    kind: String,
+    /// The price of each tariff without a pass, in euro.
+    #[serde(default)]
+    prices: HashMap<String, f64>,
+    /// The price of each tariff for a holder of a pass, in euro.
+    #[serde(default)]
+    pass: HashMap<String, f64>,
+}
+
+/// A station of a night train.
+#[derive(Debug, Clone, Deserialize)]
+struct TrainStation {
+    /// The name of the station.
+    name: String,
+}
+
+/// One night train with its offers on a day, one line of `night_fares.jsonl`.
+#[derive(Debug, Clone, Deserialize)]
+struct NightTrainOffers {
+    /// The first station.
+    from: TrainStation,
+    /// The last station.
+    to: TrainStation,
+    /// The day the offers were collected, as `YYYY-MM-DD`.
+    collected_on: String,
+    /// The train, such as `NJ 466`.
+    train: String,
+    /// The distance in a straight line between the end stations, in kilometres.
+    straight_kilometres: f64,
+    /// The compartments of the train.
+    compartments: Vec<Compartment>,
+}
+
+impl NightTrainOffers {
+    /// Returns the lowest price of an accommodation among the tariffs and the compartments.
+    fn lowest(&self, accommodation: Accommodation, with_pass: bool) -> Option<f64> {
+        let wanted = match accommodation {
+            Accommodation::Seat => "SEAT",
+            Accommodation::Couchette => "COUCHETTE",
+            Accommodation::Berth => "BERTH",
+        };
+        self.compartments
+            .iter()
+            .filter(|compartment| compartment.kind == wanted)
+            .flat_map(|compartment| {
+                if with_pass {
+                    compartment.pass.values()
+                } else {
+                    compartment.prices.values()
+                }
+            })
+            .copied()
+            .reduce(f64::min)
+    }
+
+    /// Returns the tariffs that the train sells without a pass.
+    fn tariffs(&self) -> Vec<String> {
+        let mut tariffs: Vec<String> = self
+            .compartments
+            .iter()
+            .flat_map(|compartment| compartment.prices.keys().cloned())
+            .collect();
+        tariffs.sort_unstable();
+        tariffs.dedup();
+        tariffs
+    }
+
+    /// Returns the lowest price of an accommodation in a tariff without a pass.
+    fn lowest_of_tariff(&self, accommodation: Accommodation, tariff: &str) -> Option<f64> {
+        let wanted = match accommodation {
+            Accommodation::Seat => "SEAT",
+            Accommodation::Couchette => "COUCHETTE",
+            Accommodation::Berth => "BERTH",
+        };
+        self.compartments
+            .iter()
+            .filter(|compartment| compartment.kind == wanted)
+            .filter_map(|compartment| compartment.prices.get(tariff))
+            .copied()
+            .reduce(f64::min)
+    }
+
+    /// Returns the price of the measure of the train, or `None` when the train has none.
+    fn price(&self, accommodation: Accommodation, basis: PriceBasis) -> Option<f64> {
+        match basis {
+            PriceBasis::WithoutPass => self.lowest(accommodation, false),
+            PriceBasis::WithPass => self.lowest(accommodation, true),
+            PriceBasis::ExtraOverSeat => {
+                if accommodation == Accommodation::Seat {
+                    return None;
+                }
+                // The extra is taken within one tariff, because a seat and a bed of different
+                // tariffs differ by more than the bed.
+                self.tariffs()
+                    .into_iter()
+                    .filter_map(|tariff| {
+                        let bed = self.lowest_of_tariff(accommodation, &tariff)?;
+                        let seat = self.lowest_of_tariff(Accommodation::Seat, &tariff)?;
+                        (bed > seat).then_some(bed - seat)
+                    })
+                    .reduce(f64::min)
+            }
+        }
+    }
+}
+
+/// How well a measure is predicted on trains the fit has not seen.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MeasureScore {
+    /// The accommodation.
+    pub accommodation: Accommodation,
+    /// What the price holds.
+    pub basis: PriceBasis,
+    /// The number of trains scored.
+    pub count: usize,
+    /// The median error as a factor, such as 1.2 for 20 percent off.
+    pub median_error: f64,
+    /// The median error of a price that ignores the distance and the kind of train, which is the
+    /// median of the other trains.
+    pub baseline_median_error: f64,
+    /// The share of the prices inside the range of their estimate.
+    pub inside_share: f64,
+}
+
+/// A ridge regression of the log price on the log distance and the kind of train.
+#[derive(Debug, Clone)]
+struct Fit {
+    /// The weights: the log price at the reference distance, the slope on the log distance and
+    /// the offset of a EuroNight.
+    weights: [f64; 3],
+    /// The standard deviation of the log price around the fit.
+    spread: f64,
+    /// The number of trains the fit uses.
+    count: usize,
+}
+
+/// The ridge penalty on the slope and the offset of a EuroNight.
+const RIDGE: f64 = 1.0;
+
+impl Fit {
+    /// Returns the features of a train.
+    fn features(kilometres: f64, euronight: bool) -> [f64; 3] {
+        [
+            1.0,
+            (kilometres / REFERENCE_KILOMETRES).ln(),
+            f64::from(u8::from(euronight)),
+        ]
+    }
+
+    /// Fits observations of a log price, or returns `None` with fewer than five.
+    fn new(observations: &[([f64; 3], f64)]) -> Option<Self> {
+        if observations.len() < 5 {
+            return None;
+        }
+        let mut gram = DMatrix::<f64>::zeros(3, 3);
+        let mut moment = DVector::<f64>::zeros(3);
+        for (features, log_price) in observations {
+            let x = DVector::from_row_slice(features);
+            gram += &x * x.transpose();
+            moment += &x * *log_price;
+        }
+        // The level is not penalized, the slope and the offset are.
+        gram[(1, 1)] += RIDGE;
+        gram[(2, 2)] += RIDGE;
+        let solved = gram.lu().solve(&moment)?;
+        let weights = [solved[0], solved[1], solved[2]];
+        let squares: f64 = observations
+            .iter()
+            .map(|(features, log_price)| {
+                let predicted: f64 = features.iter().zip(&weights).map(|(x, w)| x * w).sum();
+                (log_price - predicted).powi(2)
+            })
+            .sum();
+        // Counts are small enough for `f64`.
+        #[expect(clippy::cast_precision_loss)]
+        let degrees = (observations.len() as f64 - 3.0).max(1.0);
+        Some(Self {
+            weights,
+            spread: (squares / degrees).sqrt().max(SMALLEST_SPREAD),
+            count: observations.len(),
+        })
+    }
+
+    /// Returns the median, the low and the high end of a range, in euro.
+    fn range(&self, kilometres: f64, euronight: bool) -> (f64, f64, f64) {
+        let features = Self::features(kilometres, euronight);
+        let log_price: f64 = features.iter().zip(&self.weights).map(|(x, w)| x * w).sum();
+        let half_width = RANGE_STANDARD_DEVIATIONS * self.spread;
+        (
+            log_price.exp(),
+            (log_price - half_width).exp(),
+            (log_price + half_width).exp(),
+        )
+    }
+}
+
+/// The measures that the fit covers.
+const MEASURES: [(Accommodation, PriceBasis); 9] = [
+    (Accommodation::Seat, PriceBasis::WithoutPass),
+    (Accommodation::Seat, PriceBasis::WithPass),
+    (Accommodation::Seat, PriceBasis::ExtraOverSeat),
+    (Accommodation::Couchette, PriceBasis::WithoutPass),
+    (Accommodation::Couchette, PriceBasis::WithPass),
+    (Accommodation::Couchette, PriceBasis::ExtraOverSeat),
+    (Accommodation::Berth, PriceBasis::WithoutPass),
+    (Accommodation::Berth, PriceBasis::WithPass),
+    (Accommodation::Berth, PriceBasis::ExtraOverSeat),
+];
+
+/// Reads the trains from the text of `night_fares.jsonl`.
+fn parse_trains(text: &str) -> Result<Vec<NightTrainOffers>, FareDataError> {
+    text.lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| {
+            serde_json::from_str(line).map_err(|error| FareDataError::InvalidValue {
+                file: "night_fares.jsonl",
+                message: error.to_string(),
+            })
+        })
+        .collect()
+}
+
+/// Returns the features and the log price of a measure for every train that has one.
+fn observations(
+    trains: &[NightTrainOffers],
+    accommodation: Accommodation,
+    basis: PriceBasis,
+) -> Vec<([f64; 3], f64)> {
+    trains
+        .iter()
+        .filter_map(|train| {
+            let price = train.price(accommodation, basis)?;
+            let features = Fit::features(
+                train.straight_kilometres * LINE_PER_STRAIGHT,
+                train.train.starts_with("EN"),
+            );
+            (price > 0.0).then(|| (features, price.ln()))
+        })
+        .collect()
+}
+
+/// Returns the fold of a train, by its two stations without regard to their order.
+fn fold_of(train: &NightTrainOffers, folds: usize) -> usize {
+    let mut stations = [train.from.name.as_str(), train.to.name.as_str()];
+    stations.sort_unstable();
+    let hash = stations
+        .iter()
+        .flat_map(|name| name.bytes())
+        .fold(0_u64, |hash, byte| {
+            hash.wrapping_mul(31).wrapping_add(u64::from(byte))
+        });
+    // The remainder is below `folds`, so it fits in `usize`.
+    usize::try_from(hash % folds as u64).unwrap_or(0)
+}
+
+/// Returns the median of some numbers, which it sorts.
+fn median_of(values: &mut [f64]) -> f64 {
+    values.sort_by(f64::total_cmp);
+    values[values.len() / 2]
+}
+
 #[cfg(test)]
 mod tests {
-    //! Demonstrations for the prices of night trains: the fit to the offers, the choice of the
-    //! operator, and `NightTrainTickets`, which prices a run of rides.
+    //! Demonstrations for `NightFares`: the fit to the offers, the choice of the operator, and
+    //! `NightTrainTickets`, which prices a run of rides.
     //!
     //! Most tests use generated offers with known prices, so that the expected result of the fit is
     //! known as well.
 
+    use crate::FareData;
     use crate::night_fares::{
-        Accommodation, NightFares, NightOperator, NightTrainTickets, PriceBasis,
+        Accommodation, MeasureScore, NightEstimate, NightFares, NightOperator, NightTrainTickets,
+        PriceBasis,
     };
-    use crate::price_book::{RideFacts, TicketPriceSource};
+    use crate::price_source::{RideFacts, TicketPriceSource};
 
     /// One night train as a line of the offers, with the lowest prices of a seat, a couchette and a
     /// berth without a pass and with one.
@@ -721,23 +724,30 @@ mod tests {
             .join("\n")
     }
 
+    /// Returns the estimate of a seat without a pass on a train of the ÖBB shop.
+    fn seat_estimate(fares: &NightFares, kilometres: f64, euronight: bool) -> NightEstimate {
+        fares
+            .estimate(
+                NightOperator::Oebb,
+                Accommodation::Seat,
+                PriceBasis::WithoutPass,
+                kilometres,
+                euronight,
+            )
+            .unwrap()
+    }
+
+    /// Offers with one price for all distances give that price for all distances.
     #[test]
     fn prices_that_do_not_depend_on_the_distance_give_a_flat_fit() {
         let fares = NightFares::from_jsonl(&offers()).unwrap();
         for kilometres in [300.0, 800.0, 1500.0] {
-            let seat = fares
-                .estimate(
-                    NightOperator::Oebb,
-                    Accommodation::Seat,
-                    PriceBasis::WithoutPass,
-                    kilometres,
-                    false,
-                )
-                .unwrap();
+            let seat = seat_estimate(&fares, kilometres, false);
             assert!((seat.median - 40.0).abs() < 2.0, "{kilometres}: {seat:?}");
         }
     }
 
+    /// The extra over a seat is the lowest price of a bed less that of a seat.
     #[test]
     fn the_extra_over_a_seat_is_the_difference_of_the_lowest_prices() {
         let fares = NightFares::from_jsonl(&offers()).unwrap();
@@ -764,6 +774,7 @@ mod tests {
         );
     }
 
+    /// A pass holder and a traveller without a pass pay different accommodation prices.
     #[test]
     fn a_pass_holder_pays_less_than_the_extra_over_a_seat_plus_the_seat() {
         let fares = NightFares::from_jsonl(&offers()).unwrap();
@@ -779,6 +790,7 @@ mod tests {
         assert_ne!(with_pass.low, without_pass.low);
     }
 
+    /// A EuroNight has a price level of its own.
     #[test]
     fn a_euronight_gets_its_own_offset() {
         let mut text = offers();
@@ -793,101 +805,12 @@ mod tests {
             ));
         }
         let fares = NightFares::from_jsonl(&text).unwrap();
-        let nightjet = fares
-            .estimate(
-                NightOperator::Oebb,
-                Accommodation::Seat,
-                PriceBasis::WithoutPass,
-                700.0,
-                false,
-            )
-            .unwrap();
-        let euronight = fares
-            .estimate(
-                NightOperator::Oebb,
-                Accommodation::Seat,
-                PriceBasis::WithoutPass,
-                700.0,
-                true,
-            )
-            .unwrap();
+        let nightjet = seat_estimate(&fares, 700.0, false);
+        let euronight = seat_estimate(&fares, 700.0, true);
         assert!(euronight.median > nightjet.median * 1.3);
     }
 
-    #[test]
-    fn too_few_trains_give_no_estimate() {
-        let fares = NightFares::from_jsonl(&line("NJ 1", 500.0, 40.0, 100.0, 180.0)).unwrap();
-        assert!(
-            fares
-                .estimate(
-                    NightOperator::Oebb,
-                    Accommodation::Seat,
-                    PriceBasis::WithoutPass,
-                    700.0,
-                    false
-                )
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn only_night_trains_of_the_shop_are_priced() {
-        let fares = NightFares::from_jsonl(&offers()).unwrap();
-        let source = NightTrainTickets(fares);
-        let ride = |category, kilometres, berths| RideFacts {
-            from_country: Some("AT"),
-            to_country: Some("CH"),
-            operator: "oebb",
-            category,
-            distance_kilometres: kilometres,
-            offers_berths: berths,
-            train: "",
-            date: None,
-        };
-        assert!(source.price_run(&[ride("NJ", 800.0, true)]).is_some());
-        // A feeder before the night train does not change who sets the price.
-        assert!(
-            source
-                .price_run(&[ride("S", 10.0, false), ride("NJ", 800.0, true)])
-                .is_some()
-        );
-        // A long day train before the night train does.
-        assert!(
-            source
-                .price_run(&[ride("ICE", 900.0, false), ride("NJ", 800.0, true)])
-                .is_none()
-        );
-        assert!(source.price_run(&[ride("ICN", 800.0, true)]).is_none());
-        assert!(source.price_run(&[ride("IC", 800.0, false)]).is_none());
-    }
-
-    #[test]
-    fn the_bundled_offers_give_a_flat_price_for_a_long_night_train() {
-        let data = crate::FareData::bundled().unwrap();
-        let short = data
-            .night_fares
-            .estimate(
-                NightOperator::Oebb,
-                Accommodation::Seat,
-                PriceBasis::WithoutPass,
-                500.0,
-                false,
-            )
-            .unwrap();
-        let long = data
-            .night_fares
-            .estimate(
-                NightOperator::Oebb,
-                Accommodation::Seat,
-                PriceBasis::WithoutPass,
-                1200.0,
-                false,
-            )
-            .unwrap();
-        assert!(long.median < short.median * 1.5, "{short:?} {long:?}");
-        assert!(long.median < 100.0, "{long:?}");
-    }
-
+    /// The category or the operator of a train gives the night operator.
     #[test]
     fn the_operator_of_a_night_train_comes_from_its_category_or_its_operator() {
         assert_eq!(NightOperator::of("oebb", "NJ"), Some(NightOperator::Oebb));
@@ -907,6 +830,7 @@ mod tests {
         assert_eq!(NightOperator::of("db-fernverkehr", "ICE"), None);
     }
 
+    /// Each operator has a fit of its own offers.
     #[test]
     fn each_operator_is_fitted_to_its_own_offers() {
         let sleeper = (0..10)
@@ -949,5 +873,93 @@ mod tests {
             .unwrap();
         assert_eq!(price.source.name, "European Sleeper offers");
         assert!(price.low.0 > 9_000, "{price:?}");
+    }
+
+    /// A run has a ticket price only when a night train is its longest ride.
+    #[test]
+    fn only_night_trains_of_the_shop_are_priced() {
+        let fares = NightFares::from_jsonl(&offers()).unwrap();
+        let source = NightTrainTickets(fares);
+        let ride = |category, kilometres, berths| RideFacts {
+            from_country: Some("AT"),
+            to_country: Some("CH"),
+            operator: "oebb",
+            category,
+            distance_kilometres: kilometres,
+            offers_berths: berths,
+            train: "",
+            date: None,
+        };
+        assert!(source.price_run(&[ride("NJ", 800.0, true)]).is_some());
+        // A feeder before the night train does not change who sets the price.
+        assert!(
+            source
+                .price_run(&[ride("S", 10.0, false), ride("NJ", 800.0, true)])
+                .is_some()
+        );
+        // A long day train before the night train does.
+        assert!(
+            source
+                .price_run(&[ride("ICE", 900.0, false), ride("NJ", 800.0, true)])
+                .is_none()
+        );
+        assert!(source.price_run(&[ride("ICN", 800.0, true)]).is_none());
+        assert!(source.price_run(&[ride("IC", 800.0, false)]).is_none());
+    }
+
+    /// In the offers of the ÖBB shop, the price of a seat depends little on the distance.
+    #[test]
+    fn the_bundled_offers_give_a_flat_price_for_a_long_night_train() {
+        let data = FareData::bundled().unwrap();
+        let short = seat_estimate(&data.night_fares, 500.0, false);
+        let long = seat_estimate(&data.night_fares, 1200.0, false);
+        assert!(long.median < short.median * 1.5, "{short:?} {long:?}");
+        assert!(long.median < 100.0, "{long:?}");
+    }
+
+    /// Cross-validation scores each measure on trains that the fit did not use.
+    ///
+    /// Offers with one price for all trains give an error factor close to 1. A seat has no extra
+    /// over a seat, so the scores have eight measures.
+    #[test]
+    fn flat_offers_are_predicted_well() {
+        // Each train has its own pair of stations, so that the trains are in different folds.
+        let text = (0..20)
+            .map(|index| {
+                line(
+                    "NJ 466",
+                    400.0 + 20.0 * f64::from(index),
+                    40.0,
+                    100.0,
+                    180.0,
+                )
+                .replace(r#""name":"A""#, &format!(r#""name":"A{index}""#))
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let scores: Vec<MeasureScore> = NightFares::cross_validate(&text, 4).unwrap();
+        assert_eq!(scores.len(), 8);
+        for score in scores {
+            assert_eq!(score.count, 20, "{score:?}");
+            assert!(score.median_error < 1.05, "{score:?}");
+            assert!((score.inside_share - 1.0).abs() < f64::EPSILON, "{score:?}");
+        }
+    }
+
+    /// A fit needs at least five trains.
+    #[test]
+    fn too_few_trains_give_no_estimate() {
+        let fares = NightFares::from_jsonl(&line("NJ 1", 500.0, 40.0, 100.0, 180.0)).unwrap();
+        assert!(
+            fares
+                .estimate(
+                    NightOperator::Oebb,
+                    Accommodation::Seat,
+                    PriceBasis::WithoutPass,
+                    700.0,
+                    false
+                )
+                .is_none()
+        );
     }
 }

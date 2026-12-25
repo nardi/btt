@@ -356,3 +356,175 @@ pub(crate) fn operator_countries(text: &str) -> Result<HashMap<SmolStr, SmolStr>
         .map(|entry| (entry.id, entry.country))
         .collect())
 }
+
+#[cfg(test)]
+mod tests {
+    //! Demonstrations for `ModelConfig`, the priors and tables of the price model.
+    //!
+    //! `CONFIG` is a small `price_model.toml` with one country, one operator and one rule for a
+    //! kind of train.
+
+    use crate::price_model::config::{
+        CountryLevel, GlobalLevel, KindOffsets, KindRule, ModelConfig, NoisePrior, OperatorPrior,
+        SharedTrains, Spread, TrainKind, operator_countries,
+    };
+
+    /// A configuration without the optional weights and spreads.
+    const CONFIG: &str = r#"
+        half_life_days = 180.0
+        interval_share = 0.8
+        outlier_limit = 2.0
+        default_shift_kilometres = 20.0
+        reference_kilometres = 200.0
+
+        [noise]
+        standard_deviation = 0.4
+        prior_weight = 5.0
+
+        [global]
+        euro_per_kilometre = 0.15
+        slope = 0.8
+        intercept_standard_deviation = 0.5
+        slope_standard_deviation = 0.2
+
+        [spread]
+        country = 0.3
+        country_slope = 0.1
+        operator = 0.3
+        operator_slope = 0.1
+        operator_base = 0.2
+        operator_curve = 0.1
+        kind = 0.2
+        kind_slope = 0.1
+        country_kind = 0.1
+        category = 0.1
+        border = 0.2
+
+        [kind_offsets]
+        high_speed = 0.2
+        long_distance = 0.0
+        regional = -0.2
+        night = 0.1
+        bus = -0.4
+
+        [[country]]
+        code = "CZ"
+        euro_per_kilometre = 0.08
+        shift_kilometres = 5.0
+
+        [[operator]]
+        id = "flixtrain"
+        offset = -0.3
+        kind = "long_distance"
+
+        [[kind_rule]]
+        kind = "high_speed"
+        categories = ["ICE"]
+    "#;
+
+    /// Returns the configuration that `CONFIG` describes.
+    fn config() -> ModelConfig {
+        ModelConfig::from_toml(CONFIG).unwrap()
+    }
+
+    /// A configuration has a level for all countries and a level for each listed country.
+    #[test]
+    fn a_listed_country_has_its_own_level() {
+        let config = config();
+        let GlobalLevel {
+            euro_per_kilometre, ..
+        } = config.global;
+        let czech: &CountryLevel = config.country("CZ").unwrap();
+        assert!(czech.euro_per_kilometre < euro_per_kilometre);
+        assert!(config.country("DE").is_none());
+    }
+
+    /// A country without a shift of its own has the default shift.
+    #[test]
+    fn the_shift_of_a_country_has_a_default() {
+        let config = config();
+        assert!((config.shift_kilometres(Some("CZ")) - 5.0).abs() < f64::EPSILON);
+        assert!((config.shift_kilometres(Some("DE")) - 20.0).abs() < f64::EPSILON);
+        assert!((config.shift_kilometres(None) - 20.0).abs() < f64::EPSILON);
+    }
+
+    /// The category of a train gives its kind, and then the operator does.
+    ///
+    /// Categories are compared without regard to case. A train with berths is a night train, and
+    /// a train that no rule matches is regional.
+    #[test]
+    fn the_kind_of_a_train_has_an_order_of_sources() {
+        let config = config();
+        let rule: &KindRule = &config.kind_rules[0];
+        assert_eq!(rule.categories, ["ice"]);
+        assert!(rule.operators.is_empty());
+        assert_eq!(config.kind_of("db", "Ice", false), TrainKind::HighSpeed);
+        let flixtrain: &OperatorPrior = config.operator("flixtrain").unwrap();
+        assert_eq!(flixtrain.kind, Some(TrainKind::LongDistance));
+        assert_eq!(
+            config.kind_of("flixtrain", "FLX", false),
+            TrainKind::LongDistance
+        );
+        assert_eq!(config.kind_of("db", "RE", false), TrainKind::Regional);
+        assert_eq!(config.kind_of("db", "ICE", true), TrainKind::Night);
+    }
+
+    /// Each kind of train has a prior offset, a name and a rank.
+    ///
+    /// A run with several kinds of train has the kind with the highest rank.
+    #[test]
+    fn kinds_of_train_have_offsets_and_ranks() {
+        let offsets: KindOffsets = config().kind_offsets;
+        assert!(offsets.of(TrainKind::HighSpeed) > offsets.of(TrainKind::Bus));
+        assert!(TrainKind::Night.rank() > TrainKind::HighSpeed.rank());
+        assert!(TrainKind::Regional.rank() > TrainKind::Bus.rank());
+        assert_eq!(TrainKind::LongDistance.text(), "long-distance");
+    }
+
+    /// A file can omit the optional weights and spreads.
+    ///
+    /// A weight or a spread of 0 leaves its level or its term out of the model.
+    #[test]
+    fn omitted_terms_are_zero() {
+        let config = config();
+        let NoisePrior {
+            kind_weight,
+            operator_weight,
+            ..
+        } = config.noise;
+        let Spread {
+            base,
+            country_base,
+            border_operator,
+            ..
+        } = config.spread;
+        for value in [
+            kind_weight,
+            operator_weight,
+            base,
+            country_base,
+            border_operator,
+        ] {
+            assert!(value.abs() < f64::EPSILON);
+        }
+        let shared: SharedTrains = config.shared_trains;
+        assert_eq!(shared.kept_runs, SharedTrains::default().kept_runs);
+    }
+
+    /// The operators file gives the home country of each operator.
+    #[test]
+    fn an_operator_has_a_home_country() {
+        let text = "[[operator]]\nid = \"oebb\"\ncountry = \"AT\"";
+        let countries = operator_countries(text).unwrap();
+        assert_eq!(countries["oebb"], "AT");
+    }
+
+    /// A share or a price outside its range is not accepted.
+    #[test]
+    fn impossible_values_are_rejected() {
+        let share = CONFIG.replace("interval_share = 0.8", "interval_share = 1.5");
+        assert!(ModelConfig::from_toml(&share).is_err());
+        let price = CONFIG.replace("euro_per_kilometre = 0.08", "euro_per_kilometre = 0.0");
+        assert!(ModelConfig::from_toml(&price).is_err());
+    }
+}

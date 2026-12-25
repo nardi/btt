@@ -6,7 +6,7 @@ use serde::Deserialize;
 use smol_str::SmolStr;
 
 use crate::FareDataError;
-use crate::price_book::{RideFacts, TicketPriceSource};
+use crate::price_source::{RideFacts, TicketPriceSource};
 
 /// A tariff of the form `base + per_kilometre * distance` in the operator's currency.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -176,9 +176,55 @@ pub(crate) fn windows_from_toml(text: &str) -> Result<Vec<BookingWindow>, FareDa
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::FareData;
+    //! Demonstrations for `DistanceTariff`, `ExchangeRates` and `BookingWindow`, as they are read
+    //! from their data files.
 
+    use crate::FareData;
+    use crate::price_source::{RideFacts, TicketPriceSource};
+    use crate::tariff::{
+        BookingWindow, DistanceTariff, ExchangeRates, exchange_rates, tariffs_from_toml,
+        windows_from_toml,
+    };
+
+    /// The text of a `tariffs.toml` with one tariff and the exchange rates.
+    const TARIFFS: &str = r#"
+        [exchange_rates]
+        chf_to_eur = 1.05
+        pln_to_eur = 0.23
+        sek_to_eur = 0.09
+        dkk_to_eur = 0.13
+        huf_to_eur = 0.0025
+
+        [[tariff]]
+        id = "example"
+        operator = "Example Rail"
+        country = "CZ"
+        source = "https://example.org"
+        as_of = "2026-01-01"
+        notes = "An example."
+        base = 30.0
+        per_kilometre = 2.0
+        euro_per_crown = 0.04
+    "#;
+
+    /// A tariff gives the price of a distance as a fixed part and a part per kilometre.
+    #[test]
+    fn a_tariff_grows_with_the_distance() {
+        let tariffs: Vec<DistanceTariff> = tariffs_from_toml(TARIFFS).unwrap();
+        assert!((tariffs[0].price_crowns(100.0) - 230.0).abs() < 1e-9);
+        assert!((tariffs[0].price_euro(100.0) - 9.2).abs() < 1e-9);
+    }
+
+    /// The exchange rates give the value in euro for one unit of a currency.
+    #[test]
+    fn a_price_in_another_currency_has_a_rate_to_euro() {
+        let rates: ExchangeRates = exchange_rates(TARIFFS).unwrap();
+        assert_eq!(rates.euro_per("EUR"), Some(1.0));
+        assert_eq!(rates.euro_per("CHF"), Some(1.05));
+        assert_eq!(rates.euro_per("GBP"), None);
+    }
+
+    /// The tariff of the data file matches the published Czech prices.
     #[test]
     fn the_czech_formula_matches_the_published_prices() {
         let data = FareData::bundled().unwrap();
@@ -193,6 +239,33 @@ mod tests {
         }
     }
 
+    /// The data files contain a booking window for Germany.
+    #[test]
+    fn booking_windows_load() {
+        let data = FareData::bundled().unwrap();
+        assert!(
+            data.booking_windows
+                .iter()
+                .any(|window| window.country == "DE")
+        );
+    }
+
+    /// A booking window gives the number of days before the departure that sales open.
+    #[test]
+    fn a_window_counts_the_days_before_departure() {
+        let text = r#"
+            [[window]]
+            country = "DE"
+            days = 180
+            operator = "DB"
+            source = "https://example.org"
+            notes = "An example."
+        "#;
+        let windows: Vec<BookingWindow> = windows_from_toml(text).unwrap();
+        assert_eq!(windows[0].days, 180);
+    }
+
+    /// A tariff prices a run only when every ride is inside its country.
     #[test]
     fn the_tariff_prices_only_domestic_runs() {
         let data = FareData::bundled().unwrap();
@@ -213,16 +286,6 @@ mod tests {
             tariff
                 .price_run(&[ride("CZ", "CZ"), ride("CZ", "SK")])
                 .is_none()
-        );
-    }
-
-    #[test]
-    fn booking_windows_load() {
-        let data = FareData::bundled().unwrap();
-        assert!(
-            data.booking_windows
-                .iter()
-                .any(|window| window.country == "DE")
         );
     }
 }

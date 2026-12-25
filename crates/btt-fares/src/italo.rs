@@ -7,17 +7,6 @@ use smol_str::SmolStr;
 /// be the same place.
 const MATCH_DISTANCE_METERS: f64 = 1_500.0;
 
-/// An Italo station.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ItaloStation {
-    /// Name of the station.
-    pub name: SmolStr,
-    /// The code the booking site takes, such as `RMT` for Roma Termini.
-    pub code: SmolStr,
-    /// Where the station is.
-    pub coordinates: GeoCoordinates,
-}
-
 /// The stations that Italo serves.
 #[derive(Debug, Clone)]
 pub struct ItaloStations {
@@ -63,11 +52,27 @@ impl ItaloStations {
     }
 }
 
+/// An Italo station.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ItaloStation {
+    /// Name of the station.
+    pub name: SmolStr,
+    /// The code the booking site takes, such as `RMT` for Roma Termini.
+    pub code: SmolStr,
+    /// Where the station is.
+    pub coordinates: GeoCoordinates,
+}
+
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::FareData;
+    //! Demonstrations for `ItaloStations`, which finds the Italo station at a position.
 
+    use btt_model::GeoCoordinates;
+
+    use crate::FareData;
+    use crate::italo::{ItaloStation, ItaloStations};
+
+    /// A position next to a station of the data file finds the code of the station.
     #[test]
     fn a_position_finds_the_station_next_to_it() {
         let data = FareData::bundled().unwrap();
@@ -83,5 +88,20 @@ mod tests {
         );
         let amsterdam = GeoCoordinates::from_degrees(52.3791, 4.9003).unwrap();
         assert!(data.italo_stations.station_near(amsterdam).is_none());
+    }
+
+    /// Of two stations within 1.5 km, the nearer one is the match.
+    #[test]
+    fn the_nearer_of_two_stations_wins() {
+        let station = |code: &str, latitude| ItaloStation {
+            name: code.into(),
+            code: code.into(),
+            coordinates: GeoCoordinates::from_degrees(latitude, 12.5).unwrap(),
+        };
+        let stations = ItaloStations {
+            stations: vec![station("SOUTH", 41.900), station("NORTH", 41.910)],
+        };
+        let position = GeoCoordinates::from_degrees(41.908, 12.5).unwrap();
+        assert_eq!(stations.station_near(position).unwrap().code, "NORTH");
     }
 }

@@ -7,18 +7,6 @@ use smol_str::SmolStr;
 /// to be the same place.
 const MATCH_DISTANCE_METERS: f64 = 500.0;
 
-/// A station with the code a booking site takes.
-#[derive(Debug, Clone, PartialEq)]
-pub struct CodedStation {
-    /// The code, such as the UIC number 8500010 of Basel SBB for the SBB site, or the EVA
-    /// number 8011160 of Berlin Hbf for the DB site.
-    pub code: SmolStr,
-    /// Name of the station as the booking site writes it.
-    pub name: SmolStr,
-    /// Where the station is.
-    pub coordinates: GeoCoordinates,
-}
-
 /// A table of stations for one booking site.
 #[derive(Debug, Clone)]
 pub struct StationTable {
@@ -80,11 +68,29 @@ impl StationTable {
     }
 }
 
+/// A station with the code a booking site takes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CodedStation {
+    /// The code, such as the UIC number 8500010 of Basel SBB for the SBB site, or the EVA
+    /// number 8011160 of Berlin Hbf for the DB site.
+    pub code: SmolStr,
+    /// Name of the station as the booking site writes it.
+    pub name: SmolStr,
+    /// Where the station is.
+    pub coordinates: GeoCoordinates,
+}
+
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::FareData;
+    //! Demonstrations for `StationTable`, which matches a position to the code that a booking
+    //! site takes.
 
+    use btt_model::GeoCoordinates;
+
+    use crate::FareData;
+    use crate::station_table::{CodedStation, StationTable};
+
+    /// A position next to a Swiss station finds its UIC number.
     #[test]
     fn a_position_finds_the_swiss_station_next_to_it() {
         let data = FareData::bundled().unwrap();
@@ -102,6 +108,7 @@ mod tests {
         assert!(data.sbb_stations.station_near(amsterdam).is_none());
     }
 
+    /// A larger maximum distance finds the nearest station of a table with few stations.
     #[test]
     fn a_wider_distance_finds_the_nearest_station_of_the_table() {
         let data = FareData::bundled().unwrap();
@@ -115,6 +122,24 @@ mod tests {
         assert!(sleeper.station_within(gesundbrunnen, 1_000.0).is_none());
     }
 
+    /// Among the entries at one position, a name without brackets is the match.
+    ///
+    /// Such a name is the name of the whole station.
+    #[test]
+    fn the_whole_station_wins_over_a_part_of_it() {
+        let position = GeoCoordinates::from_degrees(52.5256, 13.3696).unwrap();
+        let entry = |code: &str, name: &str| CodedStation {
+            code: code.into(),
+            name: name.into(),
+            coordinates: position,
+        };
+        let table = StationTable {
+            stations: vec![entry("1", "Berlin Hbf (S-Bahn)"), entry("2", "Berlin Hbf")],
+        };
+        assert_eq!(table.station_near(position).unwrap().code, "2");
+    }
+
+    /// The DB table of the data files has the EVA number of a whole station.
     #[test]
     fn a_position_finds_the_db_station_and_prefers_the_whole_station() {
         let data = FareData::bundled().unwrap();
