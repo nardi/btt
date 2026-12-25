@@ -12,7 +12,9 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{QuoteError, QuoteStore, RequestLimiter};
+use crate::error::{QuoteError, with_one_retry};
+use crate::limiter::RequestLimiter;
+use crate::store::QuoteStore;
 
 /// What the client says about itself, in the generic form the booking sites accept.
 const USER_AGENT: &str = concat!(
@@ -33,6 +35,84 @@ const FAILURE_PAUSE: Duration = Duration::from_mins(15);
 
 /// How long the solutions of a search are kept. Prices change with demand, so the time is short.
 const QUOTE_LIFETIME: Duration = Duration::from_mins(30);
+
+/// Fetches solutions from the site, keeps them for a while and spaces its requests out.
+pub struct TrenitaliaService {
+    /// The HTTP client.
+    client: Client,
+    /// Keeps the solutions of searches.
+    store: Arc<dyn QuoteStore>,
+    /// Spaces requests out and stops them after a failure.
+    limiter: RequestLimiter,
+}
+
+impl TrenitaliaService {
+    /// Creates a service that keeps its answers in a store.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the HTTP client cannot be built.
+    pub fn new(store: Arc<dyn QuoteStore>) -> Result<Self, QuoteError> {
+        Ok(Self {
+            client: Client::builder()
+                .user_agent(USER_AGENT)
+                .timeout(Duration::from_secs(20))
+                .build()?,
+            store,
+            limiter: RequestLimiter::new(MINIMUM_INTERVAL, FAILURE_PAUSE),
+        })
+    }
+
+    /// Returns the solutions of a search. A search made in the last half hour is answered from
+    /// the store.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when requests are paused after a failure, the request fails or is
+    /// refused, or the answer has an unexpected shape. A failure pauses requests for 15 minutes.
+    pub async fn solutions(&self, search: &Search) -> Result<Vec<Solution>, QuoteError> {
+        let key = search.cache_key();
+        if let Some(solutions) = self
+            .store
+            .load(&key, QUOTE_LIFETIME)
+            .and_then(|document| serde_json::from_str(&document).ok())
+        {
+            return Ok(solutions);
+        }
+        let result = with_one_retry(|| self.fetch(search)).await;
+        match &result {
+            Ok(solutions) => {
+                if let Ok(document) = serde_json::to_string(solutions) {
+                    self.store.save(&key, &document);
+                }
+            }
+            Err(QuoteError::Paused) => {}
+            Err(_) => self.limiter.report_failure().await,
+        }
+        result
+    }
+
+    /// Asks the site for the solutions of a search.
+    async fn fetch(&self, search: &Search) -> Result<Vec<Solution>, QuoteError> {
+        if !self.limiter.wait_for_turn().await {
+            return Err(QuoteError::Paused);
+        }
+        let response = self
+            .client
+            .post(SOLUTIONS_URL)
+            .header("accept", "application/json")
+            .json(&search.request())
+            .send()
+            .await?;
+        if !response.status().is_success() {
+            return Err(QuoteError::Refused {
+                url: SOLUTIONS_URL.to_owned(),
+                status: response.status().as_u16(),
+            });
+        }
+        parse_solutions(&response.json().await?)
+    }
+}
 
 /// A search on the site.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,12 +178,25 @@ pub struct Solution {
     pub price: Option<f64>,
 }
 
+/// Returns the solution that leaves at the given moment, in seconds since the Unix epoch, with
+/// the given number of trains.
+pub fn find_solution(
+    solutions: &[Solution],
+    departure_unix_seconds: i64,
+    train_count: usize,
+) -> Option<&Solution> {
+    solutions.iter().find(|solution| {
+        solution.departure.timestamp() == departure_unix_seconds
+            && solution.trains.len() == train_count
+    })
+}
+
 /// Reads the solutions from an answer of the site.
 ///
 /// # Errors
 ///
 /// Returns an error when the answer has no list of solutions.
-pub fn parse_solutions(response: &Value) -> Result<Vec<Solution>, QuoteError> {
+pub(crate) fn parse_solutions(response: &Value) -> Result<Vec<Solution>, QuoteError> {
     let solutions = response
         .get("solutions")
         .and_then(Value::as_array)
@@ -153,104 +246,35 @@ pub fn parse_solutions(response: &Value) -> Result<Vec<Solution>, QuoteError> {
         .collect())
 }
 
-/// Returns the solution that leaves at the given moment, in seconds since the Unix epoch, with
-/// the given number of trains.
-pub fn find_solution(
-    solutions: &[Solution],
-    departure_unix_seconds: i64,
-    train_count: usize,
-) -> Option<&Solution> {
-    solutions.iter().find(|solution| {
-        solution.departure.timestamp() == departure_unix_seconds
-            && solution.trains.len() == train_count
-    })
-}
-
-/// Fetches solutions from the site, keeps them for a while and spaces its requests out.
-pub struct TrenitaliaService {
-    /// The HTTP client.
-    client: Client,
-    /// Keeps the solutions of searches.
-    store: Arc<dyn QuoteStore>,
-    /// Spaces requests out and stops them after a failure.
-    limiter: RequestLimiter,
-}
-
-impl TrenitaliaService {
-    /// Creates a service that keeps its answers in a store.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the HTTP client cannot be built.
-    pub fn new(store: Arc<dyn QuoteStore>) -> Result<Self, QuoteError> {
-        Ok(Self {
-            client: Client::builder()
-                .user_agent(USER_AGENT)
-                .timeout(Duration::from_secs(20))
-                .build()?,
-            store,
-            limiter: RequestLimiter::new(MINIMUM_INTERVAL, FAILURE_PAUSE),
-        })
-    }
-
-    /// Returns the solutions of a search. A search made in the last half hour is answered from
-    /// the store.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when requests are paused after a failure, the request fails or is
-    /// refused, or the answer has an unexpected shape. A failure pauses requests for 15 minutes.
-    pub async fn solutions(&self, search: &Search) -> Result<Vec<Solution>, QuoteError> {
-        let key = search.cache_key();
-        if let Some(solutions) = self
-            .store
-            .load(&key, QUOTE_LIFETIME)
-            .and_then(|document| serde_json::from_str(&document).ok())
-        {
-            return Ok(solutions);
-        }
-        let result = crate::with_one_retry(|| self.fetch(search)).await;
-        match &result {
-            Ok(solutions) => {
-                if let Ok(document) = serde_json::to_string(solutions) {
-                    self.store.save(&key, &document);
-                }
-            }
-            Err(QuoteError::Paused) => {}
-            Err(_) => self.limiter.report_failure().await,
-        }
-        result
-    }
-
-    /// Asks the site for the solutions of a search.
-    async fn fetch(&self, search: &Search) -> Result<Vec<Solution>, QuoteError> {
-        if !self.limiter.wait_for_turn().await {
-            return Err(QuoteError::Paused);
-        }
-        let response = self
-            .client
-            .post(SOLUTIONS_URL)
-            .header("accept", "application/json")
-            .json(&search.request())
-            .send()
-            .await?;
-        if !response.status().is_success() {
-            return Err(QuoteError::Refused {
-                url: SOLUTIONS_URL.to_owned(),
-                status: response.status().as_u16(),
-            });
-        }
-        parse_solutions(&response.json().await?)
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::*;
+    //! Demonstrations for `TrenitaliaService` and the `Solution`s it returns.
 
-    #[test]
-    fn solutions_are_read_with_their_trains_and_prices() {
-        let response = json!({ "solutions": [
+    use std::sync::Arc;
+
+    use chrono::DateTime;
+    use serde_json::{Value, json};
+
+    use crate::store::{MemoryStore, QuoteStore};
+    use crate::trenitalia::{Search, Solution, TrenitaliaService, find_solution, parse_solutions};
+
+    /// Returns a search for one adult.
+    fn search() -> Search {
+        Search {
+            origin_id: 830_004_700,
+            destination_id: 830_005_043,
+            departure: chrono::NaiveDate::from_ymd_opt(2026, 10, 20)
+                .unwrap()
+                .and_hms_opt(13, 0, 0)
+                .unwrap(),
+            adults: 1,
+            children: 0,
+        }
+    }
+
+    /// Returns a trimmed answer of the site.
+    fn answer() -> Value {
+        json!({ "solutions": [
             { "solution": {
                 "departureTime": "2026-10-14T13:02:00.000+02:00",
                 "arrivalTime": "2026-10-14T16:09:00.000+02:00",
@@ -268,8 +292,27 @@ mod tests {
                 "trains": [{ "acronym": "R", "name": "12381" }],
                 "price": { "currency": "€", "amount": 26 }
             } }
-        ] });
-        let solutions = parse_solutions(&response).unwrap();
+        ] })
+    }
+
+    /// A search made in the last half hour is answered from the store.
+    #[tokio::test]
+    async fn a_search_made_before_needs_no_request() {
+        let solutions: Vec<Solution> = parse_solutions(&answer()).unwrap();
+        let store = Arc::new(MemoryStore::default());
+        store.save(
+            &search().cache_key(),
+            &serde_json::to_string(&solutions).unwrap(),
+        );
+        let service = TrenitaliaService::new(store).unwrap();
+        service.limiter.report_failure().await;
+        assert_eq!(service.solutions(&search()).await.unwrap(), solutions);
+    }
+
+    /// A solution is found by its departure and number of trains, with its price if sold.
+    #[test]
+    fn solutions_are_read_with_their_trains_and_prices() {
+        let solutions = parse_solutions(&answer()).unwrap();
         assert_eq!(solutions[0].trains, ["RV 3030", "FR 9321"]);
         assert_eq!(solutions[0].price, Some(46.2));
         assert_eq!(solutions[1].price, None);
@@ -280,19 +323,10 @@ mod tests {
         assert!(find_solution(&solutions, departure, 1).is_none());
     }
 
+    /// The request names the stations, the departure and a limit of ten solutions.
     #[test]
     fn the_request_has_the_shape_of_the_pages() {
-        let search = Search {
-            origin_id: 830_004_700,
-            destination_id: 830_005_043,
-            departure: chrono::NaiveDate::from_ymd_opt(2026, 10, 20)
-                .unwrap()
-                .and_hms_opt(13, 0, 0)
-                .unwrap(),
-            adults: 1,
-            children: 0,
-        };
-        let request = search.request();
+        let request = search().request();
         assert_eq!(request["departureLocationId"], 830_004_700);
         assert_eq!(request["departureTime"], "2026-10-20T13:00:00.000");
         assert_eq!(request["criteria"]["limit"], 10);

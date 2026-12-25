@@ -42,17 +42,33 @@ impl QuoteStore for MemoryStore {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    //! Demonstrations for `MemoryStore`, used through the trait `QuoteStore` as the services use
+    //! it.
 
+    use std::time::Duration;
+
+    use crate::store::{MemoryStore, QuoteStore};
+
+    /// A saved document loads until it is older than the age the reader accepts.
     #[test]
     fn a_saved_document_loads_until_it_is_too_old() {
+        let store: &dyn QuoteStore = &MemoryStore::default();
+        store.save("a", "one");
+        let minute = Duration::from_mins(1);
+        assert_eq!(store.load("a", minute).as_deref(), Some("one"));
+        assert_eq!(store.load("a", Duration::ZERO), None);
+        assert_eq!(store.load("b", minute), None);
+    }
+
+    /// A later document replaces the earlier one under the same key.
+    #[test]
+    fn a_later_document_replaces_the_earlier_one() {
         let store = MemoryStore::default();
         store.save("a", "one");
+        store.save("a", "two");
         assert_eq!(
             store.load("a", Duration::from_mins(1)).as_deref(),
-            Some("one")
+            Some("two")
         );
-        assert_eq!(store.load("a", Duration::ZERO), None);
-        assert_eq!(store.load("b", Duration::from_mins(1)), None);
     }
 }

@@ -11,7 +11,7 @@ use reqwest::Client;
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
-use crate::QuoteError;
+use crate::error::QuoteError;
 use crate::site::{
     ConnectionSearch, ConnectionSource, SiteConnection, check_status, local_time, lowest,
 };
@@ -82,7 +82,7 @@ impl Italo {
 }
 
 /// Builds the search that the site's page sends.
-pub fn request(search: &ConnectionSearch) -> Value {
+pub(crate) fn request(search: &ConnectionSearch) -> Value {
     json!({
         "isRoundTrip": false,
         "departureStation": search.origin,
@@ -129,7 +129,7 @@ fn segment_price(segment: &Value, product_class: &str) -> Option<f64> {
 /// # Errors
 ///
 /// Returns an error when the answer has no list of solutions.
-pub fn parse_connections(response: &Value) -> Result<Vec<SiteConnection>, QuoteError> {
+pub(crate) fn parse_connections(response: &Value) -> Result<Vec<SiteConnection>, QuoteError> {
     let solutions = response
         .pointer("/trips/0/travelSolutions")
         .and_then(Value::as_array)
@@ -276,10 +276,16 @@ impl Italo {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    //! Demonstrations for `Italo`, on answers in the shape that the site sends.
 
-    #[test]
-    fn solutions_take_the_lowest_fare_with_seats_of_each_class() {
+    use serde_json::json;
+
+    use crate::italo::{Italo, parse_connections, request};
+    use crate::site_testing::{answer_from_store, planned_search};
+
+    /// A solution takes the lowest fare of each class among the fares with seats.
+    #[tokio::test]
+    async fn solutions_take_the_lowest_fare_with_seats_of_each_class() {
         let fare = |class: &str, price: f64, seats: u64| {
             json!({ "productClass": class, "availableCount": seats,
                     "paxFares": [{ "fullPaxDiscountPrice": price }] })
@@ -296,5 +302,17 @@ mod tests {
         assert_eq!(connections[0].trains, ["Italo 9907"]);
         assert_eq!(connections[0].second_class_price, Some(53.9));
         assert_eq!(connections[0].first_class_price, Some(57.9));
+        // A service for Italo answers the same search from its store.
+        let search = planned_search("RG_", "RMT", "2026-11-20T05:50", 1);
+        let kept = answer_from_store(Italo::default(), &search, &connections).await;
+        assert_eq!(kept, connections);
+    }
+
+    /// The search names the station codes of the site and the day.
+    #[test]
+    fn the_search_names_the_stations_and_the_day() {
+        let sent = request(&planned_search("RG_", "RMT", "2026-11-20T05:50", 1));
+        assert_eq!(sent["departureStation"], "RG_");
+        assert_eq!(sent["departureDate"], "2026-11-20");
     }
 }

@@ -145,14 +145,17 @@ impl Reader<'_> {
 
 #[cfg(test)]
 mod tests {
+    //! Demonstrations for `parse`, which reads the literals in DWR replies.
+
     use serde_json::json;
 
-    use super::*;
+    use crate::js_literal::parse;
 
+    /// A literal with bare keys reads as JSON, and the rest of the text is returned with it.
     #[test]
     fn literals_with_bare_keys_read_as_json() {
         let (value, rest) =
-            parse(r#"{a:1,"b":[true,null,"x\"yÁ"],c:{d:-2.5,e:[]},f:{}});"#).unwrap();
+            parse(r#"{a:1,"b":[true,null,"x\"y\u00c1"],c:{d:-2.5,e:[]},f:{}});"#).unwrap();
         assert_eq!(
             value,
             json!({ "a": 1.0, "b": [true, null, "x\"yÁ"], "c": { "d": -2.5, "e": [] }, "f": {} })
@@ -160,6 +163,7 @@ mod tests {
         assert_eq!(rest, ");");
     }
 
+    /// A literal that breaks off or misses a colon is rejected.
     #[test]
     fn a_broken_literal_is_rejected() {
         assert!(parse("{a:1,").is_none());

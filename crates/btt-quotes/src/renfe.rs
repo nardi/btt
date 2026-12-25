@@ -10,7 +10,7 @@ use std::fmt::Write as _;
 use reqwest::Client;
 use serde_json::Value;
 
-use crate::QuoteError;
+use crate::error::QuoteError;
 use crate::site::{ConnectionSearch, ConnectionSource, SiteConnection, check_status, lowest};
 
 /// The address of the search link.
@@ -28,7 +28,7 @@ pub struct Renfe;
 
 /// Returns the link of a search on the site, which runs the search when opened. The site
 /// shows the station names it is given, and searches by the codes.
-fn search_link(
+pub(crate) fn search_link(
     origin_code: &str,
     origin_name: &str,
     destination_code: &str,
@@ -59,7 +59,7 @@ fn search_link(
 }
 
 /// Returns the reply value of a DWR answer, the literal after the call's two ids.
-fn reply_value(answer: &str) -> Option<Value> {
+pub(crate) fn reply_value(answer: &str) -> Option<Value> {
     let call = answer.find("r.handleCallback(")?;
     let after_ids = answer[call..].splitn(3, ',').nth(2)?;
     crate::js_literal::parse(after_ids).map(|(value, _)| value)
@@ -123,7 +123,7 @@ fn decimal_comma(text: &str) -> Option<f64> {
 /// # Errors
 ///
 /// Returns an error when the reply has no list of trains.
-pub fn parse_connections(reply: &Value) -> Result<Vec<SiteConnection>, QuoteError> {
+pub(crate) fn parse_connections(reply: &Value) -> Result<Vec<SiteConnection>, QuoteError> {
     let trips = reply
         .pointer("/listadoTrenes/0/listviajeViewEnlaceBean")
         .and_then(Value::as_array)
@@ -223,10 +223,14 @@ impl ConnectionSource for Renfe {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    //! Demonstrations for `Renfe`, on replies in the shape that the site sends.
 
-    #[test]
-    fn a_dwr_reply_gives_the_trains_with_their_lowest_fares() {
+    use crate::renfe::{Renfe, parse_connections, reply_value, search_link};
+    use crate::site_testing::{answer_from_store, planned_search};
+
+    /// A DWR reply gives the trains of the day with the lowest fare of each class.
+    #[tokio::test]
+    async fn a_dwr_reply_gives_the_trains_with_their_lowest_fares() {
         let answer = r#"throw 'allowScriptTagRemoting is false.';
 (function(){
 var r=window.dwr._[0];
@@ -241,8 +245,13 @@ horaSalida:"06:27",completo:false,tarifasDisponibles:[
         assert_eq!(connections[0].second_class_price, Some(37.35));
         assert_eq!(connections[0].first_class_price, Some(44.7));
         assert!(!connections[0].not_for_sale);
+        // A service for Renfe answers the same search from its store.
+        let search = planned_search("60000", "71801", "2026-11-20T06:27", 1);
+        let kept = answer_from_store(Renfe, &search, &connections).await;
+        assert_eq!(kept, connections);
     }
 
+    /// The search link holds the station codes and the date, and no white space.
     #[test]
     fn the_search_link_carries_the_codes_and_the_date() {
         let date = chrono::NaiveDate::from_ymd_opt(2026, 11, 20).unwrap();
