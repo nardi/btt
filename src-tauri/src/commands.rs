@@ -19,6 +19,7 @@ use btt_backend::place_naming::provisional_place_name;
 use btt_backend::tickets::{first_traveller, plan_trip_pass_scenarios, plan_trip_tickets};
 use btt_model::CommandError;
 
+use crate::live_quote_log::{LiveQuoteOutcome, log_lookup};
 use crate::place_naming::name_provisional_places;
 use crate::state::AppState;
 
@@ -289,20 +290,16 @@ async fn quote_ticket(state: &AppState, request: &LiveQuoteRequest) -> Option<Li
     .await;
     let model_estimate = crate::price_learning::learn_from_lookup(state, request, &outcome);
     let quote = match &outcome {
-        crate::ticket_report::LiveQuoteOutcome::Quoted { price } => {
-            Some(LiveQuote::Priced(price.clone()))
-        }
-        crate::ticket_report::LiveQuoteOutcome::NotSold => Some(LiveQuote::Unavailable),
-        crate::ticket_report::LiveQuoteOutcome::SimilarTrip(similar) => {
-            Some(LiveQuote::Similar(similar.clone()))
-        }
+        LiveQuoteOutcome::Quoted { price } => Some(LiveQuote::Priced(price.clone())),
+        LiveQuoteOutcome::NotSold => Some(LiveQuote::Unavailable),
+        LiveQuoteOutcome::SimilarTrip(similar) => Some(LiveQuote::Similar(similar.clone())),
         _ => None,
     };
     let mut log = state
         .live_quote_log
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    crate::ticket_report::log_lookup(&mut log, request, outcome, site_answer, model_estimate);
+    log_lookup(&mut log, request, outcome, site_answer, model_estimate);
     quote
 }
 

@@ -1,69 +1,14 @@
-//! The log of live price lookups that the app keeps for problem reports, with the raw answers
-//! of the booking sites. Lookups go to the booking site that the address of the booking link
-//! names.
+//! Looks up the live price of a ticket on the booking site that its booking link names.
 
 use btt_model::{
     AccommodationRequest, EuroCents, ForeignAmount, LiveQuoteRequest, Price, PriceKind,
     PriceSource, SimilarTrip, TravelClass, UnixTimeMinutes,
 };
 use btt_quotes::sbb::{Quote, Search, find_trip};
-use serde::Serialize;
 
 use crate::booking_links::{BookingSite, parameter};
+use crate::live_quote_log::LiveQuoteOutcome;
 use crate::state::AppState;
-
-/// The most live price lookups the log keeps. The oldest go first.
-const MAXIMUM_LOGGED_LOOKUPS: usize = 100;
-
-/// How a live price lookup ended.
-#[derive(Debug, Clone, Serialize)]
-pub enum LiveQuoteOutcome {
-    /// The app has no service for the booking site.
-    NoService,
-    /// The booking link is not one the service reads.
-    UnsupportedLink,
-    /// The request to the booking site failed or was refused, or requests were paused.
-    Failed {
-        /// What went wrong.
-        error: String,
-    },
-    /// The site answered and has no trip at the planned departure with the planned rides.
-    NoMatchingTrip,
-    /// The site has the trip and no price for the class.
-    NoPriceForClass,
-    /// The site shows the trip and sells no ticket for it.
-    NotSold,
-    /// The site's price covers only part of the trip, so it is no price for the ticket.
-    PartialPrice,
-    /// The site gave a price in a currency the app does not convert.
-    UnknownCurrency {
-        /// The currency code.
-        currency: String,
-    },
-    /// The site gave a price.
-    Quoted {
-        /// The price as shown in the app, in euro.
-        price: Price,
-    },
-    /// The site has no trip with the planned trains, and sells a similar one.
-    SimilarTrip(SimilarTrip),
-}
-
-/// One live price lookup.
-#[derive(Debug, Clone, Serialize)]
-pub struct LiveQuoteLogEntry {
-    /// When the lookup was made, in RFC 3339 format.
-    pub at: String,
-    /// What was asked.
-    pub request: LiveQuoteRequest,
-    /// How it ended.
-    pub outcome: LiveQuoteOutcome,
-    /// Every trip with its prices that the site answered with, as it came back.
-    pub site_answer: Option<serde_json::Value>,
-    /// What the price model estimated for the ticket before it learned from the live price,
-    /// so a report shows how far off the model is.
-    pub model_estimate: Option<Price>,
-}
 
 /// Looks up the live price of a ticket, and returns how it ended with the answer of the site.
 pub async fn look_up(
@@ -980,30 +925,8 @@ async fn look_up_sbb(
     )
 }
 
-/// Adds a lookup to the log, dropping the oldest when the log is full.
-pub fn log_lookup(
-    log: &mut Vec<LiveQuoteLogEntry>,
-    request: &LiveQuoteRequest,
-    outcome: LiveQuoteOutcome,
-    site_answer: Option<serde_json::Value>,
-    model_estimate: Option<Price>,
-) {
-    if log.len() >= MAXIMUM_LOGGED_LOOKUPS {
-        log.remove(0);
-    }
-    log.push(LiveQuoteLogEntry {
-        at: chrono::Local::now().to_rfc3339(),
-        request: request.clone(),
-        outcome,
-        site_answer,
-        model_estimate,
-    });
-}
-
 #[cfg(test)]
 mod tests {
-    use btt_model::{TravelClass, UnixTimeMinutes};
-
     use super::*;
 
     #[test]
@@ -1015,20 +938,6 @@ mod tests {
         let without_link = db_departure(unix_seconds, None).unwrap();
         assert_eq!(without_link.to_rfc3339(), "2026-10-24T10:18:00+00:00");
         assert_eq!(summer.timestamp(), without_link.timestamp());
-    }
-
-    fn request(minute: u32) -> LiveQuoteRequest {
-        LiveQuoteRequest {
-            booking_link: "https://www.sbb.ch/en".into(),
-            first_departure_time: UnixTimeMinutes(minute),
-            ride_count: 1,
-            train_labels: Vec::new(),
-            travel_class: TravelClass::Second,
-            site_search: None,
-            run: None,
-            refresh: false,
-            accommodation: None,
-        }
     }
 
     #[test]
@@ -1091,38 +1000,5 @@ mod tests {
         // A pass holder pays the listed reservation and needs no estimate.
         let pass = accommodation_extra(&offers, "COUCHETTE", true, None).unwrap();
         assert!((pass - 94.9).abs() < 1e-9, "{pass}");
-    }
-
-    #[test]
-    fn the_log_drops_the_oldest_lookup_when_full() {
-        let mut log = Vec::new();
-        for minute in 0..=u32::try_from(MAXIMUM_LOGGED_LOOKUPS).unwrap() {
-            log_lookup(
-                &mut log,
-                &request(minute),
-                LiveQuoteOutcome::NoMatchingTrip,
-                None,
-                None,
-            );
-        }
-        assert_eq!(log.len(), MAXIMUM_LOGGED_LOOKUPS);
-        assert_eq!(log[0].request.first_departure_time, UnixTimeMinutes(1));
-    }
-
-    #[test]
-    fn a_lookup_serializes_with_its_outcome() {
-        let mut log = Vec::new();
-        log_lookup(
-            &mut log,
-            &request(5),
-            LiveQuoteOutcome::Failed {
-                error: "refused".to_owned(),
-            },
-            None,
-            None,
-        );
-        let json = serde_json::to_string(&log).unwrap();
-        assert!(json.contains(r#""Failed":{"error":"refused"}"#));
-        assert!(json.contains(r#""booking_link":"https://www.sbb.ch/en""#));
     }
 }

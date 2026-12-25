@@ -22,8 +22,8 @@ use rustc_hash::FxHashMap;
 use smol_str::SmolStr;
 use tauri::{AppHandle, Manager as _};
 
+use crate::live_quote_log::LiveQuoteOutcome;
 use crate::state::AppState;
-use crate::ticket_report::LiveQuoteOutcome;
 
 /// Environment variable that names the output file and starts the run.
 const OUTPUT_VARIABLE: &str = "BTT_PRICE_SEED_OUT";

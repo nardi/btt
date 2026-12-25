@@ -24,8 +24,8 @@ use rustc_hash::FxHashMap;
 use smol_str::SmolStr;
 use tauri::ipc::Channel;
 
+use crate::live_quote_log::LiveQuoteLogEntry;
 use crate::log_buffer::RecentLogLines;
-use crate::ticket_report::LiveQuoteLogEntry;
 use crate::timetable_updates::{
     KEPT_BUNDLE_FILES, TimetableUpdates, bundle_file_name, prune_bundles,
 };

@@ -3,6 +3,7 @@
 mod booking_links;
 mod booking_page;
 mod commands;
+mod live_quote_log;
 mod log_buffer;
 mod place_naming;
 mod portable;
@@ -15,6 +16,7 @@ mod sharing;
 mod site_quotes;
 mod state;
 mod ticket_report;
+mod timetable_commands;
 mod timetable_updates;
 mod webview_quotes;
 
@@ -60,12 +62,12 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             sharing::share_trip,
             sharing::export_trip_file,
             sharing::import_trip_file,
-            timetable_updates::timetable_status,
-            timetable_updates::check_timetable,
-            timetable_updates::operator_end_dates,
-            timetable_updates::timetable_feeds,
-            timetable_updates::download_timetable,
-            timetable_updates::set_timetable_checks,
+            timetable_commands::timetable_status,
+            timetable_commands::check_timetable,
+            timetable_commands::operator_end_dates,
+            timetable_commands::timetable_feeds,
+            timetable_commands::download_timetable,
+            timetable_commands::set_timetable_checks,
             portable::data_location_status,
             portable::set_portable_mode,
             portable::restart_app,

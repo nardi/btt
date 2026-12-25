@@ -4,8 +4,8 @@
 use btt_fares::RideFacts;
 use btt_model::{LiveQuoteRequest, Price, PriceObservation};
 
+use crate::live_quote_log::LiveQuoteOutcome;
 use crate::state::AppState;
-use crate::ticket_report::LiveQuoteOutcome;
 
 /// Days that a live price stays in the database. Forgetting has made older prices count for
 /// almost nothing.
