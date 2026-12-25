@@ -12,9 +12,6 @@ use btt_timetable::{BundleStationIndex, LoadedTimetableBundle};
 
 use crate::search::CandidateStation;
 
-/// Value of a station that cannot reach the arrival place.
-pub(crate) const UNREACHABLE: u32 = u32::MAX;
-
 /// Edges of the lower bound graph, stored by the station they lead to, so a search can run
 /// backwards from the arrival place, and by the station they start at, so one can run forwards
 /// from the departure place.
@@ -119,7 +116,7 @@ impl LowerBoundGraph {
 
     /// Fills `bounds` with the fewest minutes from the departure place to each station, starting
     /// from the departure candidates and their times from the place. Stations that take more
-    /// than `limit` minutes, or that the place can't reach, get `UNREACHABLE`.
+    /// than `limit` minutes, or that the place cannot reach, get `UNREACHABLE`.
     pub(crate) fn compute_bounds_from(
         &self,
         departure_candidates: &[CandidateStation],
@@ -137,6 +134,9 @@ impl LowerBoundGraph {
         );
     }
 }
+
+/// Value of a station that cannot reach the arrival place.
+pub(crate) const UNREACHABLE: u32 = u32::MAX;
 
 /// Puts the edges, sorted by their first station, into rows by that station. Returns the
 /// offsets of the rows, with one more entry for the end, and the edges as the other station and
@@ -197,5 +197,69 @@ fn shortest_minutes<'graph>(
                 queue.push(Reverse((through, other.0)));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Demonstrations for `LowerBoundGraph`, which gives the fewest minutes between stations.
+
+    use std::collections::BinaryHeap;
+
+    use btt_timetable::BundleStationIndex;
+
+    use crate::bundle_testing::{candidate, test_bundle};
+    use crate::lower_bound::{LowerBoundGraph, UNREACHABLE};
+
+    /// A bound is the time of the fastest ride on each section, without any time to change.
+    ///
+    /// The bound never exceeds the real time, so a search can prune with it.
+    #[test]
+    fn a_bound_adds_the_fastest_ride_of_each_section() {
+        let bundle = test_bundle(
+            3,
+            &[
+                (vec![0, 1], 100, vec![40]),
+                (vec![0, 1], 200, vec![30]),
+                (vec![1, 2], 300, vec![20]),
+            ],
+            &[],
+        );
+        let graph = LowerBoundGraph::new(&bundle);
+        let mut bounds = Vec::new();
+        let mut queue = BinaryHeap::new();
+        graph.compute_bounds(&[candidate(2, 5)], &mut bounds, &mut queue);
+        assert_eq!(bounds, [55, 25, 5]);
+        assert_eq!(graph.incoming(1), [(BundleStationIndex(0), 30)]);
+    }
+
+    /// A footpath is a section of the graph like a ride.
+    #[test]
+    fn a_footpath_shortens_a_bound() {
+        let bundle = test_bundle(2, &[(vec![0, 1], 100, vec![40])], &[(0, 1, 15)]);
+        let graph = LowerBoundGraph::new(&bundle);
+        let mut bounds = Vec::new();
+        graph.compute_bounds(&[candidate(1, 0)], &mut bounds, &mut BinaryHeap::new());
+        assert_eq!(bounds, [15, 0]);
+    }
+
+    /// Bounds from the departure place run forwards and stop at a limit.
+    #[test]
+    fn bounds_from_the_departure_place_stop_at_the_limit() {
+        let bundle = test_bundle(3, &[(vec![0, 1, 2], 100, vec![30, 30])], &[]);
+        let graph = LowerBoundGraph::new(&bundle);
+        let mut bounds = Vec::new();
+        graph.compute_bounds_from(&[candidate(0, 5)], 40, &mut bounds, &mut BinaryHeap::new());
+        assert_eq!(bounds, [5, 35, UNREACHABLE]);
+    }
+
+    /// A station without a way to the arrival place is unreachable.
+    #[test]
+    fn a_station_without_a_way_is_unreachable() {
+        let bundle = test_bundle(3, &[(vec![0, 1], 100, vec![30])], &[]);
+        let graph = LowerBoundGraph::new(&bundle);
+        let mut bounds = Vec::new();
+        graph.compute_bounds(&[candidate(1, 0)], &mut bounds, &mut BinaryHeap::new());
+        assert_eq!(bounds[2], UNREACHABLE);
     }
 }
