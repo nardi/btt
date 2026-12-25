@@ -41,6 +41,8 @@ jobs:
       - run: cargo test --workspace --exclude btt-builder
       # `otw` must stay independent of the transport and of the trips.
       - run: '! cargo tree -p otw -e normal --prefix none | grep -E "^(btt|nostr|otw-)"'
+      # `otw-devices` must stay independent of the transport and of the trips.
+      - run: '! cargo tree -p otw-devices -e normal --prefix none | grep -E "^(btt|nostr|otw-nostr)"'
 
   builder:
     name: Builder checks
