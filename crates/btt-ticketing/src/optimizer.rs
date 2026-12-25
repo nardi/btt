@@ -113,7 +113,7 @@ fn own_ticket_operator(rides: &[RideInput]) -> Option<&'static OwnTicketOperator
 }
 
 /// Who the tickets are for and how they are chosen.
-pub struct Settings<'a> {
+pub(crate) struct Settings<'a> {
     /// Class of travel.
     pub class: TravelClass,
     /// Age group on the first day of travel.
@@ -156,7 +156,7 @@ struct PassChoice<'a> {
 }
 
 /// One problem: the rides of a trip, and what it takes to price them.
-pub struct Problem<'a> {
+pub(crate) struct Problem<'a> {
     /// The rides in travel order.
     rides: &'a [RideInput],
     /// The data files.
@@ -245,7 +245,7 @@ fn fee_price(rule: &ReservationRule, class: TravelClass) -> Price {
 }
 
 /// Sums prices into a total.
-pub fn total_of<'a>(prices: impl IntoIterator<Item = &'a Price>) -> PriceTotal {
+fn total_of<'a>(prices: impl IntoIterator<Item = &'a Price>) -> PriceTotal {
     prices.into_iter().fold(
         PriceTotal {
             low: EuroCents::ZERO,

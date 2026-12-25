@@ -855,7 +855,8 @@ mod tests {
         }
     }
 
-    /// The planner shows a price for a journey that agrees with the ticket plan.
+    /// The planner shows a price for a journey, on single tickets or on a pass, that agrees with
+    /// the ticket plan.
     mod journey_prices {
         use std::num::NonZeroU32;
 
@@ -869,7 +870,7 @@ mod tests {
 
         use super::plan;
         use crate::rides::rides_of_journey;
-        use crate::ticket_planning::journey_price;
+        use crate::ticket_planning::{journey_price, journey_price_on_pass, pass_cents_for_class};
         use crate::ticket_testing::{date, fare_data, middle_total};
 
         /// Builds a journey of two connected rides of one day, with the stations it refers to.
@@ -991,6 +992,47 @@ mod tests {
             );
         }
 
+        /// On a pass, the price of a night journey equals what the pass plan adds to the pass.
+        #[test]
+        fn the_journey_price_on_a_pass_is_what_the_pass_does_not_cover() {
+            let (journey, stations) = connected_journey("oebb", "NJ", true);
+            let data = fare_data();
+            let book = PriceBook::from_data(data);
+            let on_pass = journey_price_on_pass(&journey, &stations, data, &book).unwrap();
+            let rides = rides_of_journey(TripPlaceId(NonZeroU32::MIN), &journey, &stations);
+            let plan = plan(rides, None);
+            let pass_strategy = plan
+                .strategies
+                .iter()
+                .find(|strategy| strategy.kind == StrategyKind::Pass)
+                .unwrap();
+            let extras: u32 = pass_strategy
+                .items
+                .iter()
+                .filter(|item| !matches!(item.product, TicketProduct::InterrailPass { .. }))
+                .map(|item| item.price.middle().0)
+                .sum();
+            assert!(extras > 0);
+            assert_eq!(on_pass.median().0, extras);
+        }
+
+        /// A pass holder pays a fee on top of the pass for some classes of train only.
+        ///
+        /// A class with a mandatory reservation or with berths has a fee. A class with an
+        /// optional reservation has none, and a train that the pass does not cover also gives
+        /// zero.
+        #[test]
+        fn a_pass_pays_a_fee_for_some_classes_of_train() {
+            let data = fare_data();
+            let fee = |category, operator, country, offers_berths| {
+                pass_cents_for_class(category, operator, Some(country), offers_berths, data)
+            };
+            assert_eq!(fee("TGV INOUI", "sncf", "FR", false), 1_500);
+            assert_eq!(fee("ICE", "db-fernverkehr", "DE", false), 0);
+            assert!(fee("NJ", "oebb", "AT", true) > 0);
+            assert_eq!(fee("FLX", "flixtrain", "DE", false), 0);
+        }
+
         /// A journey has no price when the operator of a train is unknown.
         #[test]
         fn a_journey_with_no_known_operator_gets_no_price() {
@@ -998,6 +1040,7 @@ mod tests {
             let data = fare_data();
             let book = PriceBook::from_data(data);
             assert!(journey_price(&journey, &stations, data, &book).is_none());
+            assert!(journey_price_on_pass(&journey, &stations, data, &book).is_none());
         }
     }
 

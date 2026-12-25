@@ -21,7 +21,7 @@ const COVERAGE_DAYS: u32 = PassDays::MAXIMUM as u32;
 
 /// One way of covering a leg in the choice of the whole trip.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LegOption {
+enum LegOption {
     /// A journey on single tickets.
     Single {
         /// The journey's cost in minutes of train travel.
@@ -61,43 +61,43 @@ impl LegOption {
 
 /// The options of one leg of the trip.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LegToPlan {
+struct LegToPlan {
     /// The leg's departure date, which is the first date of its pass journeys.
-    pub date: NaiveDate,
+    date: NaiveDate,
     /// The journeys the leg can take, single tickets and pass days.
-    pub options: SmallVec<[LegOption; 4]>,
+    options: SmallVec<[LegOption; 4]>,
 }
 
 /// A trip to solve, with everything the passes need to know.
 #[derive(Debug)]
-pub struct TripToPlan<'a> {
+struct TripToPlan<'a> {
     /// The options of each leg, in travel order. The dates never go backwards.
-    pub legs: &'a [LegToPlan],
+    legs: &'a [LegToPlan],
     /// The passes the traveller can buy.
-    pub passes: &'a PassCatalogue,
+    passes: &'a PassCatalogue,
     /// The age group that prices the passes.
-    pub age_group: PriceAgeGroup,
+    age_group: PriceAgeGroup,
     /// The class the traveller travels in.
-    pub class: TravelClass,
+    class: TravelClass,
     /// How many minutes of travel time one euro is worth, in hundredths of a minute. Zero
     /// buys no pass, because a pass saves only money.
-    pub price_weight_hundredths: u32,
+    price_weight_hundredths: u32,
 }
 
 /// One way of covering the whole trip: the chosen option of each leg, and the pass when the
 /// trip takes one.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TripScenario {
+struct TripScenario {
     /// The pass in the catalogue, or `None` when every leg takes single tickets.
-    pub pass: Option<usize>,
+    pass: Option<usize>,
     /// The first day of the pass's validity, or `None` without a pass.
-    pub pass_start: Option<NaiveDate>,
+    pass_start: Option<NaiveDate>,
     /// The chosen option of each leg, as an index into its options.
-    pub choices: Vec<usize>,
+    choices: Vec<usize>,
     /// The total cost of the journeys in minutes of train travel.
-    pub minutes: u64,
+    minutes: u64,
     /// The total price in euro cents, the pass included.
-    pub price_cents: u64,
+    price_cents: u64,
 }
 
 impl TripScenario {
@@ -145,7 +145,7 @@ struct Choice {
 /// A pass journey uses the day its first train leaves on and the days after it that its
 /// trains leave on, and it has to fit in the pass's validity. Legs that share a travel day,
 /// such as the legs of a same-day chain, share a day of the pass.
-pub fn solve(request: &TripToPlan<'_>) -> Vec<TripScenario> {
+fn solve(request: &TripToPlan<'_>) -> Vec<TripScenario> {
     let mut scenarios = vec![single_tickets_scenario(request.legs)];
     // Without a weight a pass saves nothing that counts, so the solve does not offer one.
     if request.price_weight_hundredths > 0 {
@@ -452,9 +452,16 @@ pub fn pass_scenarios(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use btt_model::PassOptionSummary;
-    use proptest::prelude::*;
+    //! Demonstrations for `pass_scenarios`, and for the solve that chooses the options and the
+    //! pass of the scenarios.
+
+    use btt_fares::PassCatalogue;
+    use btt_model::{
+        EuroCents, PassDays, PassOptionSummary, PassScenarioLeg, PriceWeight, Traveller,
+    };
+    use chrono::{Days, NaiveDate};
+
+    use crate::pass_plan::pass_scenarios;
 
     /// A small catalogue: one flexi pass of 4 days in a month for 200 euro, one continuous
     /// pass of 15 days for 500 euro, and one pass with no adult price.
@@ -494,94 +501,13 @@ mod tests {
         .unwrap()
     }
 
+    /// Returns the date that is `day` days after 1 July 2026.
     fn date(day: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(2026, 7, 1).unwrap() + Days::new(u64::from(day))
     }
 
-    /// The leg of the plan's deciding case: a slow regional train on single tickets and a
-    /// fast ICE that a pass covers for nothing.
-    fn ice_leg(day: u32) -> LegToPlan {
-        LegToPlan {
-            date: date(day),
-            options: smallvec::smallvec![
-                LegOption::Single {
-                    cost_minutes: 300,
-                    price_cents: EuroCents(3_500),
-                },
-                LegOption::Pass {
-                    cost_minutes: 120,
-                    price_cents: EuroCents(0),
-                    days: PassDays::new(1).unwrap(),
-                    first_date: date(day),
-                },
-            ],
-        }
-    }
-
-    fn request<'catalogue>(
-        legs: &'catalogue [LegToPlan],
-        weight: u32,
-        catalogue: &'catalogue PassCatalogue,
-    ) -> TripToPlan<'catalogue> {
-        TripToPlan {
-            legs,
-            passes: catalogue,
-            age_group: PriceAgeGroup::of(AgeGroup::Adult).unwrap(),
-            class: TravelClass::Second,
-            price_weight_hundredths: weight,
-        }
-    }
-
-    #[test]
-    fn the_pass_wins_when_its_days_are_worth_more_than_its_price() {
-        // The plan's case: four legs of a slow cheap train and a fast expensive one. On
-        // single tickets the regional train wins, and the pass turns every leg into the ICE.
-        let legs: Vec<LegToPlan> = [0, 1, 2, 3].iter().map(|day| ice_leg(*day)).collect();
-        let catalogue = catalogue();
-        let scenarios = solve(&request(&legs, 300, &catalogue));
-        assert_eq!(scenarios.len(), 3, "single tickets and the two passes");
-        let best = &scenarios[0];
-        assert_eq!(best.pass, Some(0), "the 200 euro pass covers all four legs");
-        assert_eq!(best.pass_start, Some(date(0)));
-        assert!(best.choices.iter().all(|&choice| choice == 1));
-        // Four ICE legs of 120 minutes and the pass price.
-        assert_eq!(best.minutes, 480);
-        assert_eq!(best.price_cents, 20_000);
-        // Single tickets come next, with the regional train on every leg, and the continuous
-        // pass of 500 euro last.
-        let singles = &scenarios[1];
-        assert_eq!(singles.pass, None);
-        assert!(singles.choices.iter().all(|&choice| choice == 0));
-        assert_eq!(singles.minutes, 1_200);
-        assert_eq!(singles.price_cents, 14_000);
-        assert_eq!(scenarios[2].pass, Some(1));
-    }
-
-    #[test]
-    fn a_day_the_pass_shares_between_legs_counts_once() {
-        // Legs of a chain on the same date share the pass day, so the flexi pass of four days
-        // covers all six, and the last leg, which has no pass option, takes single tickets.
-        let legs: Vec<LegToPlan> = [0, 0, 1, 1, 2, 2]
-            .iter()
-            .map(|day| ice_leg(*day))
-            .chain(std::iter::once(LegToPlan {
-                date: date(2),
-                options: smallvec::smallvec![LegOption::Single {
-                    cost_minutes: 400,
-                    price_cents: EuroCents(9_000),
-                }],
-            }))
-            .collect();
-        let catalogue = catalogue();
-        let scenarios = solve(&request(&legs, 300, &catalogue));
-        let best = &scenarios[0];
-        assert_eq!(best.pass, Some(0));
-        assert!(best.choices[..6].iter().all(|&choice| choice == 1));
-        assert_eq!(best.choices[6], 0, "the leg without a pass option");
-    }
-
-    /// The leg of `ice_leg` as the app sends it, with the journey on single tickets apart from
-    /// the pass options.
+    /// Builds a leg with the journeys of `ice_leg` as `pass_scenarios` takes it, with the
+    /// journey on single tickets apart from the pass options.
     fn scenario_leg(day: u32) -> PassScenarioLeg {
         PassScenarioLeg {
             date: date(day),
@@ -596,6 +522,7 @@ mod tests {
         }
     }
 
+    /// Each scenario contains its pass and, for each leg, the pass option that the leg takes.
     #[test]
     fn a_scenario_names_its_pass_and_the_pass_option_of_each_leg() {
         let legs: Vec<PassScenarioLeg> = (0..4).map(scenario_leg).collect();
@@ -606,7 +533,7 @@ mod tests {
         assert_eq!(pass.first_valid_date, date(0));
         assert_eq!(pass.last_valid_date, date(30));
         assert_eq!(pass.price, EuroCents(20_000));
-        // Every leg takes its first pass option, and the price holds the pass.
+        // Every leg takes its first pass option, and the price contains the pass.
         assert_eq!(best.pass_option_of_leg, vec![Some(0); 4]);
         assert_eq!(best.minutes, 480);
         assert_eq!(best.price, EuroCents(20_000));
@@ -615,6 +542,9 @@ mod tests {
         assert_eq!(singles.pass_option_of_leg, vec![None; 4]);
     }
 
+    /// A child gets no pass scenario.
+    ///
+    /// A child travels free on a pass with an adult, which the scenarios do not model.
     #[test]
     fn a_child_gets_single_tickets_only() {
         let legs: Vec<PassScenarioLeg> = (0..4).map(scenario_leg).collect();
@@ -624,189 +554,300 @@ mod tests {
         assert_eq!(scenarios[0].pass, None);
     }
 
-    #[test]
-    fn without_a_weight_no_pass_wins() {
-        let legs: Vec<LegToPlan> = [0, 1, 2, 3].iter().map(|day| ice_leg(*day)).collect();
-        let catalogue = catalogue();
-        let scenarios = solve(&request(&legs, 0, &catalogue));
-        assert_eq!(scenarios.len(), 1);
-        assert_eq!(scenarios[0].pass, None);
-    }
+    /// The solve chooses one option for each leg, and at most one pass with its window.
+    mod solving {
+        use btt_fares::{PassCatalogue, PassKind, PriceAgeGroup};
+        use btt_model::{AgeGroup, EuroCents, PassDays, TravelClass};
+        use chrono::{Days, NaiveDate};
+        use proptest::prelude::{Strategy, prop_assert_eq, proptest};
 
-    /// Returns the weighted cost of a choice of options, with the day rules, or `None` when
-    /// the choice breaks the window or the budget.
-    fn brute_force_choice(
-        request: &TripToPlan<'_>,
-        pass: Option<usize>,
-        start: Option<NaiveDate>,
-        choices: &[usize],
-    ) -> Option<u64> {
-        let (pass, start, budget) = match pass {
-            None => (None, None, u32::MAX),
-            Some(index) => {
-                let pass = &request.passes.passes[index];
-                let start = start?;
-                let budget = match pass.kind {
-                    PassKind::Flexi { travel_days } => u32::from(travel_days),
-                    PassKind::Continuous => u32::MAX,
-                };
-                (Some(pass), Some(start), budget)
-            }
-        };
-        let end = match (pass, start) {
-            (Some(pass), Some(start)) => pass.last_valid_date(start),
-            _ => NaiveDate::MAX,
-        };
-        let mut price = 0_u64;
-        let mut minutes = 0_u64;
-        let mut used_days: std::collections::BTreeSet<NaiveDate> =
-            std::collections::BTreeSet::new();
-        for (leg, &choice) in request.legs.iter().zip(choices) {
-            let option = leg.options[choice];
-            price += u64::from(option.price_cents().0);
-            minutes += u64::from(option.cost_minutes());
-            if let LegOption::Pass {
-                days, first_date, ..
-            } = option
-            {
-                pass?;
-                let last_used = first_date + Days::new(u64::from(days.days()) - 1);
-                if first_date < start.unwrap() || last_used > end {
-                    return None;
-                }
-                for day in 0..u32::from(days.days()) {
-                    used_days.insert(first_date + Days::new(u64::from(day)));
-                }
+        use super::{catalogue, date};
+        use crate::pass_plan;
+
+        /// Builds a leg with a slow regional train on single tickets and a fast ICE that a pass
+        /// covers for nothing.
+        fn ice_leg(day: u32) -> pass_plan::LegToPlan {
+            pass_plan::LegToPlan {
+                date: date(day),
+                options: smallvec::smallvec![
+                    pass_plan::LegOption::Single {
+                        cost_minutes: 300,
+                        price_cents: EuroCents(3_500),
+                    },
+                    pass_plan::LegOption::Pass {
+                        cost_minutes: 120,
+                        price_cents: EuroCents(0),
+                        days: PassDays::new(1).unwrap(),
+                        first_date: date(day),
+                    },
+                ],
             }
         }
-        if used_days.len() > budget as usize {
-            return None;
-        }
-        if let Some(pass) = pass {
-            let pass_price = pass
-                .price(request.age_group, request.class)
-                .unwrap_or(EuroCents(0));
-            price += u64::from(pass_price.0);
-        }
-        Some(minutes * 100 + u64::from(request.price_weight_hundredths) * price / 100)
-    }
 
-    /// Returns the best weighted cost of every combination of options, over every pass and
-    /// window that starts at a leg's date.
-    fn brute_force_best(request: &TripToPlan<'_>) -> Option<u64> {
-        let mut starts: Vec<NaiveDate> = request.legs.iter().map(|leg| leg.date).collect();
-        starts.dedup();
-        let mut best: Option<u64> = None;
-        let keep = |best: &mut Option<u64>, cost: Option<u64>| {
-            if let Some(cost) = cost {
-                *best = Some(best.map_or(cost, |known: u64| known.min(cost)));
-            }
-        };
-        let count = request.legs.len();
-        let mut choices = vec![0_usize; count];
-        // Walk every combination of options like an odometer.
-        loop {
-            keep(&mut best, brute_force_choice(request, None, None, &choices));
-            // Without a weight the solve offers no pass, so the search leaves them out too.
-            if request.price_weight_hundredths > 0 {
-                for (index, pass) in request.passes.passes.iter().enumerate() {
-                    if pass.price(request.age_group, request.class).is_none() {
-                        continue;
-                    }
-                    for &start in &starts {
-                        keep(
-                            &mut best,
-                            brute_force_choice(request, Some(index), Some(start), &choices),
-                        );
-                    }
-                }
-            }
-            // The next combination, or the end.
-            let mut position = count;
-            loop {
-                if position == 0 {
-                    return best;
-                }
-                position -= 1;
-                choices[position] += 1;
-                if choices[position] < request.legs[position].options.len() {
-                    break;
-                }
-                choices[position] = 0;
-            }
-        }
-    }
-
-    /// What a random leg is made of: its single option, its pass option with the days, and
-    /// the days the leg follows the one before.
-    type RandomLegPart = (LegOption, Option<(u32, EuroCents, PassDays, u8)>, u8);
-
-    /// Builds a random leg. The dates never go backwards, the way a trip's legs do.
-    fn random_leg() -> impl Strategy<Value = RandomLegPart> {
-        (
-            30..600_u32,
-            500..15_000_u32,
-            proptest::option::of((30..600_u32, 0..3_000_u32, 1..=3_u8, 0..=1_u8)),
-            0..=4_u8,
-        )
-            .prop_map(|(cost, price, pass, gap)| {
-                let single = LegOption::Single {
-                    cost_minutes: cost,
-                    price_cents: EuroCents(price),
-                };
-                let pass_option = pass.map(|(cost, price, days, extra_day)| {
-                    (
-                        cost,
-                        EuroCents(price),
-                        PassDays::new(days).unwrap(),
-                        extra_day,
-                    )
-                });
-                (single, pass_option, gap)
-            })
-    }
-
-    proptest! {
-        #[test]
-        fn the_solve_matches_the_search_over_every_choice(
-            parts in proptest::collection::vec(random_leg(), 3..=6),
-            weight in 0_u32..800,
-        ) {
-            // The days add up, so the dates never go backwards.
-            let legs: Vec<LegToPlan> = {
-                let mut legs = Vec::with_capacity(parts.len());
-                let mut day = 0_u32;
-                for (single, pass_option, gap) in parts {
-                    day += u32::from(gap);
-                    let leg_date = date(day);
-                    let mut options = smallvec::smallvec![single];
-                    if let Some((cost, price, days, extra_day)) = pass_option {
-                        options.push(LegOption::Pass {
-                            cost_minutes: cost,
-                            price_cents: price,
-                            days,
-                            first_date: leg_date + Days::new(u64::from(extra_day)),
-                        });
-                    }
-                    legs.push(LegToPlan {
-                        date: leg_date,
-                        options,
-                    });
-                }
-                legs
-            };
-            let catalogue = catalogue();
-            let request = TripToPlan {
-                legs: &legs,
-                passes: &catalogue,
+        /// Builds the trip of an adult in second class from legs, a price weight and a catalogue.
+        fn request<'catalogue>(
+            legs: &'catalogue [pass_plan::LegToPlan],
+            weight: u32,
+            catalogue: &'catalogue PassCatalogue,
+        ) -> pass_plan::TripToPlan<'catalogue> {
+            pass_plan::TripToPlan {
+                legs,
+                passes: catalogue,
                 age_group: PriceAgeGroup::of(AgeGroup::Adult).unwrap(),
                 class: TravelClass::Second,
                 price_weight_hundredths: weight,
+            }
+        }
+
+        /// The pass wins when its travel days are worth more than its price.
+        ///
+        /// On single tickets the regional train wins, and the pass turns every leg into the ICE.
+        #[test]
+        fn the_pass_wins_when_its_days_are_worth_more_than_its_price() {
+            let legs: Vec<pass_plan::LegToPlan> =
+                [0, 1, 2, 3].iter().map(|day| ice_leg(*day)).collect();
+            let catalogue = catalogue();
+            let scenarios = pass_plan::solve(&request(&legs, 300, &catalogue));
+            assert_eq!(scenarios.len(), 3, "Single tickets and the two passes.");
+            let best = &scenarios[0];
+            assert_eq!(
+                best.pass,
+                Some(0),
+                "The 200 euro pass covers all four legs."
+            );
+            assert_eq!(best.pass_start, Some(date(0)));
+            assert!(best.choices.iter().all(|&choice| choice == 1));
+            // Four ICE legs of 120 minutes and the pass price.
+            assert_eq!(best.minutes, 480);
+            assert_eq!(best.price_cents, 20_000);
+            // Single tickets come next, with the regional train on every leg, and the continuous
+            // pass of 500 euro last.
+            let singles = &scenarios[1];
+            assert_eq!(singles.pass, None);
+            assert!(singles.choices.iter().all(|&choice| choice == 0));
+            assert_eq!(singles.minutes, 1_200);
+            assert_eq!(singles.price_cents, 14_000);
+            assert_eq!(scenarios[2].pass, Some(1));
+        }
+
+        /// Legs on the same date share one travel day of the pass.
+        ///
+        /// The flexi pass of four days covers all six legs. The last leg has no pass option,
+        /// so it takes single tickets.
+        #[test]
+        fn a_day_the_pass_shares_between_legs_counts_once() {
+            let legs: Vec<pass_plan::LegToPlan> = [0, 0, 1, 1, 2, 2]
+                .iter()
+                .map(|day| ice_leg(*day))
+                .chain(std::iter::once(pass_plan::LegToPlan {
+                    date: date(2),
+                    options: smallvec::smallvec![pass_plan::LegOption::Single {
+                        cost_minutes: 400,
+                        price_cents: EuroCents(9_000),
+                    }],
+                }))
+                .collect();
+            let catalogue = catalogue();
+            let scenarios = pass_plan::solve(&request(&legs, 300, &catalogue));
+            let best = &scenarios[0];
+            assert_eq!(best.pass, Some(0));
+            assert!(best.choices[..6].iter().all(|&choice| choice == 1));
+            assert_eq!(best.choices[6], 0, "The leg without a pass option.");
+        }
+
+        /// Without a price weight the solve offers no pass.
+        ///
+        /// A pass saves only money, which counts for nothing without a weight.
+        #[test]
+        fn without_a_weight_no_pass_wins() {
+            let legs: Vec<pass_plan::LegToPlan> =
+                [0, 1, 2, 3].iter().map(|day| ice_leg(*day)).collect();
+            let catalogue = catalogue();
+            let scenarios = pass_plan::solve(&request(&legs, 0, &catalogue));
+            assert_eq!(scenarios.len(), 1);
+            assert_eq!(scenarios[0].pass, None);
+        }
+
+        /// Returns the weighted cost of a choice of options, with the day rules, or `None` when
+        /// the choice breaks the window or the budget.
+        fn brute_force_choice(
+            request: &pass_plan::TripToPlan<'_>,
+            pass: Option<usize>,
+            start: Option<NaiveDate>,
+            choices: &[usize],
+        ) -> Option<u64> {
+            let (pass, start, budget) = match pass {
+                None => (None, None, u32::MAX),
+                Some(index) => {
+                    let pass = &request.passes.passes[index];
+                    let start = start?;
+                    let budget = match pass.kind {
+                        PassKind::Flexi { travel_days } => u32::from(travel_days),
+                        PassKind::Continuous => u32::MAX,
+                    };
+                    (Some(pass), Some(start), budget)
+                }
             };
-            let scenarios = solve(&request);
-            let expected = brute_force_best(&request);
-            if let Some(expected) = expected {
-                prop_assert_eq!(scenarios[0].weighted_cost(weight), expected);
+            let end = match (pass, start) {
+                (Some(pass), Some(start)) => pass.last_valid_date(start),
+                _ => NaiveDate::MAX,
+            };
+            let mut price = 0_u64;
+            let mut minutes = 0_u64;
+            let mut used_days: std::collections::BTreeSet<NaiveDate> =
+                std::collections::BTreeSet::new();
+            for (leg, &choice) in request.legs.iter().zip(choices) {
+                let option = leg.options[choice];
+                price += u64::from(option.price_cents().0);
+                minutes += u64::from(option.cost_minutes());
+                if let pass_plan::LegOption::Pass {
+                    days, first_date, ..
+                } = option
+                {
+                    pass?;
+                    let last_used = first_date + Days::new(u64::from(days.days()) - 1);
+                    if first_date < start.unwrap() || last_used > end {
+                        return None;
+                    }
+                    for day in 0..u32::from(days.days()) {
+                        used_days.insert(first_date + Days::new(u64::from(day)));
+                    }
+                }
+            }
+            if used_days.len() > budget as usize {
+                return None;
+            }
+            if let Some(pass) = pass {
+                let pass_price = pass
+                    .price(request.age_group, request.class)
+                    .unwrap_or(EuroCents(0));
+                price += u64::from(pass_price.0);
+            }
+            Some(minutes * 100 + u64::from(request.price_weight_hundredths) * price / 100)
+        }
+
+        /// Returns the best weighted cost of every combination of options, over every pass and
+        /// window that starts at a leg's date.
+        fn brute_force_best(request: &pass_plan::TripToPlan<'_>) -> Option<u64> {
+            let mut starts: Vec<NaiveDate> = request.legs.iter().map(|leg| leg.date).collect();
+            starts.dedup();
+            let mut best: Option<u64> = None;
+            let keep = |best: &mut Option<u64>, cost: Option<u64>| {
+                if let Some(cost) = cost {
+                    *best = Some(best.map_or(cost, |known: u64| known.min(cost)));
+                }
+            };
+            let count = request.legs.len();
+            let mut choices = vec![0_usize; count];
+            // Walk every combination of options like an odometer.
+            loop {
+                keep(&mut best, brute_force_choice(request, None, None, &choices));
+                // Without a weight the solve offers no pass, so the search leaves them out too.
+                if request.price_weight_hundredths > 0 {
+                    for (index, pass) in request.passes.passes.iter().enumerate() {
+                        if pass.price(request.age_group, request.class).is_none() {
+                            continue;
+                        }
+                        for &start in &starts {
+                            keep(
+                                &mut best,
+                                brute_force_choice(request, Some(index), Some(start), &choices),
+                            );
+                        }
+                    }
+                }
+                // The next combination, or the end.
+                let mut position = count;
+                loop {
+                    if position == 0 {
+                        return best;
+                    }
+                    position -= 1;
+                    choices[position] += 1;
+                    if choices[position] < request.legs[position].options.len() {
+                        break;
+                    }
+                    choices[position] = 0;
+                }
+            }
+        }
+
+        /// What a random leg is made of: its single option, its pass option with the days, and
+        /// the days the leg follows the one before.
+        type RandomLegPart = (
+            pass_plan::LegOption,
+            Option<(u32, EuroCents, PassDays, u8)>,
+            u8,
+        );
+
+        /// Builds a random leg. The dates never go backwards, the way a trip's legs do.
+        fn random_leg() -> impl Strategy<Value = RandomLegPart> {
+            (
+                30..600_u32,
+                500..15_000_u32,
+                proptest::option::of((30..600_u32, 0..3_000_u32, 1..=3_u8, 0..=1_u8)),
+                0..=4_u8,
+            )
+                .prop_map(|(cost, price, pass, gap)| {
+                    let single = pass_plan::LegOption::Single {
+                        cost_minutes: cost,
+                        price_cents: EuroCents(price),
+                    };
+                    let pass_option = pass.map(|(cost, price, days, extra_day)| {
+                        (
+                            cost,
+                            EuroCents(price),
+                            PassDays::new(days).unwrap(),
+                            extra_day,
+                        )
+                    });
+                    (single, pass_option, gap)
+                })
+        }
+
+        proptest! {
+            /// The solve finds the lowest weighted total of all choices of options and windows.
+            #[test]
+            fn the_solve_matches_the_search_over_every_choice(
+                parts in proptest::collection::vec(random_leg(), 3..=6),
+                weight in 0_u32..800,
+            ) {
+                // The days add up, so the dates never go backwards.
+                let legs: Vec<pass_plan::LegToPlan> = {
+                    let mut legs = Vec::with_capacity(parts.len());
+                    let mut day = 0_u32;
+                    for (single, pass_option, gap) in parts {
+                        day += u32::from(gap);
+                        let leg_date = date(day);
+                        let mut options = smallvec::smallvec![single];
+                        if let Some((cost, price, days, extra_day)) = pass_option {
+                            options.push(pass_plan::LegOption::Pass {
+                                cost_minutes: cost,
+                                price_cents: price,
+                                days,
+                                first_date: leg_date + Days::new(u64::from(extra_day)),
+                            });
+                        }
+                        legs.push(pass_plan::LegToPlan {
+                            date: leg_date,
+                            options,
+                        });
+                    }
+                    legs
+                };
+                let catalogue = catalogue();
+                let request = pass_plan::TripToPlan {
+                    legs: &legs,
+                    passes: &catalogue,
+                    age_group: PriceAgeGroup::of(AgeGroup::Adult).unwrap(),
+                    class: TravelClass::Second,
+                    price_weight_hundredths: weight,
+                };
+                let scenarios = pass_plan::solve(&request);
+                let expected = brute_force_best(&request);
+                if let Some(expected) = expected {
+                    prop_assert_eq!(scenarios[0].weighted_cost(weight), expected);
+                }
             }
         }
     }

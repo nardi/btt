@@ -15,12 +15,8 @@ mod ticket_planning;
 #[cfg(test)]
 mod ticket_testing;
 
-pub use links::{
-    INTERRAIL_PASS_PAGE, Passengers, italo_link, italo_search_url, pass_link, shop_link,
-};
-pub use optimizer::{Problem, Settings, total_of};
-pub use pass_plan::{LegOption, LegToPlan, TripScenario, TripToPlan, pass_scenarios, solve};
-pub use rides::{RideInput, pricing_rides_of_journey, ride_input, rides_of_journey};
+pub use pass_plan::pass_scenarios;
+pub use rides::{RideInput, ride_input, rides_of_journey};
 pub use ticket_planning::{
     TicketRequest, journey_price, journey_price_on_pass, pass_cents_for_class, plan_tickets,
 };
