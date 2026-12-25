@@ -86,6 +86,30 @@ jobs:
       # The viewer and the web app are separate sites, so their builds are checked on their own.
       - run: npm run build --workspace ui/viewer
       - run: npm run build --workspace ui/web
+      # Tests the synchronization through a relay on the runner. A dependency of the relay,
+      # `coincurve`, does not install on Python 3.14.
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - name: Start the relay
+        run: |
+          python -m venv "$RUNNER_TEMP/relay"
+          "$RUNNER_TEMP/relay/bin/pip" install --quiet nostr-relay==1.14
+          cd "$RUNNER_TEMP"
+          nohup relay/bin/nostr-relay -c "$GITHUB_WORKSPACE/crates/otw-nostr/tests/relay.yaml" \
+            serve > relay.log 2>&1 &
+          timeout 30 bash -c 'until curl --silent http://127.0.0.1:6969 > /dev/null; do sleep 1; done'
+      - run: cargo test -p otw-nostr --test relay -- --ignored
+        env:
+          OTW_TEST_RELAY: ws://127.0.0.1:6969
+      - run: cargo run -p btt-timetable --example small_bundle -- target/test.bundle
+      - run: npm run build --workspace ui/web
+        env:
+          VITE_SYNCHRONIZATION: "true"
+          VITE_RELAY_URLS: ws://127.0.0.1:6969
+      - run: npm run test:browser --workspace ui/web
+        env:
+          BUNDLE_PATH: ${{ github.workspace }}/target/test.bundle
 
   build:
     name: Build on ${{ matrix.os }}

@@ -4,11 +4,15 @@ import "@btt/shared/theme.svelte";
 
 import { mount } from "svelte";
 
+import { setAppFeatures } from "@btt/shared/app-features";
+
 import App from "./App.svelte";
 
 const target = document.getElementById("app");
 if (target === null) {
   throw new Error("index.html has no #app element");
 }
+
+setAppFeatures({ synchronization: import.meta.env.VITE_SYNCHRONIZATION === "true" });
 
 export default mount(App, { target });

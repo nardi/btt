@@ -4,6 +4,9 @@
 
 import { decompress } from "fzstd";
 
+import { acquireBackendLock } from "./backend-lock";
+import { RelayConnections } from "./relays";
+import { StateWriter } from "./state-writer";
 import init, * as backend from "./wasm/btt_web.js";
 import {
   deleteLegsOutside,
@@ -38,8 +41,22 @@ const CHANNEL_PREFIX = "__CHANNEL__:";
 /** The manifest as the server last sent it. */
 let manifestText: string | undefined;
 
-/** Writes the state once changes have stopped for a moment. */
-let pendingStateSave: ReturnType<typeof setTimeout> | undefined;
+/** Saves the state, and then lets the backend send the saved changes to the relays. */
+const stateWriter = new StateWriter(saveState, (changeCount) => backend.confirm_state(changeCount));
+
+/** The connections to the relays, or `null` before the backend started. */
+let relays: RelayConnections | null = null;
+
+/** The session timer, which updates the status. */
+let sessionTimer: ReturnType<typeof setTimeout> | undefined;
+
+/** Lets the backend run its session timer after `delay` milliseconds. */
+function setSessionTimer(delay: number | undefined): void {
+  clearTimeout(sessionTimer);
+  if (delay !== undefined) {
+    sessionTimer = setTimeout(() => backend.run_session_timer(), delay);
+  }
+}
 
 /** A reply to the page. */
 function reply(message: object): void {
@@ -51,23 +68,41 @@ function sendToChannel(channelId: number, json: string): void {
   reply({ kind: "channel", channelId, json });
 }
 
+/** Tells the page that another tab runs the backend, and ends this worker. */
+function stopWorker(): void {
+  reply({ kind: "released" });
+  self.close();
+}
+
 /** Starts the module and loads what the last visit left. */
 async function start(): Promise<void> {
+  await acquireBackendLock(
+    async () => {
+      await stateWriter.finish();
+      stopWorker();
+    },
+    () => {
+      stateWriter.stop();
+      stopWorker();
+    },
+  );
   await init();
   const state = await loadState();
   backend.start(
     sendToChannel,
-    (json: string) => {
-      clearTimeout(pendingStateSave);
-      pendingStateSave = setTimeout(() => void saveState(json), 200);
-    },
+    (json: string, changeCount: number) => stateWriter.save(json, changeCount),
     (name: string, contents: string | Uint8Array) => reply({ kind: "file", name, contents }),
     (namespace: string, key: string, json: string) =>
       void saveLeg(namespace, key, json).catch((error) =>
         console.warn("could not save a planned leg", error),
       ),
+    (relay: number, message: string) => relays?.send(relay, message),
+    setSessionTimer,
     state,
   );
+  const developmentUrls = import.meta.env.VITE_RELAY_URLS;
+  relays = new RelayConnections(backend, developmentUrls?.split(",") ?? backend.relay_urls());
+  relays.update();
   const bundle = await loadBundle();
   if (bundle !== undefined) {
     try {
@@ -281,7 +316,7 @@ function nameProvisionalPlaces(answerJson: string): void {
     return;
   }
   const tripId = answer.trip.id;
-  const places = JSON.parse(backend.provisional_places(JSON.stringify(answer.trip))) as {
+  const places = JSON.parse(backend.provisional_places(tripId)) as {
     placeId: unknown;
     coordinates: unknown;
     latitude: number;
@@ -329,11 +364,24 @@ async function run(request: CommandRequest): Promise<string> {
   }
 }
 
-self.onmessage = async (event: MessageEvent<CommandRequest>) => {
+/** The message that the page sends when the user returns to it. */
+interface PageShown {
+  kind: "shown";
+}
+
+self.addEventListener("online", () => relays?.updateNow());
+
+self.onmessage = async (event: MessageEvent<CommandRequest | PageShown>) => {
   const request = event.data;
+  if ("kind" in request) {
+    relays?.updateNow();
+    return;
+  }
   try {
     await started;
     reply({ kind: "result", id: request.id, json: await run(request) });
+    // The command can start the synchronization.
+    relays?.update();
   } catch (error) {
     // The backend rejects with text, and so do the commands above. Anything else is a bug.
     const message = typeof error === "string" ? error : String(error);

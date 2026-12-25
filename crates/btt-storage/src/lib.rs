@@ -10,8 +10,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use btt_model::{
     EuroCents, ForeignAmount, LegPlanningResult, PlaceSearchResult, PriceObservation,
-    RunDescription, Traveller, TravellerId, Trip, TripDocumentError, TripId, TripSummary,
-    trip_from_document, trip_to_document,
+    RunDescription, Traveller, Trip, TripDocumentError, TripId, TripSummary, trip_from_document,
+    trip_to_document,
+};
+use btt_sync::{
+    Blob, CopyId, SavedHead, SavedTrip, SessionChange, SlotId, SpaceId, StorageChange,
+    SynchronizationSettings,
 };
 use chrono::NaiveDate;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -87,7 +91,20 @@ const SCHEMA_MIGRATIONS: &[M<'static>] = &[
         UNIQUE (from_station, to_station, local_departure, looked_up_on)
     ) STRICT;",
     ),
+    // The heads of synchronized objects as encrypted versions. `btt_sync::Session` decrypts them.
+    M::up(
+        "CREATE TABLE heads (
+        space BLOB NOT NULL,
+        slot INTEGER NOT NULL,
+        copy BLOB NOT NULL,
+        blob BLOB NOT NULL,
+        PRIMARY KEY (space, slot)
+    ) STRICT;",
+    ),
 ];
+
+/// Setting that contains the [`SynchronizationSettings`] as JSON.
+const SYNCHRONIZATION_SETTING: &str = "synchronization";
 
 /// Errors from reading or writing storage.
 #[derive(Debug, Error)]
@@ -107,6 +124,9 @@ pub enum StorageError {
     /// A cache entry could not be read or written.
     #[error("invalid cache entry: {0}")]
     CacheEntry(#[from] postcard::Error),
+    /// The synchronization settings could not be read or written.
+    #[error("invalid synchronization settings: {0}")]
+    SynchronizationSettings(serde_json::Error),
     /// The rides of a live price could not be read or written.
     #[error("invalid rides of a live price: {0}")]
     ObservationRides(serde_json::Error),
@@ -209,43 +229,105 @@ impl Storage {
         Ok(document.as_deref().map(trip_from_document).transpose()?)
     }
 
-    /// Inserts or replaces a trip.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the document cannot be written or the query fails.
-    pub fn save_trip(&self, trip: &Trip) -> Result<(), StorageError> {
-        let document = trip_to_document(trip)?;
-        // The place limit in `btt_model::edit` keeps the count far below `i64::MAX`.
-        let place_count = i64::try_from(trip.itinerary.place_count()).unwrap_or(i64::MAX);
-        self.connection()
-            .prepare_cached(
-                "INSERT OR REPLACE INTO trips
-                    (trip_id, name, start_date, place_count, updated_at, document)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            )?
-            .execute(params![
-                trip.id.0.as_bytes(),
-                trip.name.as_str(),
-                trip.start_date,
-                place_count,
-                unix_seconds_now(),
-                document,
-            ])?;
-        Ok(())
-    }
-
-    /// Deletes a trip. Returns whether it existed.
+    /// Returns every trip whose document can be read, with the time of its last change.
     ///
     /// # Errors
     ///
     /// Returns an error when the query fails.
-    pub fn delete_trip(&self, trip_id: TripId) -> Result<bool, StorageError> {
-        let deleted_rows = self
-            .connection()
-            .prepare_cached("DELETE FROM trips WHERE trip_id = ?1")?
-            .execute([trip_id.0.as_bytes()])?;
-        Ok(deleted_rows > 0)
+    pub fn list_saved_trips(&self) -> Result<Vec<SavedTrip>, StorageError> {
+        let connection = self.connection();
+        let mut statement = connection.prepare_cached("SELECT document, updated_at FROM trips")?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(document, updated_at)| {
+                Some(SavedTrip {
+                    trip: trip_from_document(&document).ok()?,
+                    edited_at: u64::try_from(updated_at).unwrap_or(0),
+                })
+            })
+            .collect())
+    }
+
+    /// Returns the settings of the synchronization.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the query fails or the settings cannot be read.
+    pub fn synchronization_settings(&self) -> Result<SynchronizationSettings, StorageError> {
+        self.setting(SYNCHRONIZATION_SETTING)?.map_or(
+            Ok(SynchronizationSettings::default()),
+            |settings| {
+                serde_json::from_str(&settings).map_err(StorageError::SynchronizationSettings)
+            },
+        )
+    }
+
+    /// Returns the heads of all synchronized objects.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the query fails.
+    pub fn list_heads(&self) -> Result<Vec<SavedHead>, StorageError> {
+        let connection = self.connection();
+        let mut statement =
+            connection.prepare_cached("SELECT space, slot, copy, blob FROM heads")?;
+        Ok(statement
+            .query_map([], |row| {
+                Ok(SavedHead {
+                    space: SpaceId(row.get(0)?),
+                    slot: SlotId(row.get::<_, i64>(1)?.cast_unsigned()),
+                    copy: CopyId(row.get(2)?),
+                    blob: Blob(row.get(3)?),
+                })
+            })?
+            .collect::<Result<_, _>>()?)
+    }
+
+    /// Saves everything in a change of the synchronization session, or nothing when it fails.
+    ///
+    /// All changes of trips and travellers use this function, also without synchronization.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a document cannot be written or a query fails.
+    pub fn apply_change(&self, change: &SessionChange) -> Result<(), StorageError> {
+        let mut connection = self.connection();
+        let transaction = connection.transaction()?;
+        if let Some(settings) = &change.settings {
+            let settings =
+                serde_json::to_string(settings).map_err(StorageError::SynchronizationSettings)?;
+            write_setting(&transaction, SYNCHRONIZATION_SETTING, &settings)?;
+        }
+        for storage_change in &change.heads {
+            write_head(&transaction, storage_change)?;
+        }
+        for space in &change.closed_spaces {
+            transaction
+                .prepare_cached("DELETE FROM heads WHERE space = ?1")?
+                .execute([&space.0])?;
+        }
+        for saved in &change.saved_trips {
+            write_trip(&transaction, saved)?;
+        }
+        for trip_id in &change.removed_trips {
+            transaction
+                .prepare_cached("DELETE FROM trips WHERE trip_id = ?1")?
+                .execute([trip_id.0.as_bytes()])?;
+        }
+        for traveller in &change.saved_travellers {
+            write_traveller(&transaction, traveller)?;
+        }
+        for traveller_id in &change.removed_travellers {
+            transaction
+                .prepare_cached("DELETE FROM travellers WHERE traveller_id = ?1")?
+                .execute([traveller_id.0.as_bytes()])?;
+        }
+        Ok(transaction.commit()?)
     }
 
     /// Returns every traveller profile in the order they were first saved.
@@ -264,36 +346,6 @@ impl Storage {
             .iter()
             .map(|document| Ok(serde_json::from_str(document)?))
             .collect()
-    }
-
-    /// Inserts a traveller, or replaces the one with the same ID and keeps its position.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the document cannot be written or the query fails.
-    pub fn save_traveller(&self, traveller: &Traveller) -> Result<(), StorageError> {
-        let document = serde_json::to_string(traveller)?;
-        self.connection()
-            .prepare_cached(
-                "INSERT INTO travellers (traveller_id, position, document)
-                 VALUES (?1, (SELECT COALESCE(MAX(position), 0) + 1 FROM travellers), ?2)
-                 ON CONFLICT (traveller_id) DO UPDATE SET document = excluded.document",
-            )?
-            .execute(params![traveller.id.0.as_bytes(), document])?;
-        Ok(())
-    }
-
-    /// Deletes a traveller. Returns whether it existed.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the query fails.
-    pub fn delete_traveller(&self, traveller_id: TravellerId) -> Result<bool, StorageError> {
-        let deleted_rows = self
-            .connection()
-            .prepare_cached("DELETE FROM travellers WHERE traveller_id = ?1")?
-            .execute([traveller_id.0.as_bytes()])?;
-        Ok(deleted_rows > 0)
     }
 
     /// Returns the value of a setting, or `None` when it was never saved.
@@ -315,12 +367,11 @@ impl Storage {
     ///
     /// Returns an error when the query fails.
     pub fn set_setting(&self, setting_key: &str, setting_value: &str) -> Result<(), StorageError> {
-        self.connection()
-            .prepare_cached(
-                "INSERT OR REPLACE INTO settings (setting_key, setting_value) VALUES (?1, ?2)",
-            )?
-            .execute(params![setting_key, setting_value])?;
-        Ok(())
+        Ok(write_setting(
+            &self.connection(),
+            setting_key,
+            setting_value,
+        )?)
     }
 
     /// Returns a document fetched from a booking site, if it was saved at most `max_age_seconds`
@@ -574,11 +625,100 @@ fn unix_seconds_now() -> i64 {
     i64::try_from(since_epoch.as_secs()).unwrap_or(i64::MAX)
 }
 
+fn write_setting(
+    connection: &Connection,
+    setting_key: &str,
+    setting_value: &str,
+) -> rusqlite::Result<()> {
+    connection
+        .prepare_cached(
+            "INSERT OR REPLACE INTO settings (setting_key, setting_value) VALUES (?1, ?2)",
+        )?
+        .execute(params![setting_key, setting_value])?;
+    Ok(())
+}
+
+fn write_head(connection: &Connection, change: &StorageChange) -> rusqlite::Result<()> {
+    for slot in &change.replaced_slots {
+        connection
+            .prepare_cached("DELETE FROM heads WHERE space = ?1 AND slot = ?2")?
+            .execute(params![change.space.0, slot.0.cast_signed()])?;
+    }
+    connection
+        .prepare_cached(
+            "INSERT OR REPLACE INTO heads (space, slot, copy, blob) VALUES (?1, ?2, ?3, ?4)",
+        )?
+        .execute(params![
+            change.space.0,
+            change.head.version.slot.0.cast_signed(),
+            change.head.copy.0,
+            change.head.blob.0,
+        ])?;
+    Ok(())
+}
+
+fn write_trip(connection: &Connection, saved: &SavedTrip) -> Result<(), StorageError> {
+    let trip = &saved.trip;
+    // The place limit in `btt_model::edit` keeps the count far below `i64::MAX`.
+    let place_count = i64::try_from(trip.itinerary.place_count()).unwrap_or(i64::MAX);
+    connection
+        .prepare_cached(
+            "INSERT OR REPLACE INTO trips
+                (trip_id, name, start_date, place_count, updated_at, document)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        )?
+        .execute(params![
+            trip.id.0.as_bytes(),
+            trip.name.as_str(),
+            trip.start_date,
+            place_count,
+            i64::try_from(saved.edited_at).unwrap_or(i64::MAX),
+            trip_to_document(trip)?,
+        ])?;
+    Ok(())
+}
+
+/// Inserts a traveller, or replaces the one with the same ID and keeps its position.
+fn write_traveller(connection: &Connection, traveller: &Traveller) -> Result<(), StorageError> {
+    let document = serde_json::to_string(traveller)?;
+    connection
+        .prepare_cached(
+            "INSERT INTO travellers (traveller_id, position, document)
+             VALUES (?1, (SELECT COALESCE(MAX(position), 0) + 1 FROM travellers), ?2)
+             ON CONFLICT (traveller_id) DO UPDATE SET document = excluded.document",
+        )?
+        .execute(params![traveller.id.0.as_bytes(), document])?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use btt_model::GeoCoordinates;
+    use btt_sync::{DeviceContent, Environment, Session};
 
     use super::*;
+
+    fn save_trip(storage: &Storage, trip: &Trip) {
+        let saved_trips = vec![SavedTrip {
+            trip: trip.clone(),
+            edited_at: 5,
+        }];
+        storage
+            .apply_change(&SessionChange {
+                saved_trips,
+                ..SessionChange::default()
+            })
+            .unwrap();
+    }
+
+    fn save_travellers(storage: &Storage, travellers: &[Traveller]) {
+        storage
+            .apply_change(&SessionChange {
+                saved_travellers: travellers.to_vec(),
+                ..SessionChange::default()
+            })
+            .unwrap();
+    }
 
     fn example_trip() -> Trip {
         trip_from_document(include_str!("../../btt-model/tests/fixtures/trip_v1.json")).unwrap()
@@ -597,7 +737,7 @@ mod tests {
     fn saved_trips_load_and_list() {
         let storage = Storage::open_in_memory().unwrap();
         let trip = example_trip();
-        storage.save_trip(&trip).unwrap();
+        save_trip(&storage, &trip);
 
         assert_eq!(storage.load_trip(trip.id).unwrap(), Some(trip.clone()));
         let summaries = storage.list_trips().unwrap();
@@ -623,16 +763,19 @@ mod tests {
         let birth_date = NaiveDate::from_ymd_opt(1990, 3, 4).unwrap();
         let mut first = Traveller::new("First".into(), birth_date, "NL".into());
         let second = Traveller::new("Second".into(), birth_date, "DE".into());
-        storage.save_traveller(&first).unwrap();
-        storage.save_traveller(&second).unwrap();
+        save_travellers(&storage, &[first.clone(), second.clone()]);
         first.name = "Renamed".into();
-        storage.save_traveller(&first).unwrap();
+        save_travellers(&storage, &[first.clone()]);
         assert_eq!(
             storage.list_travellers().unwrap(),
             vec![first.clone(), second]
         );
-        assert!(storage.delete_traveller(first.id).unwrap());
-        assert!(!storage.delete_traveller(first.id).unwrap());
+        storage
+            .apply_change(&SessionChange {
+                removed_travellers: vec![first.id],
+                ..SessionChange::default()
+            })
+            .unwrap();
         assert_eq!(storage.list_travellers().unwrap().len(), 1);
     }
 
@@ -721,20 +864,80 @@ mod tests {
     fn saving_again_replaces_the_trip() {
         let storage = Storage::open_in_memory().unwrap();
         let mut trip = example_trip();
-        storage.save_trip(&trip).unwrap();
+        save_trip(&storage, &trip);
         trip.name = "Renamed".into();
-        storage.save_trip(&trip).unwrap();
+        save_trip(&storage, &trip);
         assert_eq!(storage.list_trips().unwrap().len(), 1);
         assert_eq!(storage.load_trip(trip.id).unwrap().unwrap().name, "Renamed");
+    }
+
+    #[test]
+    fn a_session_continues_from_the_saved_heads() {
+        let storage = Storage::open_in_memory().unwrap();
+        let trip = example_trip();
+        let mut session = Session::default();
+        let mut next_byte = 0_u8;
+        let mut fill_random_bytes = |bytes: &mut [u8]| {
+            for byte in bytes {
+                *byte = next_byte;
+                next_byte = next_byte.wrapping_add(1);
+            }
+        };
+        let mut environment = Environment {
+            now: 10,
+            fill_random_bytes: &mut fill_random_bytes,
+        };
+        let saved = SavedTrip {
+            trip: trip.clone(),
+            edited_at: 5,
+        };
+        let traveller = Traveller::new("First".into(), trip.start_date, "NL".into());
+        let change = session
+            .synchronize_everything(
+                &DeviceContent {
+                    name: "Laptop",
+                    trips: std::slice::from_ref(&saved),
+                    travellers: std::slice::from_ref(&traveller),
+                },
+                &mut environment,
+            )
+            .unwrap();
+        storage.apply_change(&change).unwrap();
+        let mut renamed = trip.clone();
+        renamed.name = "Renamed".into();
+        let change = session
+            .save_trip(renamed.clone(), &mut environment)
+            .unwrap();
+        storage.apply_change(&change).unwrap();
+
+        let restored = Session::restore(
+            storage.synchronization_settings().unwrap(),
+            storage.list_heads().unwrap(),
+        );
+        let objects = restored.list_restored_objects();
+        assert_eq!(objects.saved_travellers, [traveller]);
+        assert_eq!(objects.saved_trips, storage.list_saved_trips().unwrap());
+        assert_eq!(objects.saved_trips[0].trip, renamed);
+
+        // A trip that is removed from all devices also loses its heads.
+        let head_count = storage.list_heads().unwrap().len();
+        let change = session.remove_trip(trip.id, &mut environment).unwrap();
+        storage.apply_change(&change).unwrap();
+        assert_eq!(storage.list_heads().unwrap().len(), head_count - 1);
+        assert_eq!(storage.list_saved_trips().unwrap(), []);
     }
 
     #[test]
     fn deleted_trips_are_gone() {
         let storage = Storage::open_in_memory().unwrap();
         let trip = example_trip();
-        storage.save_trip(&trip).unwrap();
-        assert!(storage.delete_trip(trip.id).unwrap());
-        assert!(!storage.delete_trip(trip.id).unwrap());
+        save_trip(&storage, &trip);
+        storage
+            .apply_change(&SessionChange {
+                removed_trips: vec![trip.id],
+                ..SessionChange::default()
+            })
+            .unwrap();
         assert_eq!(storage.load_trip(trip.id).unwrap(), None);
     }
 
@@ -826,7 +1029,7 @@ mod tests {
         std::fs::create_dir_all(&directory).unwrap();
         let path = directory.join("btt.sqlite3");
         let trip = example_trip();
-        Storage::open(&path).unwrap().save_trip(&trip).unwrap();
+        save_trip(&Storage::open(&path).unwrap(), &trip);
         assert_eq!(
             Storage::open(&path).unwrap().load_trip(trip.id).unwrap(),
             Some(trip)

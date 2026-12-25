@@ -169,6 +169,14 @@ impl<S: PlanningEventSink, C: LegResultStore, P: JourneyPricer> TripPlanningSess
             .send_event(PlanningSessionEvent::TripChanged(Box::new(trip.clone())));
         self.trip_changed(trip);
     }
+
+    /// Sends a version of the trip from another device or person to the frontend, and replans it.
+    pub fn trip_replaced(&self, trip: Trip) {
+        self.shared
+            .event_sink
+            .send_event(PlanningSessionEvent::TripReplaced(Box::new(trip.clone())));
+        self.trip_changed(trip);
+    }
 }
 
 impl<S: PlanningEventSink, C: LegResultStore, P: JourneyPricer> Drop

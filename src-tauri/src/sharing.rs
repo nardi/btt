@@ -134,6 +134,6 @@ pub fn import_trip_file(
     contents: String,
 ) -> Result<Trip, CommandError> {
     let trip = trip_of_file_json(&contents)?;
-    state.storage.save_trip(&trip)?;
+    state.synchronizer.save_trip(&trip)?;
     Ok(trip)
 }

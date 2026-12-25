@@ -39,7 +39,7 @@ pub fn create_trip(
 ) -> Result<Trip, CommandError> {
     state.check_start_date(start_date)?;
     let trip = Trip::new(name, start_date);
-    state.storage.save_trip(&trip)?;
+    state.synchronizer.save_trip(&trip)?;
     Ok(trip)
 }
 
@@ -80,7 +80,7 @@ pub async fn apply_trip_edit(
     edit: TripEdit,
 ) -> Result<TripEditOutcome, CommandError> {
     let outcome = state.apply_edit_from_frontend(trip_id, edit)?;
-    name_provisional_places(&app, &outcome.trip);
+    name_provisional_places(&app, outcome.trip.id);
     Ok(outcome)
 }
 
@@ -98,7 +98,7 @@ pub async fn undo_trip_edit(
     let outcome = state.undo_edit(trip_id)?;
     // A place restored with its provisional name gets a name from reverse geocoding again.
     if let Some(outcome) = &outcome {
-        name_provisional_places(&app, &outcome.trip);
+        name_provisional_places(&app, outcome.trip.id);
     }
     Ok(outcome)
 }
@@ -116,7 +116,7 @@ pub async fn redo_trip_edit(
 ) -> Result<Option<TripEditOutcome>, CommandError> {
     let outcome = state.redo_edit(trip_id)?;
     if let Some(outcome) = &outcome {
-        name_provisional_places(&app, &outcome.trip);
+        name_provisional_places(&app, outcome.trip.id);
     }
     Ok(outcome)
 }
@@ -143,17 +143,18 @@ pub async fn add_place_at_coordinates(
         insert_at: PlaceInsertionPoint::LeastAddedDistance,
     };
     let outcome = state.apply_edit_from_frontend(trip_id, edit)?;
-    name_provisional_places(&app, &outcome.trip);
+    name_provisional_places(&app, outcome.trip.id);
     Ok(outcome)
 }
 
-/// Deletes a trip and stops planning it.
+/// Removes a trip from the devices of the user and stops planning it. Other people keep a shared
+/// trip.
+///
+/// Async, so it runs on the Tokio runtime the planning session spawns its tasks on.
 #[tauri::command]
 #[specta::specta]
-pub fn delete_trip(state: State<'_, AppState>, trip_id: TripId) -> Result<(), CommandError> {
-    state.open_trips().remove(&trip_id);
-    state.storage.delete_trip(trip_id)?;
-    Ok(())
+pub async fn delete_trip(state: State<'_, AppState>, trip_id: TripId) -> Result<(), CommandError> {
+    state.change_trips(|session, environment| Ok(((), session.remove_trip(trip_id, environment)?)))
 }
 
 /// Returns every traveller profile.
@@ -170,8 +171,9 @@ pub fn save_traveller(
     state: State<'_, AppState>,
     traveller: Traveller,
 ) -> Result<(), CommandError> {
-    state.storage.save_traveller(&traveller)?;
-    Ok(())
+    state
+        .synchronizer
+        .save(|session, environment| session.save_traveller(traveller, environment))
 }
 
 /// Deletes a traveller profile.
@@ -181,8 +183,9 @@ pub fn delete_traveller(
     state: State<'_, AppState>,
     traveller_id: TravellerId,
 ) -> Result<(), CommandError> {
-    state.storage.delete_traveller(traveller_id)?;
-    Ok(())
+    state
+        .synchronizer
+        .save(|session, environment| session.remove_traveller(traveller_id, environment))
 }
 
 /// Returns today's date in UTC, which is close enough to decide whether sales have opened.

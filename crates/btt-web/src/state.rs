@@ -4,7 +4,9 @@ use std::cell::{Cell, RefCell};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use btt_backend::editing::{PreparedEdit, prepare_edit};
-use btt_backend::place_naming::{has_provisional_name, provisional_place_name};
+use btt_backend::place_naming::{
+    PlacesFromElsewhere, has_provisional_name, provisional_place_name,
+};
 use btt_backend::pricing::PriceBookJourneyPricer;
 use btt_backend::problem_report::{
     ProblemReportView, ReportSummary, TicketPlanRecord, TicketsReport, report_file_name,
@@ -30,6 +32,7 @@ use btt_planner::{
     DEFAULT_PLANNING_DEBOUNCE, LegCacheKey, LegPlanningBackend, LegResultStore, PlaceIndex,
     PlanningEventSink, TimetableBundleRouter, TripPlanningSession,
 };
+use btt_sync::{Environment, Session, SessionChange, SyncError};
 use btt_timetable::LoadedTimetableBundle;
 use btt_timetable::manifest::TimetableManifest;
 use chrono::{DateTime, FixedOffset, NaiveDate, Offset, Utc};
@@ -41,6 +44,7 @@ use smol_str::SmolStr;
 
 use crate::host::{FileContents, Host, Outgoing};
 use crate::storage::WebStorage;
+use crate::synchronization::ConnectedSession;
 use crate::{Arguments, Failure};
 
 /// Prefix of the text that stands for a channel in the arguments of a command.
@@ -144,6 +148,8 @@ struct OpenTrip {
     planning_session: TripPlanningSession<ChannelSink, WebLegResultStore, PriceBookJourneyPricer>,
     /// Earlier and undone states of the trip.
     history: TripHistory,
+    /// The places that another device added while the trip was open.
+    places_from_elsewhere: PlacesFromElsewhere,
 }
 
 /// The timetable the planner uses.
@@ -167,9 +173,9 @@ struct ServerTimetables {
 /// Everything the commands share.
 pub(crate) struct WebBackend {
     /// What the page and the module pass to each other.
-    host: Host,
+    pub(crate) host: Host,
     /// The trips and travellers.
-    storage: RefCell<WebStorage>,
+    pub(crate) storage: RefCell<WebStorage>,
     /// The pass list, reservation rules and price model.
     fare_data: Arc<FareData>,
     /// The sources that price single tickets.
@@ -186,8 +192,10 @@ pub(crate) struct WebBackend {
     open_trips: RefCell<FxHashMap<TripId, OpenTrip>>,
     /// The last ticket plan of each trip, for problem reports.
     ticket_plans: RefCell<FxHashMap<TripId, TicketPlanRecord>>,
-    /// Whether the state changed since the page last saved it.
-    state_changed: Cell<bool>,
+    /// Whether the state changed since the page last received it.
+    pub(crate) state_changed: Cell<bool>,
+    /// The connection to other devices and people.
+    pub(crate) connected_session: RefCell<ConnectedSession>,
 }
 
 /// Returns today's date in UTC.
@@ -201,7 +209,7 @@ fn today_utc() -> NaiveDate {
 }
 
 /// Returns the time in milliseconds since the Unix epoch.
-fn now_milliseconds() -> u64 {
+pub(crate) fn now_milliseconds() -> u64 {
     // The clock of a browser is a finite, positive number of milliseconds.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     {
@@ -226,17 +234,18 @@ fn now_local() -> DateTime<FixedOffset> {
 }
 
 /// Serializes the result of a command.
-fn to_value(result: &impl Serialize) -> Result<Value, Failure> {
+pub(crate) fn to_value(result: &impl Serialize) -> Result<Value, Failure> {
     serde_json::to_value(result).map_err(|error| Failure::Other(error.to_string()))
 }
 
 impl WebBackend {
     /// Creates the backend around the stored state of an earlier visit.
     pub(crate) fn new(host: Host, stored_state: Option<&str>) -> Result<Self, String> {
-        let storage = match stored_state {
+        let mut storage = match stored_state {
             Some(json) => WebStorage::from_json(json)?,
             None => WebStorage::default(),
         };
+        let connected_session = ConnectedSession::open(&mut storage);
         // The data files are compiled in and a test in `btt-fares` loads them, so this cannot
         // fail.
         let fare_data = Arc::new(FareData::bundled().map_err(|error| error.to_string())?);
@@ -254,6 +263,7 @@ impl WebBackend {
             open_trips: RefCell::new(FxHashMap::default()),
             ticket_plans: RefCell::new(FxHashMap::default()),
             state_changed: Cell::new(false),
+            connected_session: RefCell::new(connected_session),
         })
     }
 
@@ -321,11 +331,21 @@ impl WebBackend {
 
     /// Runs one command.
     pub(crate) fn run(&self, command: &str, arguments: &Arguments) -> Result<Value, Failure> {
-        let outcome = self.dispatch(command, arguments);
-        if self.state_changed.replace(false) {
-            self.host.save_state(&self.storage.borrow().to_json());
-        }
+        let outcome = self
+            .run_synchronization_command(command, arguments)
+            .unwrap_or_else(|| self.dispatch(command, arguments));
+        self.save_changed_state();
         outcome
+    }
+
+    /// Gives the page the state if it changed.
+    pub(crate) fn save_changed_state(&self) {
+        if self.state_changed.replace(false) {
+            self.host.save_state(
+                &self.storage.borrow().to_json(),
+                self.connected_session.borrow().change_count(),
+            );
+        }
     }
 
     /// Finds the code of a command.
@@ -376,24 +396,22 @@ impl WebBackend {
             ),
             "delete_trip" => {
                 let trip_id: TripId = arguments.get("tripId")?;
-                self.open_trips.borrow_mut().remove(&trip_id);
-                self.storage.borrow_mut().delete_trip(trip_id);
-                self.state_changed.set(true);
+                self.change_trips(|session, environment| {
+                    session.remove_trip(trip_id, environment)
+                })?;
                 Ok(Value::Null)
             }
             "list_travellers" => to_value(&self.storage.borrow().travellers()),
             "save_traveller" => {
-                self.storage
-                    .borrow_mut()
-                    .save_traveller(&arguments.get::<Traveller>("traveller")?);
-                self.state_changed.set(true);
+                let traveller: Traveller = arguments.get("traveller")?;
+                self.save(|session, environment| session.save_traveller(traveller, environment))?;
                 Ok(Value::Null)
             }
             "delete_traveller" => {
-                self.storage
-                    .borrow_mut()
-                    .delete_traveller(arguments.get::<TravellerId>("travellerId")?);
-                self.state_changed.set(true);
+                let traveller_id: TravellerId = arguments.get("travellerId")?;
+                self.save(|session, environment| {
+                    session.remove_traveller(traveller_id, environment)
+                })?;
                 Ok(Value::Null)
             }
             "plan_tickets" => self.plan_tickets(
@@ -468,16 +486,60 @@ impl WebBackend {
     fn create_trip(&self, name: SmolStr, start_date: NaiveDate) -> Result<Value, Failure> {
         self.check_start_date(start_date)?;
         let trip = Trip::new(name, start_date);
-        self.save_trip(&trip);
+        self.save_trip(&trip)?;
         to_value(&trip)
     }
 
     /// Stores a trip.
-    fn save_trip(&self, trip: &Trip) {
-        self.storage
-            .borrow_mut()
-            .save_trip(trip, now_milliseconds());
-        self.state_changed.set(true);
+    pub(crate) fn save_trip(&self, trip: &Trip) -> Result<(), CommandError> {
+        self.save(|session, environment| session.save_trip(trip.clone(), environment))
+    }
+
+    /// Performs an action that can change several trips, saves the result and shows it in the
+    /// open trips.
+    pub(crate) fn change_trips(
+        &self,
+        action: impl FnOnce(&mut Session, &mut Environment) -> Result<SessionChange, SyncError>,
+    ) -> Result<(), CommandError> {
+        let change = self.change(action)?;
+        let mut open_trips = self.open_trips.borrow_mut();
+        for trip_id in &change.removed_trips {
+            open_trips.remove(trip_id);
+        }
+        for saved in &change.saved_trips {
+            if let Some(open_trip) = open_trips.get_mut(&saved.trip.id)
+                && open_trip.trip != saved.trip
+            {
+                open_trip
+                    .places_from_elsewhere
+                    .record_replacement(&open_trip.trip, &saved.trip);
+                open_trip.trip = saved.trip.clone();
+                // An undo would also revert the edit of the other person.
+                open_trip.history = TripHistory::default();
+                open_trip.planning_session.trip_replaced(saved.trip.clone());
+            }
+        }
+        Ok(())
+    }
+
+    /// Lists the places of an open trip whose names the page must look up.
+    pub(crate) fn list_places_to_name(&self, trip_id: TripId) -> Value {
+        let open_trips = self.open_trips.borrow();
+        let Some(open_trip) = open_trips.get(&trip_id) else {
+            return json!([]);
+        };
+        open_trip
+            .places_from_elsewhere
+            .list_places_to_name(&open_trip.trip)
+            .map(|place| {
+                json!({
+                    "placeId": place.id,
+                    "coordinates": place.coordinates,
+                    "latitude": place.coordinates.latitude.degrees(),
+                    "longitude": place.coordinates.longitude.degrees(),
+                })
+            })
+            .collect()
     }
 
     /// Opens a trip for editing and starts planning it.
@@ -503,6 +565,7 @@ impl WebBackend {
                 trip: trip.clone(),
                 planning_session,
                 history: TripHistory::default(),
+                places_from_elsewhere: PlacesFromElsewhere::default(),
             },
         );
         to_value(&trip)
@@ -522,7 +585,7 @@ impl WebBackend {
             notices,
             description,
         } = prepare_edit(&open_trip.trip, edit)?;
-        self.save_trip(&trip);
+        self.save_trip(&trip)?;
         let before = std::mem::replace(&mut open_trip.trip, trip.clone());
         open_trip.history.record(before, &trip, description);
         open_trip.planning_session.trip_changed(trip.clone());
@@ -547,7 +610,7 @@ impl WebBackend {
         let Some(trip) = step(&mut open_trip.history, open_trip.trip.clone()) else {
             return Ok(None);
         };
-        self.save_trip(&trip);
+        self.save_trip(&trip)?;
         open_trip.trip = trip.clone();
         open_trip.planning_session.trip_changed(trip.clone());
         Ok(Some(TripEditOutcome {
@@ -581,7 +644,7 @@ impl WebBackend {
         let mut trip = open_trip.trip.clone();
         trip.apply_edit(TripEdit::RenamePlace { place_id, name })
             .map_err(CommandError::InvalidEdit)?;
-        self.save_trip(&trip);
+        self.save_trip(&trip)?;
         open_trip.trip = trip.clone();
         open_trip.planning_session.trip_changed_elsewhere(trip);
         Ok(Value::Null)
@@ -755,7 +818,7 @@ impl WebBackend {
     /// Stores the trip of a `.btt` file as a new trip. Returns the new trip.
     fn import_trip_file(&self, contents: &str) -> Result<Value, Failure> {
         let trip = trip_of_file_json(contents)?;
-        self.save_trip(&trip);
+        self.save_trip(&trip)?;
         to_value(&trip)
     }
 
@@ -821,7 +884,7 @@ impl WebBackend {
 }
 
 /// Reads the number of the channel that an argument stands for, such as `__CHANNEL__:3`.
-fn channel_id(arguments: &Arguments, name: &str) -> Result<u32, Failure> {
+pub(crate) fn channel_id(arguments: &Arguments, name: &str) -> Result<u32, Failure> {
     let text: String = arguments.get(name)?;
     text.strip_prefix(CHANNEL_PREFIX)
         .and_then(|number| number.parse().ok())

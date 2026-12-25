@@ -1,5 +1,11 @@
 // The features that differ between the desktop app and the web app.
 
+/**
+ * Where the app runs on an iPhone or iPad. An app on the Home Screen has other storage than the
+ * browser.
+ */
+export type IosContext = "NotIos" | "BrowserTab" | "HomeScreen";
+
 /** The features that only some builds of the app have. */
 export interface AppFeatures {
   /**
@@ -14,13 +20,19 @@ export interface AppFeatures {
    * downloads of the browser.
    */
   runsInBrowser: boolean;
+  /** Whether the app shows the dialogs that pair devices and share trips through relays. */
+  synchronization: boolean;
+  /** Where the app runs on an iPhone or iPad. */
+  iosContext: IosContext;
 }
 
-/** The features of the desktop app, which has all of them. */
+/** The features of the desktop app. */
 const desktopFeatures: AppFeatures = {
   livePrices: true,
   dataLocation: true,
   runsInBrowser: false,
+  synchronization: false,
+  iosContext: "NotIos",
 };
 
 let currentFeatures: AppFeatures = desktopFeatures;

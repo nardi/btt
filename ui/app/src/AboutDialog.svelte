@@ -101,15 +101,15 @@
     <p>
       BigTrainTrip plans long train trips across Europe and estimates what their tickets cost. Your
       trips are stored in this browser and the app has no account. Other browsers and devices do
-      not see them. To move a trip, save it as a file in the share dialog and import the file on
-      the other device.
+      not see them{features.synchronization ? " unless you pair them" : ""}. To move a trip, save it
+      as a file in the share dialog and import the file on the other device.
     </p>
     <p>
-      The web app makes three kinds of requests. It downloads its timetable file from this website.
-      It loads map tiles from OpenFreeMap, which sees the area on screen but not the trip. It
-      searches places with Photon, which sees the text you type in the search field. It does not
-      ask booking sites for live prices, so every price is an estimate. The desktop app also looks
-      up live prices.
+      The web app downloads its timetable file from this website. It loads map tiles from
+      OpenFreeMap, which sees the area on screen but not the trip. It searches places with Photon,
+      which sees the text you type in the search field and the positions of places you add on the
+      map. It does not ask booking sites for live prices, so every price is an estimate. The desktop
+      app also looks up live prices.
     </p>
   {:else}
     <p>
@@ -117,10 +117,19 @@
       trips are stored on this computer and the app has no account.
     </p>
     <p>
-      The app makes three kinds of requests. It downloads its timetable file from the releases of
-      the project on GitHub. It loads map tiles from OpenFreeMap, which sees the area on screen but
-      not the trip. When you price a trip, it asks some booking sites for the live price of a
+      The app downloads its timetable file from the releases of the project on GitHub. It loads map
+      tiles from OpenFreeMap, which sees the area on screen but not the trip. It searches places
+      with Photon, which sees the text you type in the search field and the positions of places you
+      add on the map. When you price a trip, it asks some booking sites for the live price of a
       ticket, and those sites see the stations and the dates of that ticket.
+    </p>
+  {/if}
+
+  {#if features.synchronization}
+    <p>
+      After you pair a device, share a trip for editing or viewing, or open such a link, the app
+      also exchanges encrypted trips with public servers. The servers see your network address, the
+      time and the size of the data. They cannot read your trips.
     </p>
   {/if}
 

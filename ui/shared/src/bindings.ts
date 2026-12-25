@@ -60,7 +60,12 @@ export const commands = {
 	 *  Async, so it runs on the Tokio runtime the planning session spawns its tasks on.
 	 */
 	addPlaceAtCoordinates: (tripId: TripId, coordinates: GeoCoordinates) => typedError<TripEditOutcome, CommandError>(__TAURI_INVOKE("add_place_at_coordinates", { tripId, coordinates })),
-	/**  Deletes a trip and stops planning it. */
+	/**
+	 *  Removes a trip from the devices of the user and stops planning it. Other people keep a shared
+	 *  trip.
+	 * 
+	 *  Async, so it runs on the Tokio runtime the planning session spawns its tasks on.
+	 */
 	deleteTrip: (tripId: TripId) => typedError<null, CommandError>(__TAURI_INVOKE("delete_trip", { tripId })),
 	/**
 	 *  Searches cities and stations by name in the timetable and the dictionary of cities, without
@@ -138,6 +143,57 @@ export const commands = {
 	 *  Returns an error when the trip does not exist or the file cannot be written.
 	 */
 	exportProblemReport: (tripId: TripId, note: string, view: ProblemReportView) => typedError<string | null, CommandError>(__TAURI_INVOKE("export_problem_report", { tripId, note, view })),
+	/**
+	 *  Sends the status of the synchronization to `events` now and after each change. The frontend
+	 *  reads the trips and travellers again when it receives a status.
+	 */
+	watchSynchronization: (events: Channel<SynchronizationStatus>) => __TAURI_INVOKE<void>("watch_synchronization", { events }),
+	/**  Changes the name that other people see next to the trips that this user edits. */
+	setEditorName: (name: string) => typedError<null, CommandError>(__TAURI_INVOKE("set_editor_name", { name })),
+	/**
+	 *  Unpairs another device of the user. The device keeps a copy of its trips, and it receives no
+	 *  later changes from the other devices.
+	 * 
+	 *  Async, so it runs on the Tokio runtime the planning session spawns its tasks on.
+	 */
+	unpairDevice: (deviceId: string) => typedError<null, CommandError>(__TAURI_INVOKE("unpair_device", { deviceId })),
+	/**
+	 *  Starts the synchronization of all trips and travellers, and returns the link that pairs another
+	 *  device. The other devices of the user show `device_name` for this device. A later call changes
+	 *  the name and returns the same link.
+	 * 
+	 *  Async, so it runs on the Tokio runtime the planning session spawns its tasks on.
+	 */
+	createPairingLink: (deviceName: string) => typedError<string, CommandError>(__TAURI_INVOKE("create_pairing_link", { deviceName })),
+	/**
+	 *  Shares a trip and returns the link for the receiver.
+	 * 
+	 *  Async, so it runs on the Tokio runtime the planning session spawns its tasks on.
+	 */
+	createTripLink: (tripId: TripId, right: ShareRight) => typedError<string, CommandError>(__TAURI_INVOKE("create_trip_link", { tripId, right })),
+	/**  Returns what a link gives access to, so that the user can confirm it. */
+	readInvitation: (link: string) => typedError<InvitationKind, CommandError>(__TAURI_INVOKE("read_invitation", { link })),
+	/**
+	 *  Pairs the device or opens a shared trip. The trips arrive later. `device_name` has no effect for
+	 *  a shared trip.
+	 * 
+	 *  Async, so it runs on the Tokio runtime the planning session spawns its tasks on.
+	 */
+	acceptInvitation: (link: string, deviceName: string) => typedError<null, CommandError>(__TAURI_INVOKE("accept_invitation", { link, deviceName })),
+	/**
+	 *  Deletes a shared trip for all people.
+	 * 
+	 *  Async, so it runs on the Tokio runtime the planning session spawns its tasks on.
+	 */
+	deleteTripForEveryone: (tripId: TripId) => typedError<null, CommandError>(__TAURI_INVOKE("delete_trip_for_everyone", { tripId })),
+	/**
+	 *  Deletes a shared trip for all other people.
+	 * 
+	 *  Async, so it runs on the Tokio runtime the planning session spawns its tasks on.
+	 */
+	stopSharingTrip: (tripId: TripId) => typedError<null, CommandError>(__TAURI_INVOKE("stop_sharing_trip", { tripId })),
+	/**  Saves a private copy of a trip and returns it. */
+	copyTrip: (tripId: TripId) => typedError<Trip, CommandError>(__TAURI_INVOKE("copy_trip", { tripId })),
 	/**
 	 *  Writes an open trip with the journeys the frontend shows as a link for the web viewer.
 	 * 
@@ -317,50 +373,63 @@ export type ChosenJourney = {
 /**  Errors a command returns to the frontend. */
 export type CommandError = 
 /**  No trip with this ID exists. */
-({ TripNotFound: TripId }) & { DataLocation?: never; InvalidEdit?: never; PlaceSearch?: never; Sharing?: never; StartDateOutsideTimetable?: never; Storage?: never; Timetable?: never; TripFileUnreadable?: never; TripNotOpen?: never } | 
+({ TripNotFound: TripId }) & { DataLocation?: never; InvalidEdit?: never; PlaceSearch?: never; Sharing?: never; StartDateOutsideTimetable?: never; Storage?: never; Synchronization?: never; Timetable?: never; TripFileUnreadable?: never; TripNotOpen?: never } | 
 /**  The frontend edited a trip it has not opened. */
-({ TripNotOpen: TripId }) & { DataLocation?: never; InvalidEdit?: never; PlaceSearch?: never; Sharing?: never; StartDateOutsideTimetable?: never; Storage?: never; Timetable?: never; TripFileUnreadable?: never; TripNotFound?: never } | 
+({ TripNotOpen: TripId }) & { DataLocation?: never; InvalidEdit?: never; PlaceSearch?: never; Sharing?: never; StartDateOutsideTimetable?: never; Storage?: never; Synchronization?: never; Timetable?: never; TripFileUnreadable?: never; TripNotFound?: never } | 
 /**  The edit does not fit the trip. */
-({ InvalidEdit: TripEditError }) & { DataLocation?: never; PlaceSearch?: never; Sharing?: never; StartDateOutsideTimetable?: never; Storage?: never; Timetable?: never; TripFileUnreadable?: never; TripNotFound?: never; TripNotOpen?: never } | 
+({ InvalidEdit: TripEditError }) & { DataLocation?: never; PlaceSearch?: never; Sharing?: never; StartDateOutsideTimetable?: never; Storage?: never; Synchronization?: never; Timetable?: never; TripFileUnreadable?: never; TripNotFound?: never; TripNotOpen?: never } | 
 /**  Reading or writing the database failed. */
 ({ Storage: {
 	/**  Description of the failure. */
 	message: string,
-} }) & { DataLocation?: never; InvalidEdit?: never; PlaceSearch?: never; Sharing?: never; StartDateOutsideTimetable?: never; Timetable?: never; TripFileUnreadable?: never; TripNotFound?: never; TripNotOpen?: never } | 
+} }) & { DataLocation?: never; InvalidEdit?: never; PlaceSearch?: never; Sharing?: never; StartDateOutsideTimetable?: never; Synchronization?: never; Timetable?: never; TripFileUnreadable?: never; TripNotFound?: never; TripNotOpen?: never } | 
 /**  The place search service failed or could not be reached. */
 ({ PlaceSearch: {
 	/**  Description of the failure. */
 	message: string,
-} }) & { DataLocation?: never; InvalidEdit?: never; Sharing?: never; StartDateOutsideTimetable?: never; Storage?: never; Timetable?: never; TripFileUnreadable?: never; TripNotFound?: never; TripNotOpen?: never } | 
+} }) & { DataLocation?: never; InvalidEdit?: never; Sharing?: never; StartDateOutsideTimetable?: never; Storage?: never; Synchronization?: never; Timetable?: never; TripFileUnreadable?: never; TripNotFound?: never; TripNotOpen?: never } | 
 /**  The trip has more journeys than a link can carry. */
 "TripTooLargeForLink" | 
 /**  Writing the link or the trip file failed. */
 ({ Sharing: {
 	/**  Description of the failure. */
 	message: string,
-} }) & { DataLocation?: never; InvalidEdit?: never; PlaceSearch?: never; StartDateOutsideTimetable?: never; Storage?: never; Timetable?: never; TripFileUnreadable?: never; TripNotFound?: never; TripNotOpen?: never } | 
+} }) & { DataLocation?: never; InvalidEdit?: never; PlaceSearch?: never; StartDateOutsideTimetable?: never; Storage?: never; Synchronization?: never; Timetable?: never; TripFileUnreadable?: never; TripNotFound?: never; TripNotOpen?: never } | 
 /**  A trip file cannot be opened as a trip. */
 ({ TripFileUnreadable: {
 	/**  Description of the failure. */
 	message: string,
-} }) & { DataLocation?: never; InvalidEdit?: never; PlaceSearch?: never; Sharing?: never; StartDateOutsideTimetable?: never; Storage?: never; Timetable?: never; TripNotFound?: never; TripNotOpen?: never } | 
+} }) & { DataLocation?: never; InvalidEdit?: never; PlaceSearch?: never; Sharing?: never; StartDateOutsideTimetable?: never; Storage?: never; Synchronization?: never; Timetable?: never; TripNotFound?: never; TripNotOpen?: never } | 
 /**  The start date of a trip lies outside the days the timetable covers. */
 ({ StartDateOutsideTimetable: {
 	/**  First day the timetable covers. */
 	first: string,
 	/**  Last day the timetable covers. */
 	last: string,
-} }) & { DataLocation?: never; InvalidEdit?: never; PlaceSearch?: never; Sharing?: never; Storage?: never; Timetable?: never; TripFileUnreadable?: never; TripNotFound?: never; TripNotOpen?: never } | 
+} }) & { DataLocation?: never; InvalidEdit?: never; PlaceSearch?: never; Sharing?: never; Storage?: never; Synchronization?: never; Timetable?: never; TripFileUnreadable?: never; TripNotFound?: never; TripNotOpen?: never } | 
 /**  Downloading or installing a timetable failed. */
 ({ Timetable: {
 	/**  Description of the failure. */
 	message: string,
-} }) & { DataLocation?: never; InvalidEdit?: never; PlaceSearch?: never; Sharing?: never; StartDateOutsideTimetable?: never; Storage?: never; TripFileUnreadable?: never; TripNotFound?: never; TripNotOpen?: never } | 
+} }) & { DataLocation?: never; InvalidEdit?: never; PlaceSearch?: never; Sharing?: never; StartDateOutsideTimetable?: never; Storage?: never; Synchronization?: never; TripFileUnreadable?: never; TripNotFound?: never; TripNotOpen?: never } | 
 /**  Saving the data location failed, or the new folder is not writable. */
 ({ DataLocation: {
 	/**  Description of the failure. */
 	message: string,
-} }) & { InvalidEdit?: never; PlaceSearch?: never; Sharing?: never; StartDateOutsideTimetable?: never; Storage?: never; Timetable?: never; TripFileUnreadable?: never; TripNotFound?: never; TripNotOpen?: never };
+} }) & { InvalidEdit?: never; PlaceSearch?: never; Sharing?: never; StartDateOutsideTimetable?: never; Storage?: never; Synchronization?: never; Timetable?: never; TripFileUnreadable?: never; TripNotFound?: never; TripNotOpen?: never } | 
+/**  The user cannot edit the trip, because it was shared for viewing or a newer app saved it. */
+"ReadOnlyTrip" | 
+/**  The text is not a complete link to a shared trip or a pairing code. */
+"InvalidInvitation" | 
+/**  The user entered the pairing code on the device that created it. */
+"OwnPairingCode" | 
+/**  The user unpaired the device that created the pairing code. */
+"UnpairedDevice" | 
+/**  A trip or traveller could not be prepared for the relays. */
+({ Synchronization: {
+	/**  Description of the failure. */
+	message: string,
+} }) & { DataLocation?: never; InvalidEdit?: never; PlaceSearch?: never; Sharing?: never; StartDateOutsideTimetable?: never; Storage?: never; Timetable?: never; TripFileUnreadable?: never; TripNotFound?: never; TripNotOpen?: never };
 
 /**
  *  A time window that recurs on every travel day, such as 08:00 to 12:00.
@@ -504,6 +573,13 @@ export type InterrailPassPolicy =
 "PreferPass" | 
 /**  Treat all trains the same. */
 "Ignore";
+
+/**  What an invitation gives access to, for the user interface. */
+export type InvitationKind = 
+/**  All trips and travellers of the sender. */
+"Pairing" | 
+/**  One trip. */
+"Trip";
 
 /**
  *  The ordered places of a trip.
@@ -879,6 +955,14 @@ export type OwnedInterrailPass = {
 	first_valid_date: string,
 };
 
+/**  A device that is paired with this one, for the user interface. */
+export type PairedDevice = {
+	/**  The device, or `None` if its ID and name have not arrived. */
+	device_id: string | null,
+	/**  The name of the device, or an empty text if the name has not arrived. */
+	name: string,
+};
+
 /**
  *  The number of travel days a journey uses on a pass, from 1 to 3. A journey over midnight
  *  uses the day it leaves on and the morning after, and a long one takes a third day.
@@ -1013,14 +1097,16 @@ export type PlanningRunId = number;
 /**  Messages from a planning session to the frontend. */
 export type PlanningSessionEvent = 
 /**  The trip changed outside the frontend, for example when reverse geocoding named a place. */
-({ TripChanged: Trip }) & { LegExtrasPlanned?: never; LegPlanned?: never; NearbyDaySuggested?: never; PlanningFinished?: never; PlanningStarted?: never } | 
+({ TripChanged: Trip }) & { LegExtrasPlanned?: never; LegPlanned?: never; NearbyDaySuggested?: never; PlanningFinished?: never; PlanningStarted?: never; TripReplaced?: never } | 
+/**  Another device or person changed the trip. The undo history of the trip is empty. */
+({ TripReplaced: Trip }) & { LegExtrasPlanned?: never; LegPlanned?: never; NearbyDaySuggested?: never; PlanningFinished?: never; PlanningStarted?: never; TripChanged?: never } | 
 /**  A run started. Legs it replans are pending until their `LegPlanned` event. */
 ({ PlanningStarted: {
 	/**  Identifies the run. */
 	run_id: PlanningRunId,
 	/**  Places whose arriving legs this run replans. */
 	replanned_arrival_place_ids: TripPlaceId[],
-} }) & { LegExtrasPlanned?: never; LegPlanned?: never; NearbyDaySuggested?: never; PlanningFinished?: never; TripChanged?: never } | 
+} }) & { LegExtrasPlanned?: never; LegPlanned?: never; NearbyDaySuggested?: never; PlanningFinished?: never; TripChanged?: never; TripReplaced?: never } | 
 /**  One leg of a run finished its main plan. */
 ({ LegPlanned: {
 	/**  Identifies the run. */
@@ -1034,7 +1120,7 @@ export type PlanningSessionEvent =
 	 *  cheaper or faster journey and no pass options yet.
 	 */
 	extras_pending?: boolean,
-} }) & { LegExtrasPlanned?: never; NearbyDaySuggested?: never; PlanningFinished?: never; PlanningStarted?: never; TripChanged?: never } | 
+} }) & { LegExtrasPlanned?: never; NearbyDaySuggested?: never; PlanningFinished?: never; PlanningStarted?: never; TripChanged?: never; TripReplaced?: never } | 
 /**
  *  Every leg of a run finished its main plan. The searches for the extras of the legs
  *  follow.
@@ -1042,7 +1128,7 @@ export type PlanningSessionEvent =
 ({ PlanningFinished: {
 	/**  Identifies the run. */
 	run_id: PlanningRunId,
-} }) & { LegExtrasPlanned?: never; LegPlanned?: never; NearbyDaySuggested?: never; PlanningStarted?: never; TripChanged?: never } | 
+} }) & { LegExtrasPlanned?: never; LegPlanned?: never; NearbyDaySuggested?: never; PlanningStarted?: never; TripChanged?: never; TripReplaced?: never } | 
 /**
  *  The searches after the main plan of a leg finished. Sent for a leg whose `LegPlanned`
  *  event said they were pending, or whose plan from an earlier run still waited for them.
@@ -1054,7 +1140,7 @@ export type PlanningSessionEvent =
 	arrival_place_id: TripPlaceId,
 	/**  What the searches found. */
 	extras: LegExtras,
-} }) & { LegPlanned?: never; NearbyDaySuggested?: never; PlanningFinished?: never; PlanningStarted?: never; TripChanged?: never } | 
+} }) & { LegPlanned?: never; NearbyDaySuggested?: never; PlanningFinished?: never; PlanningStarted?: never; TripChanged?: never; TripReplaced?: never } | 
 /**
  *  A day before or after a leg's date is much better for the leg. Sent after the extras
  *  of the legs, and a leg that is planned again loses its suggestion.
@@ -1066,7 +1152,7 @@ export type PlanningSessionEvent =
 	arrival_place_id: TripPlaceId,
 	/**  The better day. */
 	suggestion: NearbyDaySuggestion,
-} }) & { LegExtrasPlanned?: never; LegPlanned?: never; PlanningFinished?: never; PlanningStarted?: never; TripChanged?: never };
+} }) & { LegExtrasPlanned?: never; LegPlanned?: never; PlanningFinished?: never; PlanningStarted?: never; TripChanged?: never; TripReplaced?: never };
 
 /**  A price with the confidence in it and its source. */
 export type Price = {
@@ -1203,6 +1289,13 @@ export type SearchedWindow = {
 	end: UnixTimeMinutes,
 };
 
+/**  What the receiver of a trip link can do. */
+export type ShareRight = 
+/**  The receiver can edit and delete the trip. */
+"Edit" | 
+/**  The receiver can see the trip and its later changes. */
+"View";
+
 /**  A trip written as a link for the viewer. */
 export type SharedTrip = {
 	/**  The whole web address, with the trip after the `#`. */
@@ -1300,6 +1393,28 @@ export type StrategyKind =
 "SingleTickets" | 
 /**  An Interrail pass for the days where it pays, with single tickets for the other rides. */
 "Pass";
+
+/**  The state of the synchronization, for the user interface. */
+export type SynchronizationStatus = {
+	/**  Whether the device sends all trips to the relays. */
+	synchronizes_everything: boolean,
+	/**  The name of this device, or an empty text if the user has not named it. */
+	device_name: string,
+	/**  The other devices of the user. */
+	paired_devices: PairedDevice[],
+	/**  The name that other people see. */
+	editor_name: string,
+	/**  The number of relays that are connected. */
+	connected_relay_count: number,
+	/**  Whether at least one relay has all data of this device. */
+	is_uploaded: boolean,
+	/**  Whether a relay refused data because the clock of this device is wrong. */
+	is_clock_wrong: boolean,
+	/**  The number of trips that only a newer app can show. */
+	trips_that_need_newer_app: number,
+	/**  The connected trips. */
+	trips: TripSynchronization[],
+};
 
 /**  One ticket to buy. */
 export type TicketItem = {
@@ -1555,6 +1670,37 @@ export type Trip = {
 	leg_transfer_overrides?: LegTransferOverride[],
 };
 
+/**  Who saved a version of a trip, for the user interface. */
+export type TripAuthor = 
+/**  The user, on this device. */
+"ThisDevice" | 
+/**  The user, on a paired device. */
+({ PairedDevice: {
+	/**  The name of the device, or an empty text if the name has not arrived. */
+	name: string,
+} }) & { OtherPerson?: never } | 
+/**  Another person. */
+({ OtherPerson: {
+	/**
+	 *  The name that the person chose, or an empty text. If the creator and the last editor of
+	 *  a trip have the same name, a short code from the user ID follows the name.
+	 */
+	name: string,
+} }) & { PairedDevice?: never };
+
+/**  Whether a relay confirmed a trip in time, for the user interface. */
+export type TripDelivery = 
+/**
+ *  A relay has the latest version of the trip, or the trip waits for less than
+ *  [`CONFIRMATION_TIMEOUT`].
+ */
+"OnTime" | 
+/**
+ *  No relay confirmed the trip for [`CONFIRMATION_TIMEOUT`], so other devices can have a
+ *  different version.
+ */
+"Overdue";
+
 /**  One change to a trip. */
 export type TripEdit = 
 /**  Changes the trip's name. */
@@ -1686,6 +1832,15 @@ export type TripEditOutcome = {
 	history: TripHistoryState,
 };
 
+/**  Whether the user can edit a trip. */
+export type TripEditability = 
+/**  The user can edit the trip. */
+"Editable" | 
+/**  The user has a link that only shows the trip. */
+"ViewOnly" | 
+/**  A newer app saved the trip, so an edit in this app can delete data. */
+"NeedsNewerApp";
+
 /**  What the frontend shows about the history of an open trip. */
 export type TripHistoryState = {
 	/**  What undo would take back, or `None` when there is nothing to undo. */
@@ -1735,6 +1890,15 @@ export type TripPreferences = {
 	/**  How tickets are chosen. */
 	ticket_preferences: TicketPreferences,
 };
+
+/**  How the user is connected to a trip, for the user interface. */
+export type TripSharing = 
+/**  Only the devices of the user have the trip. */
+"Private" | 
+/**  The user shared the trip. */
+"SharedByUser" | 
+/**  The user opened the link of another person. */
+"ReceivedByLink";
 
 /**
  *  Everything the web viewer shows of a trip, already computed.
@@ -1790,6 +1954,26 @@ export type TripSummaryStop = {
 	station_search_radius: StationSearchRadius,
 	/**  Whether the leg that arrives here includes a night train. False for the origin. */
 	arrives_by_night: boolean,
+};
+
+/**  The connection of a trip to other devices, for the user interface. */
+export type TripSynchronization = {
+	/**  The trip on this device. */
+	trip_id: TripId,
+	/**  Whether the user can edit the trip. */
+	editability: TripEditability,
+	/**  How the user is connected to the trip. */
+	sharing: TripSharing,
+	/**  Who added the trip. */
+	creator: TripAuthor,
+	/**  Who saved the last version. */
+	last_editor: TripAuthor,
+	/**  The time of the last version, in seconds since the Unix epoch. */
+	edited_at: number,
+	/**  Whether simultaneous edits made more than one copy of the trip. */
+	has_other_copies: boolean,
+	/**  Whether a relay confirmed the trip in time. */
+	delivery: TripDelivery,
 };
 
 /**  Minutes since the Unix epoch, 1970-01-01 00:00 UTC. */

@@ -11,15 +11,20 @@ use tauri::{AppHandle, Manager};
 
 use crate::state::AppState;
 
-/// Starts reverse geocoding for every place of a trip that still has a provisional name.
-pub fn name_provisional_places(app: &AppHandle, trip: &Trip) {
-    for place in trip
-        .itinerary
-        .trip_places()
-        .filter(|place| has_provisional_name(place))
+/// Starts reverse geocoding for the places of an open trip that still have a provisional name.
+/// The places that another device added keep their name until that device finds a better one.
+pub fn name_provisional_places(app: &AppHandle, trip_id: TripId) {
+    let state = app.state::<AppState>();
+    let open_trips = state.open_trips();
+    let Some(open_trip) = open_trips.get(&trip_id) else {
+        return;
+    };
+    for place in open_trip
+        .places_from_elsewhere
+        .list_places_to_name(&open_trip.trip)
     {
         let app = app.clone();
-        let (trip_id, place_id, coordinates) = (trip.id, place.id, place.coordinates);
+        let (place_id, coordinates) = (place.id, place.coordinates);
         tauri::async_runtime::spawn(async move {
             name_place(&app, trip_id, place_id, coordinates).await;
         });

@@ -4,7 +4,7 @@
   import { backdropTransition, emerge } from "@btt/shared/motion";
   import { fade } from "svelte/transition";
   import { appFeatures } from "@btt/shared/app-features";
-  import { commands, type SharedTrip, type TripId } from "@btt/shared/bindings";
+  import { commands, type SharedTrip, type SynchronizationStatus, type TripId } from "@btt/shared/bindings";
   import QrCode from "@btt/shared/components/QrCode.svelte";
   import { qrCodeImage, qrCodeOf } from "@btt/shared/qr";
   import { sharedLegs } from "@btt/shared/shared-legs";
@@ -12,14 +12,21 @@
   import { onMount, untrack } from "svelte";
 
   import { commandErrorMessage } from "./tauri-trip-source.svelte";
+  import TripConnection from "./TripConnection.svelte";
 
   let {
     tripId,
     viewState,
+    synchronizationStatus,
+    suggestedName,
     onClose,
   }: {
     tripId: TripId;
     viewState: TripViewState;
+    /** The connection to other devices, or `null` when the app does not have this feature. */
+    synchronizationStatus: SynchronizationStatus | null;
+    /** The name of the user in the share options, before the user has chosen one. */
+    suggestedName: string;
     onClose: () => void;
   } = $props();
 
@@ -148,6 +155,11 @@
 <div class="backdrop" role="presentation" transition:fade={backdropTransition()}>
   <div class="dialog" transition:emerge role="dialog" aria-modal="true" aria-labelledby="share-title">
     <h2 id="share-title">Share this trip</h2>
+    {#if synchronizationStatus !== null}
+      <TripConnection {tripId} status={synchronizationStatus} {suggestedName} />
+      <h3>Send a copy</h3>
+      <p>A copy does not change when you edit the trip.</p>
+    {/if}
     <p>Anyone with the link, QR code or file can read the trip. Traveller names and ages are not included.</p>
 
     {#if shared.unfinishedLegs === 0}
@@ -257,6 +269,7 @@
     font-size: var(--text-heading);
   }
 
+  h3,
   p {
     margin: 0;
   }

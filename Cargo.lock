@@ -756,9 +756,12 @@ dependencies = [
  "btt-planner",
  "btt-quotes",
  "btt-storage",
+ "btt-sync",
  "btt-ticketing",
  "btt-timetable",
  "chrono",
+ "futures-util",
+ "getrandom 0.4.3",
  "reqwest",
  "rustc-hash",
  "semver",
@@ -775,8 +778,10 @@ dependencies = [
  "tauri-specta",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-tungstenite",
  "tracing",
  "tracing-subscriber",
+ "uuid",
  "zip 8.6.0",
  "zstd",
 ]
@@ -791,6 +796,7 @@ dependencies = [
  "btt-ticketing",
  "btt-timetable",
  "chrono",
+ "rustc-hash",
  "semver",
  "serde",
  "serde_json",
@@ -944,6 +950,7 @@ name = "btt-storage"
 version = "0.1.1"
 dependencies = [
  "btt-model",
+ "btt-sync",
  "chrono",
  "postcard",
  "rusqlite",
@@ -952,6 +959,26 @@ dependencies = [
  "serde_json",
  "smallvec",
  "smol_str",
+ "thiserror 2.0.21",
+ "uuid",
+]
+
+[[package]]
+name = "btt-sync"
+version = "0.1.1"
+dependencies = [
+ "base64 0.23.1",
+ "btt-model",
+ "chrono",
+ "flate2",
+ "hex",
+ "otw",
+ "otw-devices",
+ "otw-nostr",
+ "serde",
+ "serde_json",
+ "smol_str",
+ "specta",
  "thiserror 2.0.21",
  "uuid",
 ]
@@ -997,11 +1024,13 @@ dependencies = [
  "btt-geo",
  "btt-model",
  "btt-planner",
+ "btt-sync",
  "btt-timetable",
  "chrono",
  "console_error_panic_hook",
  "futures-channel",
  "futures-util",
+ "getrandom 0.4.3",
  "js-sys",
  "rustc-hash",
  "serde",
@@ -6719,6 +6748,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "tokio-tungstenite"
+version = "0.30.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "17a073bfed563fa236697a068031408a93cd9522e08abf9933ead3e73411bd71"
+dependencies = [
+ "futures-util",
+ "log",
+ "rustls",
+ "rustls-native-certs",
+ "rustls-pki-types",
+ "tokio",
+ "tokio-rustls",
+ "tungstenite",
+]
+
+[[package]]
 name = "tokio-util"
 version = "0.7.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6973,6 +7018,8 @@ dependencies = [
  "httparse",
  "log",
  "rand 0.10.3",
+ "rustls",
+ "rustls-pki-types",
  "sha1",
  "thiserror 2.0.21",
 ]

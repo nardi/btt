@@ -442,6 +442,8 @@ pub struct PlanningRunId(pub u32);
 pub enum PlanningSessionEvent {
     /// The trip changed outside the frontend, for example when reverse geocoding named a place.
     TripChanged(Box<Trip>),
+    /// Another device or person changed the trip. The undo history of the trip is empty.
+    TripReplaced(Box<Trip>),
     /// A run started. Legs it replans are pending until their `LegPlanned` event.
     PlanningStarted {
         /// Identifies the run.
