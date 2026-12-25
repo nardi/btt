@@ -120,11 +120,14 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     # The release profile of the workspace uses thin LTO and one code generation unit, which makes
-    # the build of `btt-app` take 4 minutes on Windows. This build is a check and is not shipped.
-    # The variables are set on the job so that they are part of the key of the Rust cache.
+    # the build of `btt-app` take 4 minutes on Windows. This build is not shipped, so it does not
+    # need these settings. The variables are set on the job so that they are part of the key of
+    # the Rust cache.
     env:
       CARGO_PROFILE_RELEASE_LTO: "off"
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      # A pull request uploads this build for tests, with synchronization on.
+      VITE_SYNCHRONIZATION: ${{ github.event_name == 'pull_request' }}
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/tauri-libraries
@@ -137,3 +140,48 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npx tauri build --no-bundle
+        if: github.event_name != 'pull_request'
+      # The test build has its own app identifier, so it does not use the data or the settings
+      # of an installed app.
+      - id: archive
+        if: github.event_name == 'pull_request'
+        uses: ./.github/actions/desktop-archive
+        with:
+          folder: BigTrainTrip-pr${{ github.event.pull_request.number }}-test
+          arguments: --config src-tauri/test-build.conf.json
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'pull_request'
+        with:
+          name: desktop-${{ runner.os }}
+          path: ${{ steps.archive.outputs.archive }}
+          if-no-files-found: error
+          retention-days: 14
+
+  # The web app with synchronization on, to test a pull request without a deployment.
+  web-test-build:
+    name: Web app test build
+    if: github.event_name == 'pull_request'
+    needs: [rust, builder, frontend]
+    runs-on: ubuntu-latest
+    env:
+      VITE_SYNCHRONIZATION: "true"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - uses: ./.github/actions/build-wasm
+      - run: npm run build --workspace ui/viewer
+      - run: npm run build --workspace ui/web
+      # The artifact has the same layout as the published site.
+      - run: node tools/assemble-pages-site.js test-site
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-app
+          path: test-site
+          if-no-files-found: error
+          retention-days: 14
