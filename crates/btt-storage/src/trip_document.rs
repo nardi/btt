@@ -4,7 +4,7 @@ use btt_model::{CURRENT_TRIP_SCHEMA_VERSION, StoredTrip, Trip};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::StorageError;
+use crate::error::StorageError;
 
 /// Upgrades a trip document by one schema version, in place.
 type TripDocumentMigration = fn(&mut Value);
@@ -13,7 +13,7 @@ type TripDocumentMigration = fn(&mut Value);
 ///
 /// A change to the `Trip` layout adds a function here, bumps `CURRENT_TRIP_SCHEMA_VERSION` and
 /// adds a fixture for the old version.
-const TRIP_DOCUMENT_MIGRATIONS: [TripDocumentMigration; 4] = [
+pub(crate) const TRIP_DOCUMENT_MIGRATIONS: [TripDocumentMigration; 4] = [
     wrap_window_overrides,
     night_windows_to_bedtime,
     add_ticket_preferences,
@@ -141,9 +141,14 @@ pub fn trip_from_document(document: &str) -> Result<Trip, StorageError> {
 
 #[cfg(test)]
 mod tests {
-    use btt_model::{LegTravelMode, PlaceWindowOverride, TicketPreferences};
+    //! Demonstrations for reading and writing trip documents.
 
-    use super::*;
+    use btt_model::{
+        CURRENT_TRIP_SCHEMA_VERSION, LegTravelMode, PlaceWindowOverride, TicketPreferences,
+    };
+
+    use crate::error::StorageError;
+    use crate::trip_document::{TRIP_DOCUMENT_MIGRATIONS, trip_from_document, trip_to_document};
 
     /// A document written by schema version 1. It must keep loading in every later version.
     const TRIP_DOCUMENT_VERSION_1: &str = include_str!("../tests/fixtures/trip_v1.json");
@@ -157,6 +162,17 @@ mod tests {
     /// A document written by schema version 4, before the live price choice existed.
     const TRIP_DOCUMENT_VERSION_4: &str = include_str!("../tests/fixtures/trip_v4.json");
 
+    /// A written trip document reads back as the same trip.
+    #[test]
+    fn written_documents_read_back() {
+        let trip = trip_from_document(TRIP_DOCUMENT_VERSION_1).unwrap();
+        let document = trip_to_document(&trip).unwrap();
+        assert_eq!(trip_from_document(&document).unwrap(), trip);
+    }
+
+    /// The document fixture of each schema version loads, with its old values converted.
+    ///
+    /// Trips that users saved with an earlier version must keep loading.
     #[test]
     fn every_schema_version_fixture_loads() {
         assert_eq!(
@@ -193,6 +209,7 @@ mod tests {
         assert!(trip.preferences.ticket_preferences.live_prices);
     }
 
+    /// A document from a newer schema version is rejected.
     #[test]
     fn documents_from_newer_versions_are_rejected() {
         let document = TRIP_DOCUMENT_VERSION_1.replacen(
@@ -204,12 +221,5 @@ mod tests {
             trip_from_document(&document),
             Err(StorageError::UnknownSchemaVersion(_))
         ));
-    }
-
-    #[test]
-    fn written_documents_read_back() {
-        let trip = trip_from_document(TRIP_DOCUMENT_VERSION_1).unwrap();
-        let document = trip_to_document(&trip).unwrap();
-        assert_eq!(trip_from_document(&document).unwrap(), trip);
     }
 }
