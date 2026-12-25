@@ -39,6 +39,8 @@ jobs:
       - run: cargo clippy --target wasm32-unknown-unknown -p btt-web -- -D warnings
       # Includes the check that `ui/shared/src/bindings.ts` matches the Rust types.
       - run: cargo test --workspace --exclude btt-builder
+      # `otw` must stay independent of the transport and of the trips.
+      - run: '! cargo tree -p otw -e normal --prefix none | grep -E "^(btt|nostr|otw-)"'
 
   builder:
     name: Builder checks
