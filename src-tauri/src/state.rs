@@ -10,7 +10,7 @@ use btt_fares::{FareData, PriceBook};
 use btt_geo::{PUBLIC_PHOTON_BASE_URL, PhotonClient, TimeZoneFinder};
 use btt_model::{
     CommandError, LegPlanningResult, PlanningSessionEvent, Trip, TripEdit, TripEditNotices,
-    TripEditOutcome, TripHistory, TripId,
+    TripEditOutcome, TripHistory, TripId, apply_edit,
 };
 use btt_planner::{
     DEFAULT_PLANNING_DEBOUNCE, LegCacheKey, LegPlanningBackend, LegResultStore, PlaceIndex,
@@ -544,7 +544,7 @@ impl AppState {
             return Ok(());
         }
         let mut trip = open_trip.trip.clone();
-        trip.apply_edit(edit).map_err(CommandError::InvalidEdit)?;
+        apply_edit(&mut trip, edit).map_err(CommandError::InvalidEdit)?;
         self.storage.save_trip(&trip)?;
         open_trip.trip = trip.clone();
         open_trip.planning_session.trip_changed_elsewhere(trip);

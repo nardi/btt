@@ -604,7 +604,7 @@ mod tests {
     use std::sync::OnceLock;
 
     use btt_geo::TimeZoneFinder;
-    use btt_model::{GeoCoordinates, PlaceStay, TripEdit};
+    use btt_model::{GeoCoordinates, PlaceStay, TripEdit, apply_edit};
     use tokio::sync::mpsc;
 
     use super::*;
@@ -795,10 +795,13 @@ mod tests {
 
         let vienna = place_id(&trip, 2);
         let two_nights = PlaceStay::Nights(2.try_into().unwrap());
-        trip.apply_edit(TripEdit::SetPlaceStay {
-            place_id: vienna,
-            stay: two_nights,
-        })
+        apply_edit(
+            &mut trip,
+            TripEdit::SetPlaceStay {
+                place_id: vienna,
+                stay: two_nights,
+            },
+        )
         .unwrap();
         session.trip_changed(trip.clone());
         let events = events_of_next_run(&mut receiver).await;
@@ -810,13 +813,16 @@ mod tests {
         let (session, mut receiver) = session();
         let mut trip = trip_with_places(&FOUR_CITIES);
         let berlin = place_id(&trip, 1);
-        trip.apply_edit(TripEdit::SetPlaceStay {
-            place_id: berlin,
-            stay: PlaceStay::SameDay {
-                stay_range_override: None,
-                prefers_longer_stay: false,
+        apply_edit(
+            &mut trip,
+            TripEdit::SetPlaceStay {
+                place_id: berlin,
+                stay: PlaceStay::SameDay {
+                    stay_range_override: None,
+                    prefers_longer_stay: false,
+                },
             },
-        })
+        )
         .unwrap();
         session.trip_changed(trip.clone());
         events_of_next_run(&mut receiver).await;
@@ -825,10 +831,13 @@ mod tests {
         // on its arrival, so both are planned again. The leg from Vienna is not.
         let amsterdam = place_id(&trip, 0);
         let haarlem = GeoCoordinates::from_degrees(52.387_4, 4.638_1).unwrap();
-        trip.apply_edit(TripEdit::MovePlace {
-            place_id: amsterdam,
-            coordinates: haarlem,
-        })
+        apply_edit(
+            &mut trip,
+            TripEdit::MovePlace {
+                place_id: amsterdam,
+                coordinates: haarlem,
+            },
+        )
         .unwrap();
         session.trip_changed(trip.clone());
         let events = events_of_next_run(&mut receiver).await;
@@ -843,10 +852,13 @@ mod tests {
         for step in 0..5 {
             let latitude = 52.0 + f64::from(step) * 0.1;
             let coordinates = GeoCoordinates::from_degrees(latitude, 13.0).unwrap();
-            trip.apply_edit(TripEdit::MovePlace {
-                place_id: berlin,
-                coordinates,
-            })
+            apply_edit(
+                &mut trip,
+                TripEdit::MovePlace {
+                    place_id: berlin,
+                    coordinates,
+                },
+            )
             .unwrap();
             session.trip_changed(trip.clone());
         }
@@ -923,18 +935,24 @@ mod tests {
         let berlin = place_id(&trip, 1);
         let original = trip.itinerary.place(berlin).unwrap().coordinates;
         let potsdam = GeoCoordinates::from_degrees(52.391_3, 13.066_8).unwrap();
-        trip.apply_edit(TripEdit::MovePlace {
-            place_id: berlin,
-            coordinates: potsdam,
-        })
+        apply_edit(
+            &mut trip,
+            TripEdit::MovePlace {
+                place_id: berlin,
+                coordinates: potsdam,
+            },
+        )
         .unwrap();
         session.trip_changed(trip.clone());
         events_of_next_run(&mut receiver).await;
 
-        trip.apply_edit(TripEdit::MovePlace {
-            place_id: berlin,
-            coordinates: original,
-        })
+        apply_edit(
+            &mut trip,
+            TripEdit::MovePlace {
+                place_id: berlin,
+                coordinates: original,
+            },
+        )
         .unwrap();
         session.trip_changed(trip.clone());
         let events = events_of_next_run(&mut receiver).await;

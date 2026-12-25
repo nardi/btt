@@ -28,6 +28,7 @@ pub use command_error::CommandError;
 pub use coordinates::{GeoCoordinates, Latitude, Longitude};
 pub use edit::{
     PlaceInsertionPoint, TripEdit, TripEditError, TripEditNotice, TripEditNotices, TripEditOutcome,
+    apply_edit,
 };
 pub use history::{MAXIMUM_HISTORY_STEPS, TripHistory, TripHistoryState};
 pub use itinerary::{

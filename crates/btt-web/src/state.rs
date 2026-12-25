@@ -24,7 +24,7 @@ use btt_model::{
     CURRENT_TRIP_SCHEMA_VERSION, CommandError, GeoCoordinates, LegPlanningResult, PassScenarioLeg,
     PlaceInsertionPoint, PlanningSessionEvent, SnapshotLeg, StationSearchRadius, StoredTrip,
     TicketLeg, Traveller, TravellerId, Trip, TripEdit, TripEditNotices, TripEditOutcome,
-    TripHistory, TripId, TripPlaceId, TripSnapshot,
+    TripHistory, TripId, TripPlaceId, TripSnapshot, apply_edit,
 };
 use btt_planner::{
     DEFAULT_PLANNING_DEBOUNCE, LegCacheKey, LegPlanningBackend, LegResultStore, PlaceIndex,
@@ -579,7 +579,7 @@ impl WebBackend {
             return Ok(Value::Null);
         }
         let mut trip = open_trip.trip.clone();
-        trip.apply_edit(TripEdit::RenamePlace { place_id, name })
+        apply_edit(&mut trip, TripEdit::RenamePlace { place_id, name })
             .map_err(CommandError::InvalidEdit)?;
         self.save_trip(&trip);
         open_trip.trip = trip.clone();

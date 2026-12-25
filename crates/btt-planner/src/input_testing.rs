@@ -5,7 +5,7 @@
 
 use btt_model::{
     GeoCoordinates, PlaceInsertionPoint, StationSearchRadius, Trip, TripEdit, TripPlaceId,
-    edit::NewTripPlace,
+    apply_edit, edit::NewTripPlace,
 };
 use chrono::NaiveDate;
 
@@ -16,14 +16,17 @@ pub(crate) fn trip_with_places(places: &[(&str, f64, f64)]) -> Trip {
     let mut trip = Trip::new("Test".into(), start_date);
     for (name, latitude, longitude) in places {
         let index = u16::try_from(trip.itinerary.place_count()).unwrap();
-        trip.apply_edit(TripEdit::AddPlace {
-            place: NewTripPlace {
-                name: (*name).into(),
-                coordinates: GeoCoordinates::from_degrees(*latitude, *longitude).unwrap(),
-                station_search_radius: StationSearchRadius::DEFAULT,
+        apply_edit(
+            &mut trip,
+            TripEdit::AddPlace {
+                place: NewTripPlace {
+                    name: (*name).into(),
+                    coordinates: GeoCoordinates::from_degrees(*latitude, *longitude).unwrap(),
+                    station_search_radius: StationSearchRadius::DEFAULT,
+                },
+                insert_at: PlaceInsertionPoint::AtIndex(index),
             },
-            insert_at: PlaceInsertionPoint::AtIndex(index),
-        })
+        )
         .unwrap();
     }
     trip

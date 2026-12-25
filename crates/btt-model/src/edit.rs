@@ -258,242 +258,242 @@ pub enum TripEditError {
     TooManyPlaces,
 }
 
-impl Trip {
-    /// Applies one edit. On error the trip stays unchanged.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the edit names a place the trip does not have, asks for something
-    /// the place's position does not allow, or would exceed the place limit.
-    pub fn apply_edit(&mut self, edit: TripEdit) -> Result<TripEditNotices, TripEditError> {
-        let notices = self.apply_edit_to_parts(edit)?;
-        self.drop_choices_of_missing_legs();
-        Ok(notices)
-    }
+/// Applies one edit. On error the trip stays unchanged.
+///
+/// # Errors
+///
+/// Returns an error when the edit names a place the trip does not have, asks for something
+/// the place's position does not allow, or would exceed the place limit.
+pub fn apply_edit(trip: &mut Trip, edit: TripEdit) -> Result<TripEditNotices, TripEditError> {
+    let notices = apply_edit_to_parts(trip, edit)?;
+    drop_choices_of_missing_legs(trip);
+    Ok(notices)
+}
 
-    /// Applies one edit to the part of the trip it changes.
-    fn apply_edit_to_parts(&mut self, edit: TripEdit) -> Result<TripEditNotices, TripEditError> {
-        match edit {
-            TripEdit::RenameTrip(name) => {
-                self.name = name;
-                Ok(TripEditNotices::new())
-            }
-            TripEdit::SetStartDate(start_date) => {
-                self.start_date = start_date;
-                Ok(TripEditNotices::new())
-            }
-            TripEdit::SetTripPreferences(preferences) => {
-                self.preferences = preferences;
-                Ok(TripEditNotices::new())
-            }
-            TripEdit::AddPlace { place, insert_at } => self.add_place(place, insert_at),
-            TripEdit::MovePlace {
-                place_id,
-                coordinates,
-            } => self.update_place(place_id, |place| place.coordinates = coordinates),
-            TripEdit::RenamePlace { place_id, name } => {
-                self.update_place(place_id, |place| place.name = name)
-            }
-            TripEdit::SetStationSearchRadius { place_id, radius } => {
-                self.update_place(place_id, |place| place.station_search_radius = radius)
-            }
-            TripEdit::SetPlaceWindowOverride {
-                place_id,
-                window_override,
-            } => self.update_place(place_id, |place| place.window_override = window_override),
-            TripEdit::RemovePlace(place_id) => {
-                let mut layout = ItineraryLayout::from_itinerary(&self.itinerary);
-                let index = layout.index_of(place_id)?;
-                layout.places.remove(index);
-                Ok(self.replace_itinerary(&layout))
-            }
-            TripEdit::ReorderPlace {
-                place_id,
-                new_index,
-            } => {
-                let mut layout = ItineraryLayout::from_itinerary(&self.itinerary);
-                let index = layout.index_of(place_id)?;
-                let place = layout.places.remove(index);
-                if usize::from(new_index) > layout.places.len() {
-                    return Err(TripEditError::IndexOutOfRange {
-                        index: new_index,
-                        place_count: layout.place_count(),
-                    });
-                }
-                layout.places.insert(usize::from(new_index), place);
-                Ok(self.replace_itinerary(&layout))
-            }
-            TripEdit::SetPlaceStay { place_id, stay } => {
-                let mut layout = ItineraryLayout::from_itinerary(&self.itinerary);
-                let index = layout.index_of(place_id)?;
-                if index == 0 || index + 1 == layout.places.len() {
-                    return Err(TripEditError::PlaceHasNoStay(place_id));
-                }
-                set_entry(&mut layout.stays, place_id, stay);
-                Ok(self.replace_itinerary(&layout))
-            }
-            TripEdit::SetLegTravelMode {
-                arrival_place_id,
-                travel_mode,
-            } => {
-                let mut layout = ItineraryLayout::from_itinerary(&self.itinerary);
-                let index = layout.index_of(arrival_place_id)?;
-                let Some(previous_index) = index.checked_sub(1) else {
-                    return Err(TripEditError::PlaceHasNoArrivingLeg(arrival_place_id));
-                };
-                let leg_key = (layout.places[previous_index].id, arrival_place_id);
-                set_entry(&mut layout.leg_travel_modes, leg_key, travel_mode);
-                Ok(self.replace_itinerary(&layout))
-            }
-            TripEdit::ChooseJourney {
-                arrival_place_id,
-                choice,
-            } => self.choose_journey(arrival_place_id, choice),
-            TripEdit::SetLegMinimumTransferTime {
-                arrival_place_id,
-                minimum_transfer_time,
-            } => self.set_leg_minimum_transfer_time(arrival_place_id, minimum_transfer_time),
+/// Applies one edit to the part of the trip it changes.
+fn apply_edit_to_parts(trip: &mut Trip, edit: TripEdit) -> Result<TripEditNotices, TripEditError> {
+    match edit {
+        TripEdit::RenameTrip(name) => {
+            trip.name = name;
+            Ok(TripEditNotices::new())
         }
-    }
-
-    /// Returns the place that the leg arriving at `arrival_place_id` departs from.
-    fn departure_place_id_of_leg(
-        &self,
-        arrival_place_id: TripPlaceId,
-    ) -> Result<TripPlaceId, TripEditError> {
-        let layout = ItineraryLayout::from_itinerary(&self.itinerary);
-        let index = layout.index_of(arrival_place_id)?;
-        let Some(previous_index) = index.checked_sub(1) else {
-            return Err(TripEditError::PlaceHasNoArrivingLeg(arrival_place_id));
-        };
-        Ok(layout.places[previous_index].id)
-    }
-
-    /// Replaces the chosen journey of a leg, or removes it when `choice` is `None`.
-    fn choose_journey(
-        &mut self,
-        arrival_place_id: TripPlaceId,
-        choice: Option<Box<JourneyChoice>>,
-    ) -> Result<TripEditNotices, TripEditError> {
-        let departure_place_id = self.departure_place_id_of_leg(arrival_place_id)?;
-        self.chosen_journeys
-            .retain(|chosen| chosen.arrival_place_id != arrival_place_id);
-        if let Some(choice) = choice {
-            self.chosen_journeys.push(ChosenJourney {
-                departure_place_id,
-                arrival_place_id,
-                choice: *choice,
-            });
+        TripEdit::SetStartDate(start_date) => {
+            trip.start_date = start_date;
+            Ok(TripEditNotices::new())
         }
-        Ok(TripEditNotices::new())
-    }
-
-    /// Replaces the minimum transfer time of a leg, or removes it when it is `None`.
-    fn set_leg_minimum_transfer_time(
-        &mut self,
-        arrival_place_id: TripPlaceId,
-        minimum_transfer_time: Option<DurationMinutes>,
-    ) -> Result<TripEditNotices, TripEditError> {
-        let departure_place_id = self.departure_place_id_of_leg(arrival_place_id)?;
-        self.leg_transfer_overrides
-            .retain(|leg| leg.arrival_place_id != arrival_place_id);
-        if let Some(minimum_transfer_time) = minimum_transfer_time {
-            self.leg_transfer_overrides.push(LegTransferOverride {
-                departure_place_id,
-                arrival_place_id,
-                minimum_transfer_time,
-            });
+        TripEdit::SetTripPreferences(preferences) => {
+            trip.preferences = preferences;
+            Ok(TripEditNotices::new())
         }
-        Ok(TripEditNotices::new())
-    }
-
-    /// Drops the journey choices and transfer time overrides of legs that no longer exist, such
-    /// as after a reorder that separated their two places.
-    pub(crate) fn drop_choices_of_missing_legs(&mut self) {
-        let legs: SmallVec<[(TripPlaceId, TripPlaceId); 16]> = self
-            .itinerary
-            .legs()
-            .map(|leg| (leg.departure_place.id, leg.arrival_place.id))
-            .collect();
-        self.chosen_journeys
-            .retain(|chosen| legs.contains(&(chosen.departure_place_id, chosen.arrival_place_id)));
-        self.leg_transfer_overrides
-            .retain(|leg| legs.contains(&(leg.departure_place_id, leg.arrival_place_id)));
-    }
-
-    /// Adds a place at the requested position and assigns it the next free ID.
-    fn add_place(
-        &mut self,
-        new_place: NewTripPlace,
-        insert_at: PlaceInsertionPoint,
-    ) -> Result<TripEditNotices, TripEditError> {
-        let mut layout = ItineraryLayout::from_itinerary(&self.itinerary);
-        if layout.places.len() >= MAXIMUM_PLACE_COUNT {
-            return Err(TripEditError::TooManyPlaces);
+        TripEdit::AddPlace { place, insert_at } => add_place(trip, place, insert_at),
+        TripEdit::MovePlace {
+            place_id,
+            coordinates,
+        } => update_place(trip, place_id, |place| place.coordinates = coordinates),
+        TripEdit::RenamePlace { place_id, name } => {
+            update_place(trip, place_id, |place| place.name = name)
         }
-        let index = match insert_at {
-            PlaceInsertionPoint::AtIndex(index) if usize::from(index) <= layout.places.len() => {
-                usize::from(index)
-            }
-            PlaceInsertionPoint::AtIndex(index) => {
+        TripEdit::SetStationSearchRadius { place_id, radius } => {
+            update_place(trip, place_id, |place| place.station_search_radius = radius)
+        }
+        TripEdit::SetPlaceWindowOverride {
+            place_id,
+            window_override,
+        } => update_place(trip, place_id, |place| {
+            place.window_override = window_override;
+        }),
+        TripEdit::RemovePlace(place_id) => {
+            let mut layout = ItineraryLayout::from_itinerary(&trip.itinerary);
+            let index = layout.index_of(place_id)?;
+            layout.places.remove(index);
+            Ok(replace_itinerary(trip, &layout))
+        }
+        TripEdit::ReorderPlace {
+            place_id,
+            new_index,
+        } => {
+            let mut layout = ItineraryLayout::from_itinerary(&trip.itinerary);
+            let index = layout.index_of(place_id)?;
+            let place = layout.places.remove(index);
+            if usize::from(new_index) > layout.places.len() {
                 return Err(TripEditError::IndexOutOfRange {
-                    index,
+                    index: new_index,
                     place_count: layout.place_count(),
                 });
             }
-            PlaceInsertionPoint::LeastAddedDistance => {
-                least_added_distance_index(&layout.places, new_place.coordinates)
+            layout.places.insert(usize::from(new_index), place);
+            Ok(replace_itinerary(trip, &layout))
+        }
+        TripEdit::SetPlaceStay { place_id, stay } => {
+            let mut layout = ItineraryLayout::from_itinerary(&trip.itinerary);
+            let index = layout.index_of(place_id)?;
+            if index == 0 || index + 1 == layout.places.len() {
+                return Err(TripEditError::PlaceHasNoStay(place_id));
             }
-        };
-        let id = TripPlaceId(self.next_place_id);
-        let next_place_id = self
-            .next_place_id
-            .checked_add(1)
-            .ok_or(TripEditError::TooManyPlaces)?;
-        layout.places.insert(
-            index,
-            TripPlace {
-                id,
-                name: new_place.name,
-                coordinates: new_place.coordinates,
-                station_search_radius: new_place.station_search_radius,
-                window_override: None,
-            },
-        );
-        self.next_place_id = next_place_id;
-        Ok(self.replace_itinerary(&layout))
+            set_entry(&mut layout.stays, place_id, stay);
+            Ok(replace_itinerary(trip, &layout))
+        }
+        TripEdit::SetLegTravelMode {
+            arrival_place_id,
+            travel_mode,
+        } => {
+            let mut layout = ItineraryLayout::from_itinerary(&trip.itinerary);
+            let index = layout.index_of(arrival_place_id)?;
+            let Some(previous_index) = index.checked_sub(1) else {
+                return Err(TripEditError::PlaceHasNoArrivingLeg(arrival_place_id));
+            };
+            let leg_key = (layout.places[previous_index].id, arrival_place_id);
+            set_entry(&mut layout.leg_travel_modes, leg_key, travel_mode);
+            Ok(replace_itinerary(trip, &layout))
+        }
+        TripEdit::ChooseJourney {
+            arrival_place_id,
+            choice,
+        } => choose_journey(trip, arrival_place_id, choice),
+        TripEdit::SetLegMinimumTransferTime {
+            arrival_place_id,
+            minimum_transfer_time,
+        } => set_leg_minimum_transfer_time(trip, arrival_place_id, minimum_transfer_time),
     }
+}
 
-    /// Changes one field of a place without touching the itinerary's structure.
-    fn update_place(
-        &mut self,
-        place_id: TripPlaceId,
-        update: impl FnOnce(&mut TripPlace),
-    ) -> Result<TripEditNotices, TripEditError> {
-        let place = match &mut self.itinerary {
-            Itinerary::Empty => None,
-            Itinerary::OriginOnly(origin) => Some(origin).filter(|place| place.id == place_id),
-            Itinerary::Route(route) => std::iter::once(&mut route.origin)
-                .chain(
-                    route
-                        .via_places
-                        .iter_mut()
-                        .map(|via_place| &mut via_place.place),
-                )
-                .chain(std::iter::once(&mut route.destination))
-                .find(|place| place.id == place_id),
-        };
-        let place = place.ok_or(TripEditError::UnknownPlace(place_id))?;
-        update(place);
-        Ok(TripEditNotices::new())
-    }
+/// Returns the place that the leg arriving at `arrival_place_id` departs from.
+fn departure_place_id_of_leg(
+    trip: &Trip,
+    arrival_place_id: TripPlaceId,
+) -> Result<TripPlaceId, TripEditError> {
+    let layout = ItineraryLayout::from_itinerary(&trip.itinerary);
+    let index = layout.index_of(arrival_place_id)?;
+    let Some(previous_index) = index.checked_sub(1) else {
+        return Err(TripEditError::PlaceHasNoArrivingLeg(arrival_place_id));
+    };
+    Ok(layout.places[previous_index].id)
+}
 
-    /// Rebuilds the itinerary from a layout and returns the notices of the rebuild.
-    fn replace_itinerary(&mut self, layout: &ItineraryLayout) -> TripEditNotices {
-        let (itinerary, notices) = layout.build();
-        self.itinerary = itinerary;
-        notices
+/// Replaces the chosen journey of a leg, or removes it when `choice` is `None`.
+fn choose_journey(
+    trip: &mut Trip,
+    arrival_place_id: TripPlaceId,
+    choice: Option<Box<JourneyChoice>>,
+) -> Result<TripEditNotices, TripEditError> {
+    let departure_place_id = departure_place_id_of_leg(trip, arrival_place_id)?;
+    trip.chosen_journeys
+        .retain(|chosen| chosen.arrival_place_id != arrival_place_id);
+    if let Some(choice) = choice {
+        trip.chosen_journeys.push(ChosenJourney {
+            departure_place_id,
+            arrival_place_id,
+            choice: *choice,
+        });
     }
+    Ok(TripEditNotices::new())
+}
+
+/// Replaces the minimum transfer time of a leg, or removes it when it is `None`.
+fn set_leg_minimum_transfer_time(
+    trip: &mut Trip,
+    arrival_place_id: TripPlaceId,
+    minimum_transfer_time: Option<DurationMinutes>,
+) -> Result<TripEditNotices, TripEditError> {
+    let departure_place_id = departure_place_id_of_leg(trip, arrival_place_id)?;
+    trip.leg_transfer_overrides
+        .retain(|leg| leg.arrival_place_id != arrival_place_id);
+    if let Some(minimum_transfer_time) = minimum_transfer_time {
+        trip.leg_transfer_overrides.push(LegTransferOverride {
+            departure_place_id,
+            arrival_place_id,
+            minimum_transfer_time,
+        });
+    }
+    Ok(TripEditNotices::new())
+}
+
+/// Drops the journey choices and transfer time overrides of legs that no longer exist, such
+/// as after a reorder that separated their two places.
+pub(crate) fn drop_choices_of_missing_legs(trip: &mut Trip) {
+    let legs: SmallVec<[(TripPlaceId, TripPlaceId); 16]> = trip
+        .itinerary
+        .legs()
+        .map(|leg| (leg.departure_place.id, leg.arrival_place.id))
+        .collect();
+    trip.chosen_journeys
+        .retain(|chosen| legs.contains(&(chosen.departure_place_id, chosen.arrival_place_id)));
+    trip.leg_transfer_overrides
+        .retain(|leg| legs.contains(&(leg.departure_place_id, leg.arrival_place_id)));
+}
+
+/// Adds a place at the requested position and assigns it the next free ID.
+fn add_place(
+    trip: &mut Trip,
+    new_place: NewTripPlace,
+    insert_at: PlaceInsertionPoint,
+) -> Result<TripEditNotices, TripEditError> {
+    let mut layout = ItineraryLayout::from_itinerary(&trip.itinerary);
+    if layout.places.len() >= MAXIMUM_PLACE_COUNT {
+        return Err(TripEditError::TooManyPlaces);
+    }
+    let index = match insert_at {
+        PlaceInsertionPoint::AtIndex(index) if usize::from(index) <= layout.places.len() => {
+            usize::from(index)
+        }
+        PlaceInsertionPoint::AtIndex(index) => {
+            return Err(TripEditError::IndexOutOfRange {
+                index,
+                place_count: layout.place_count(),
+            });
+        }
+        PlaceInsertionPoint::LeastAddedDistance => {
+            least_added_distance_index(&layout.places, new_place.coordinates)
+        }
+    };
+    let id = TripPlaceId(trip.next_place_id);
+    let next_place_id = trip
+        .next_place_id
+        .checked_add(1)
+        .ok_or(TripEditError::TooManyPlaces)?;
+    layout.places.insert(
+        index,
+        TripPlace {
+            id,
+            name: new_place.name,
+            coordinates: new_place.coordinates,
+            station_search_radius: new_place.station_search_radius,
+            window_override: None,
+        },
+    );
+    trip.next_place_id = next_place_id;
+    Ok(replace_itinerary(trip, &layout))
+}
+
+/// Changes one field of a place without touching the itinerary's structure.
+fn update_place(
+    trip: &mut Trip,
+    place_id: TripPlaceId,
+    update: impl FnOnce(&mut TripPlace),
+) -> Result<TripEditNotices, TripEditError> {
+    let place = match &mut trip.itinerary {
+        Itinerary::Empty => None,
+        Itinerary::OriginOnly(origin) => Some(origin).filter(|place| place.id == place_id),
+        Itinerary::Route(route) => std::iter::once(&mut route.origin)
+            .chain(
+                route
+                    .via_places
+                    .iter_mut()
+                    .map(|via_place| &mut via_place.place),
+            )
+            .chain(std::iter::once(&mut route.destination))
+            .find(|place| place.id == place_id),
+    };
+    let place = place.ok_or(TripEditError::UnknownPlace(place_id))?;
+    update(place);
+    Ok(TripEditNotices::new())
+}
+
+/// Rebuilds the itinerary from a layout and returns the notices of the rebuild.
+fn replace_itinerary(trip: &mut Trip, layout: &ItineraryLayout) -> TripEditNotices {
+    let (itinerary, notices) = layout.build();
+    trip.itinerary = itinerary;
+    notices
 }
 
 /// An itinerary taken apart into its place order and the settings keyed by place.
@@ -669,10 +669,13 @@ mod tests {
         let mut trip = Trip::new("Test".into(), NaiveDate::from_ymd_opt(2026, 10, 1).unwrap());
         for (name, latitude, longitude) in places {
             let index = u16::try_from(trip.itinerary.place_count()).unwrap();
-            trip.apply_edit(TripEdit::AddPlace {
-                place: new_place(name, *latitude, *longitude),
-                insert_at: PlaceInsertionPoint::AtIndex(index),
-            })
+            apply_edit(
+                &mut trip,
+                TripEdit::AddPlace {
+                    place: new_place(name, *latitude, *longitude),
+                    insert_at: PlaceInsertionPoint::AtIndex(index),
+                },
+            )
             .unwrap();
         }
         trip
@@ -715,31 +718,43 @@ mod tests {
         let mut trip = trip_with_places(&[AMSTERDAM, BERLIN, VIENNA]);
         let berlin = id_of(&trip, "Berlin");
         let vienna = id_of(&trip, "Vienna");
-        trip.apply_edit(TripEdit::ChooseJourney {
-            arrival_place_id: berlin,
-            choice: Some(Box::new(choice_of_one_train("145"))),
-        })
+        apply_edit(
+            &mut trip,
+            TripEdit::ChooseJourney {
+                arrival_place_id: berlin,
+                choice: Some(Box::new(choice_of_one_train("145"))),
+            },
+        )
         .unwrap();
         // A second choice for the same leg replaces the first.
-        trip.apply_edit(TripEdit::ChooseJourney {
-            arrival_place_id: berlin,
-            choice: Some(Box::new(choice_of_one_train("147"))),
-        })
+        apply_edit(
+            &mut trip,
+            TripEdit::ChooseJourney {
+                arrival_place_id: berlin,
+                choice: Some(Box::new(choice_of_one_train("147"))),
+            },
+        )
         .unwrap();
         assert_eq!(trip.chosen_journeys.len(), 1);
         assert_eq!(trip.chosen_journeys[0].choice.trains[0].number, "147");
 
         // Renaming keeps the leg, and moving Berlin to the end removes it.
-        trip.apply_edit(TripEdit::RenamePlace {
-            place_id: vienna,
-            name: "Wien".into(),
-        })
+        apply_edit(
+            &mut trip,
+            TripEdit::RenamePlace {
+                place_id: vienna,
+                name: "Wien".into(),
+            },
+        )
         .unwrap();
         assert_eq!(trip.chosen_journeys.len(), 1);
-        trip.apply_edit(TripEdit::ReorderPlace {
-            place_id: berlin,
-            new_index: 2,
-        })
+        apply_edit(
+            &mut trip,
+            TripEdit::ReorderPlace {
+                place_id: berlin,
+                new_index: 2,
+            },
+        )
         .unwrap();
         assert_eq!(trip.chosen_journeys, Vec::new());
     }
@@ -751,10 +766,13 @@ mod tests {
         let berlin = id_of(&trip, "Berlin");
         let vienna = id_of(&trip, "Vienna");
         let default = trip.preferences.minimum_transfer_time;
-        trip.apply_edit(TripEdit::SetLegMinimumTransferTime {
-            arrival_place_id: berlin,
-            minimum_transfer_time: Some(DurationMinutes(25)),
-        })
+        apply_edit(
+            &mut trip,
+            TripEdit::SetLegMinimumTransferTime {
+                arrival_place_id: berlin,
+                minimum_transfer_time: Some(DurationMinutes(25)),
+            },
+        )
         .unwrap();
         assert_eq!(
             trip.minimum_transfer_time_of_leg(amsterdam, berlin),
@@ -763,18 +781,24 @@ mod tests {
         assert_eq!(trip.minimum_transfer_time_of_leg(berlin, vienna), default);
 
         // A second override for the same leg replaces the first.
-        trip.apply_edit(TripEdit::SetLegMinimumTransferTime {
-            arrival_place_id: berlin,
-            minimum_transfer_time: Some(DurationMinutes(5)),
-        })
+        apply_edit(
+            &mut trip,
+            TripEdit::SetLegMinimumTransferTime {
+                arrival_place_id: berlin,
+                minimum_transfer_time: Some(DurationMinutes(5)),
+            },
+        )
         .unwrap();
         assert_eq!(trip.leg_transfer_overrides.len(), 1);
 
         // Moving Berlin to the end removes the leg, and its override with it.
-        trip.apply_edit(TripEdit::ReorderPlace {
-            place_id: berlin,
-            new_index: 2,
-        })
+        apply_edit(
+            &mut trip,
+            TripEdit::ReorderPlace {
+                place_id: berlin,
+                new_index: 2,
+            },
+        )
         .unwrap();
         assert_eq!(trip.leg_transfer_overrides, Vec::new());
     }
@@ -784,25 +808,34 @@ mod tests {
         let mut trip = trip_with_places(&[AMSTERDAM, BERLIN]);
         let amsterdam = id_of(&trip, "Amsterdam");
         let berlin = id_of(&trip, "Berlin");
-        trip.apply_edit(TripEdit::SetLegMinimumTransferTime {
-            arrival_place_id: berlin,
-            minimum_transfer_time: Some(DurationMinutes(25)),
-        })
+        apply_edit(
+            &mut trip,
+            TripEdit::SetLegMinimumTransferTime {
+                arrival_place_id: berlin,
+                minimum_transfer_time: Some(DurationMinutes(25)),
+            },
+        )
         .unwrap();
-        trip.apply_edit(TripEdit::SetLegMinimumTransferTime {
-            arrival_place_id: berlin,
-            minimum_transfer_time: None,
-        })
+        apply_edit(
+            &mut trip,
+            TripEdit::SetLegMinimumTransferTime {
+                arrival_place_id: berlin,
+                minimum_transfer_time: None,
+            },
+        )
         .unwrap();
         assert_eq!(
             trip.minimum_transfer_time_of_leg(amsterdam, berlin),
             trip.preferences.minimum_transfer_time
         );
         assert_eq!(
-            trip.apply_edit(TripEdit::SetLegMinimumTransferTime {
-                arrival_place_id: amsterdam,
-                minimum_transfer_time: None,
-            }),
+            apply_edit(
+                &mut trip,
+                TripEdit::SetLegMinimumTransferTime {
+                    arrival_place_id: amsterdam,
+                    minimum_transfer_time: None,
+                }
+            ),
             Err(TripEditError::PlaceHasNoArrivingLeg(amsterdam))
         );
     }
@@ -812,10 +845,13 @@ mod tests {
         let mut trip = trip_with_places(&[AMSTERDAM, BERLIN]);
         let amsterdam = id_of(&trip, "Amsterdam");
         assert_eq!(
-            trip.apply_edit(TripEdit::ChooseJourney {
-                arrival_place_id: amsterdam,
-                choice: None,
-            }),
+            apply_edit(
+                &mut trip,
+                TripEdit::ChooseJourney {
+                    arrival_place_id: amsterdam,
+                    choice: None,
+                }
+            ),
             Err(TripEditError::PlaceHasNoArrivingLeg(amsterdam))
         );
     }
@@ -837,10 +873,13 @@ mod tests {
     fn least_added_distance_puts_berlin_between_amsterdam_and_vienna() {
         let mut trip = trip_with_places(&[AMSTERDAM, VIENNA]);
         let (name, latitude, longitude) = BERLIN;
-        trip.apply_edit(TripEdit::AddPlace {
-            place: new_place(name, latitude, longitude),
-            insert_at: PlaceInsertionPoint::LeastAddedDistance,
-        })
+        apply_edit(
+            &mut trip,
+            TripEdit::AddPlace {
+                place: new_place(name, latitude, longitude),
+                insert_at: PlaceInsertionPoint::LeastAddedDistance,
+            },
+        )
         .unwrap();
         assert_eq!(names(&trip), ["Amsterdam", "Berlin", "Vienna"]);
     }
@@ -849,10 +888,13 @@ mod tests {
     fn least_added_distance_extends_past_the_destination() {
         let mut trip = trip_with_places(&[AMSTERDAM, BERLIN]);
         let (name, latitude, longitude) = VIENNA;
-        trip.apply_edit(TripEdit::AddPlace {
-            place: new_place(name, latitude, longitude),
-            insert_at: PlaceInsertionPoint::LeastAddedDistance,
-        })
+        apply_edit(
+            &mut trip,
+            TripEdit::AddPlace {
+                place: new_place(name, latitude, longitude),
+                insert_at: PlaceInsertionPoint::LeastAddedDistance,
+            },
+        )
         .unwrap();
         assert_eq!(names(&trip), ["Amsterdam", "Berlin", "Vienna"]);
     }
@@ -861,10 +903,13 @@ mod tests {
     fn least_added_distance_appends_to_a_single_place() {
         let mut trip = trip_with_places(&[AMSTERDAM]);
         let (name, latitude, longitude) = BERLIN;
-        trip.apply_edit(TripEdit::AddPlace {
-            place: new_place(name, latitude, longitude),
-            insert_at: PlaceInsertionPoint::LeastAddedDistance,
-        })
+        apply_edit(
+            &mut trip,
+            TripEdit::AddPlace {
+                place: new_place(name, latitude, longitude),
+                insert_at: PlaceInsertionPoint::LeastAddedDistance,
+            },
+        )
         .unwrap();
         assert_eq!(names(&trip), ["Amsterdam", "Berlin"]);
     }
@@ -876,23 +921,31 @@ mod tests {
         let vienna = id_of(&trip, "Vienna");
         let rome = id_of(&trip, "Rome");
         let three_nights = PlaceStay::Nights(3.try_into().unwrap());
-        trip.apply_edit(TripEdit::SetPlaceStay {
-            place_id: berlin,
-            stay: three_nights,
-        })
+        apply_edit(
+            &mut trip,
+            TripEdit::SetPlaceStay {
+                place_id: berlin,
+                stay: three_nights,
+            },
+        )
         .unwrap();
-        trip.apply_edit(TripEdit::SetLegTravelMode {
-            arrival_place_id: rome,
-            travel_mode: overnight(),
-        })
+        apply_edit(
+            &mut trip,
+            TripEdit::SetLegTravelMode {
+                arrival_place_id: rome,
+                travel_mode: overnight(),
+            },
+        )
         .unwrap();
 
-        let notices = trip
-            .apply_edit(TripEdit::ReorderPlace {
+        let notices = apply_edit(
+            &mut trip,
+            TripEdit::ReorderPlace {
                 place_id: vienna,
                 new_index: 1,
-            })
-            .unwrap();
+            },
+        )
+        .unwrap();
 
         assert_eq!(names(&trip), ["Amsterdam", "Vienna", "Berlin", "Rome"]);
         assert_eq!(
@@ -913,18 +966,23 @@ mod tests {
     fn reorder_keeps_overnight_leg_when_pair_stays_adjacent() {
         let mut trip = trip_with_places(&[AMSTERDAM, BERLIN, VIENNA, ROME]);
         let rome = id_of(&trip, "Rome");
-        trip.apply_edit(TripEdit::SetLegTravelMode {
-            arrival_place_id: rome,
-            travel_mode: overnight(),
-        })
+        apply_edit(
+            &mut trip,
+            TripEdit::SetLegTravelMode {
+                arrival_place_id: rome,
+                travel_mode: overnight(),
+            },
+        )
         .unwrap();
         let berlin = id_of(&trip, "Berlin");
-        let notices = trip
-            .apply_edit(TripEdit::ReorderPlace {
+        let notices = apply_edit(
+            &mut trip,
+            TripEdit::ReorderPlace {
                 place_id: berlin,
                 new_index: 0,
-            })
-            .unwrap();
+            },
+        )
+        .unwrap();
         assert!(notices.is_empty());
         let Itinerary::Route(route) = &trip.itinerary else {
             panic!("expected a route")
@@ -939,17 +997,23 @@ mod tests {
         let vienna = id_of(&trip, "Vienna");
         let before = trip.clone();
         assert_eq!(
-            trip.apply_edit(TripEdit::SetPlaceStay {
-                place_id: vienna,
-                stay: PlaceStay::DEFAULT
-            }),
+            apply_edit(
+                &mut trip,
+                TripEdit::SetPlaceStay {
+                    place_id: vienna,
+                    stay: PlaceStay::DEFAULT
+                }
+            ),
             Err(TripEditError::PlaceHasNoStay(vienna))
         );
         assert_eq!(
-            trip.apply_edit(TripEdit::SetLegTravelMode {
-                arrival_place_id: amsterdam,
-                travel_mode: LegTravelMode::Daytime,
-            }),
+            apply_edit(
+                &mut trip,
+                TripEdit::SetLegTravelMode {
+                    arrival_place_id: amsterdam,
+                    travel_mode: LegTravelMode::Daytime,
+                }
+            ),
             Err(TripEditError::PlaceHasNoArrivingLeg(amsterdam))
         );
         assert_eq!(trip, before);
@@ -959,12 +1023,15 @@ mod tests {
     fn removed_place_ids_are_not_reused() {
         let mut trip = trip_with_places(&[AMSTERDAM, VIENNA]);
         let vienna = id_of(&trip, "Vienna");
-        trip.apply_edit(TripEdit::RemovePlace(vienna)).unwrap();
+        apply_edit(&mut trip, TripEdit::RemovePlace(vienna)).unwrap();
         let (name, latitude, longitude) = ROME;
-        trip.apply_edit(TripEdit::AddPlace {
-            place: new_place(name, latitude, longitude),
-            insert_at: PlaceInsertionPoint::AtIndex(1),
-        })
+        apply_edit(
+            &mut trip,
+            TripEdit::AddPlace {
+                place: new_place(name, latitude, longitude),
+                insert_at: PlaceInsertionPoint::AtIndex(1),
+            },
+        )
         .unwrap();
         assert_ne!(id_of(&trip, "Rome"), vienna);
     }

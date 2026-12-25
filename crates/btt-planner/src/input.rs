@@ -226,7 +226,7 @@ mod tests {
 
     use btt_model::{
         DurationMinutes, GeoCoordinates, JourneyChoice, PlaceStay, PriceWeight, TrainLabel, Trip,
-        TripEdit, UnixTimeMinutes,
+        TripEdit, UnixTimeMinutes, apply_edit,
     };
 
     use crate::input::{LegCacheKey, leg_planning_inputs};
@@ -244,10 +244,14 @@ mod tests {
     fn renaming_a_place_keeps_every_key() {
         let mut trip = trip_with_places(&FOUR_CITIES);
         let before = cache_keys(&trip);
-        trip.apply_edit(TripEdit::RenamePlace {
-            place_id: place_id(&trip, 1),
-            name: "Berlin Hbf".into(),
-        })
+        let edited_place_id = place_id(&trip, 1);
+        apply_edit(
+            &mut trip,
+            TripEdit::RenamePlace {
+                place_id: edited_place_id,
+                name: "Berlin Hbf".into(),
+            },
+        )
         .unwrap();
         assert_eq!(cache_keys(&trip), before);
     }
@@ -265,10 +269,14 @@ mod tests {
                 agency: "DB Fernverkehr AG".into(),
             }],
         };
-        trip.apply_edit(TripEdit::ChooseJourney {
-            arrival_place_id: place_id(&trip, 1),
-            choice: Some(Box::new(choice.clone())),
-        })
+        let arrival_place_id = place_id(&trip, 1);
+        apply_edit(
+            &mut trip,
+            TripEdit::ChooseJourney {
+                arrival_place_id,
+                choice: Some(Box::new(choice.clone())),
+            },
+        )
         .unwrap();
         let inputs = leg_planning_inputs(&trip);
         assert_eq!(inputs[0].input.chosen_journey, Some(choice));
@@ -281,10 +289,14 @@ mod tests {
     fn a_transfer_time_override_changes_only_its_leg() {
         let mut trip = trip_with_places(&FOUR_CITIES);
         let before = cache_keys(&trip);
-        trip.apply_edit(TripEdit::SetLegMinimumTransferTime {
-            arrival_place_id: place_id(&trip, 2),
-            minimum_transfer_time: Some(DurationMinutes(30)),
-        })
+        let arrival_place_id = place_id(&trip, 2);
+        apply_edit(
+            &mut trip,
+            TripEdit::SetLegMinimumTransferTime {
+                arrival_place_id,
+                minimum_transfer_time: Some(DurationMinutes(30)),
+            },
+        )
         .unwrap();
         let inputs = leg_planning_inputs(&trip);
         assert_eq!(inputs[1].input.minimum_transfer_time, DurationMinutes(30));
@@ -303,10 +315,14 @@ mod tests {
         let mut trip = trip_with_places(&FOUR_CITIES);
         let before = cache_keys(&trip);
         let potsdam = GeoCoordinates::from_degrees(52.391_3, 13.066_8).unwrap();
-        trip.apply_edit(TripEdit::MovePlace {
-            place_id: place_id(&trip, 1),
-            coordinates: potsdam,
-        })
+        let edited_place_id = place_id(&trip, 1);
+        apply_edit(
+            &mut trip,
+            TripEdit::MovePlace {
+                place_id: edited_place_id,
+                coordinates: potsdam,
+            },
+        )
         .unwrap();
         let after = cache_keys(&trip);
         assert_ne!(after[0], before[0]);
@@ -319,10 +335,14 @@ mod tests {
         let mut trip = trip_with_places(&FOUR_CITIES);
         let before = cache_keys(&trip);
         let two_nights = PlaceStay::Nights(2.try_into().unwrap());
-        trip.apply_edit(TripEdit::SetPlaceStay {
-            place_id: place_id(&trip, 1),
-            stay: two_nights,
-        })
+        let edited_place_id = place_id(&trip, 1);
+        apply_edit(
+            &mut trip,
+            TripEdit::SetPlaceStay {
+                place_id: edited_place_id,
+                stay: two_nights,
+            },
+        )
         .unwrap();
         let after = cache_keys(&trip);
         assert_eq!(after[0], before[0]);

@@ -10,7 +10,7 @@ use specta::Type;
 use uuid::Uuid;
 
 use crate::coordinates::{GeoCoordinates, Latitude, Longitude};
-use crate::edit::MAXIMUM_PLACE_COUNT;
+use crate::edit::{MAXIMUM_PLACE_COUNT, drop_choices_of_missing_legs};
 use crate::itinerary::{
     Itinerary, ItineraryRoute, LegTravelMode, OvernightLegOptions, PlaceStay, StationSearchRadius,
     TripPlace, TripPlaceId, ViaPlace,
@@ -112,7 +112,7 @@ impl StoredSnapshot {
         trip.preferences.traveller_ids.clear();
         // A new place must not reuse the ID of a place in the file.
         trip.next_place_id = trip.next_place_id.max(next_place_id_after(&trip.itinerary));
-        trip.drop_choices_of_missing_legs();
+        drop_choices_of_missing_legs(&mut trip);
         Ok(trip)
     }
 }

@@ -1,6 +1,6 @@
 //! Applying an edit that the traveller made to a trip.
 
-use btt_model::{CommandError, Trip, TripEdit, TripEditNotices};
+use btt_model::{CommandError, Trip, TripEdit, TripEditNotices, apply_edit};
 use smol_str::SmolStr;
 
 use crate::place_naming::{has_provisional_name, provisional_place_name};
@@ -42,9 +42,9 @@ pub fn prepare_edit(trip: &Trip, edit: TripEdit) -> Result<PreparedEdit, Command
         }
         _ => None,
     };
-    let mut notices = trip.apply_edit(edit).map_err(CommandError::InvalidEdit)?;
+    let mut notices = apply_edit(&mut trip, edit).map_err(CommandError::InvalidEdit)?;
     if let Some(rename) = provisional_rename {
-        notices.extend(trip.apply_edit(rename).map_err(CommandError::InvalidEdit)?);
+        notices.extend(apply_edit(&mut trip, rename).map_err(CommandError::InvalidEdit)?);
     }
     Ok(PreparedEdit {
         trip,
