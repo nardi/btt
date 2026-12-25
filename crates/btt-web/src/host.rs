@@ -126,3 +126,110 @@ async fn deliver_messages(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    //! Demonstrations for the calls to the functions of the page. They need a JavaScript host.
+
+    /// Calls into a page.
+    #[cfg(target_arch = "wasm32")]
+    mod in_a_page {
+        use js_sys::Function;
+        use wasm_bindgen::JsCast;
+        use wasm_bindgen_test::wasm_bindgen_test;
+
+        use crate::host::{FileContents, Host, Outgoing};
+        use crate::page_testing::FakePage;
+
+        /// A state and a file reach the page at once.
+        ///
+        /// A JSON file reaches the page as a string, and a ZIP archive as a `Uint8Array`.
+        #[wasm_bindgen_test]
+        fn states_and_files_reach_the_page() {
+            let page = FakePage::new();
+            let host = page.create_host();
+
+            host.save_state(r#"{"trips":[]}"#);
+            host.save_file("poland.btt", FileContents::Json("{}"));
+            host.save_file("report.zip", FileContents::Zip(b"PK"));
+
+            let received = page.received();
+            assert_eq!(received.saved_states, [r#"{"trips":[]}"#]);
+            let (name, contents) = &received.saved_files[0];
+            assert_eq!(name, "poland.btt");
+            assert_eq!(contents.as_string().as_deref(), Some("{}"));
+            let (name, contents) = &received.saved_files[1];
+            assert_eq!(name, "report.zip");
+            let bytes = contents.dyn_ref::<js_sys::Uint8Array>().unwrap().to_vec();
+            assert_eq!(bytes, b"PK");
+        }
+
+        /// Queued messages and legs reach the page later, and the messages keep their order.
+        #[wasm_bindgen_test]
+        async fn queued_data_reaches_the_page_in_order() {
+            let page = FakePage::new();
+            let host = page.create_host();
+            let outbox = host.outbox();
+
+            for json in ["1", "2"] {
+                let message = Outgoing::Channel {
+                    channel_id: 7,
+                    json: json.to_owned(),
+                };
+                outbox.unbounded_send(message).unwrap();
+            }
+            let leg = Outgoing::Leg {
+                namespace: "1".to_owned(),
+                key: "2".to_owned(),
+                json: "3".to_owned(),
+            };
+            outbox.unbounded_send(leg).unwrap();
+            assert!(page.received().messages.is_empty());
+
+            page.wait_for(|received| !received.saved_legs.is_empty())
+                .await;
+            let received = page.received();
+            assert_eq!(
+                received.messages,
+                [(7, "1".to_owned()), (7, "2".to_owned())]
+            );
+            assert_eq!(
+                received.saved_legs,
+                [("1".to_owned(), "2".to_owned(), "3".to_owned())]
+            );
+        }
+
+        /// A function of the page that throws does not stop the backend.
+        #[wasm_bindgen_test]
+        async fn a_failing_function_does_not_stop_the_messages() {
+            let page = FakePage::new();
+            let throwing = Function::new_no_args("throw new Error('full');");
+            let host = Host::new(
+                page.send_message(),
+                throwing.clone(),
+                throwing.clone(),
+                throwing,
+            );
+
+            host.save_state("{}");
+            host.save_file("poland.btt", FileContents::Json("{}"));
+            for message in [
+                Outgoing::Leg {
+                    namespace: "1".to_owned(),
+                    key: "2".to_owned(),
+                    json: "3".to_owned(),
+                },
+                Outgoing::Channel {
+                    channel_id: 7,
+                    json: "1".to_owned(),
+                },
+            ] {
+                host.outbox().unbounded_send(message).unwrap();
+            }
+
+            page.wait_for(|received| !received.messages.is_empty())
+                .await;
+            assert_eq!(page.received().messages, [(7, "1".to_owned())]);
+        }
+    }
+}

@@ -39,9 +39,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use smol_str::SmolStr;
 
+use crate::command::{Arguments, Failure};
 use crate::host::{FileContents, Host, Outgoing};
 use crate::storage::WebStorage;
-use crate::{Arguments, Failure};
 
 /// Prefix of the text that stands for a channel in the arguments of a command.
 const CHANNEL_PREFIX: &str = "__CHANNEL__:";
@@ -71,11 +71,11 @@ impl PlanningEventSink for ChannelSink {
 
 /// A leg that the page read back from the browser's storage.
 #[derive(Deserialize)]
-pub(crate) struct StoredLeg {
+struct StoredLeg {
     /// The cache key, in decimal.
-    pub(crate) key: String,
+    key: String,
     /// The planned leg as JSON.
-    pub(crate) result: String,
+    result: String,
 }
 
 /// Keeps planned legs in memory, and hands each new one to the page so it reaches the browser's
@@ -261,6 +261,12 @@ impl WebBackend {
     /// opened with.
     pub(crate) fn install_bundle(&self, bytes: &[u8]) -> Result<(), String> {
         let loaded = LoadedTimetableBundle::from_bytes(bytes).map_err(|error| error.to_string())?;
+        self.use_timetable(loaded);
+        Ok(())
+    }
+
+    /// Makes the planner use a loaded bundle.
+    fn use_timetable(&self, loaded: LoadedTimetableBundle) {
         let pricer =
             PriceBookJourneyPricer::new(Arc::clone(&self.fare_data), Arc::clone(&self.price_book));
         let router =
@@ -272,7 +278,6 @@ impl WebBackend {
             )))),
             installed: Some(installed),
         };
-        Ok(())
     }
 
     /// Records what the page learned from the server.
@@ -826,4 +831,610 @@ fn channel_id(arguments: &Arguments, name: &str) -> Result<u32, Failure> {
     text.strip_prefix(CHANNEL_PREFIX)
         .and_then(|number| number.parse().ok())
         .ok_or_else(|| Failure::Other(format!("the argument `{name}` is not a channel")))
+}
+
+#[cfg(test)]
+mod tests {
+    //! Demonstrations for the commands of the browser and for what they keep.
+    //!
+    //! The planned legs, the planning events and the channel arguments need no page. The
+    //! commands need a `WebBackend`, which calls the functions of a page, so their tests are in
+    //! a chapter that needs a JavaScript host.
+
+    use btt_model::{LegPlanningResult, NoJourneyReason, PlanningRunId, PlanningSessionEvent};
+    use btt_planner::{LegCacheKey, LegResultStore, PlanningEventSink};
+    use futures_channel::mpsc::unbounded;
+
+    use crate::command::Arguments;
+    use crate::host::Outgoing;
+    use crate::state;
+
+    /// The result of a leg that no train can make.
+    const NO_JOURNEY: LegPlanningResult =
+        LegPlanningResult::NoJourneyFound(NoJourneyReason::TravelDateOutsideTimetable);
+
+    /// The store keeps a planned leg and sends it to the page, which saves it in the storage of
+    /// the browser under the namespace of the timetable.
+    #[test]
+    fn a_planned_leg_is_kept_and_sent_to_the_page() {
+        let (outbox, mut inbox) = unbounded();
+        let store = state::WebLegResultStore::new(outbox);
+
+        store.store(LegCacheKey(42), 7, &NO_JOURNEY);
+
+        assert_eq!(store.load(LegCacheKey(42)), Some(NO_JOURNEY));
+        let Ok(Outgoing::Leg {
+            namespace,
+            key,
+            json,
+        }) = inbox.try_recv()
+        else {
+            panic!("The page must receive the planned leg.");
+        };
+        assert_eq!((namespace.as_str(), key.as_str()), ("7", "42"));
+        assert_eq!(
+            serde_json::from_str::<LegPlanningResult>(&json).unwrap(),
+            NO_JOURNEY
+        );
+    }
+
+    /// A leg that comes from the storage of the browser is not sent back to the page.
+    #[test]
+    fn a_stored_leg_is_not_sent_back() {
+        let (outbox, mut inbox) = unbounded();
+        let store = state::WebLegResultStore::new(outbox);
+
+        store.insert_stored(LegCacheKey(42), NO_JOURNEY);
+
+        assert_eq!(store.load(LegCacheKey(42)), Some(NO_JOURNEY));
+        assert!(inbox.try_recv().is_err());
+    }
+
+    /// The events of a planning session go to the channel that the page opened the trip with.
+    #[test]
+    fn a_planning_event_goes_to_the_channel() {
+        let (outbox, mut inbox) = unbounded();
+        let sink = state::ChannelSink {
+            channel_id: 3,
+            outbox,
+        };
+        let event = PlanningSessionEvent::PlanningFinished {
+            run_id: PlanningRunId(1),
+        };
+
+        sink.send_event(event.clone());
+
+        let Ok(Outgoing::Channel { channel_id, json }) = inbox.try_recv() else {
+            panic!("The page must receive the event.");
+        };
+        assert_eq!(channel_id, 3);
+        assert_eq!(
+            serde_json::from_str::<PlanningSessionEvent>(&json).unwrap(),
+            event
+        );
+    }
+
+    /// The page sends a channel as a text with the number of the channel.
+    #[test]
+    fn a_channel_argument_has_the_channel_number() {
+        let arguments = Arguments::parse(r#"{"events": "__CHANNEL__:3"}"#).unwrap();
+
+        assert!(state::channel_id(&arguments, "events").is_ok_and(|number| number == 3));
+    }
+
+    /// Cases that the page rarely or never creates.
+    mod special_cases {
+        use btt_planner::{LegCacheKey, LegResultStore};
+        use futures_channel::mpsc::unbounded;
+
+        use crate::command::{Arguments, Failure};
+        use crate::state;
+        use crate::state::tests::NO_JOURNEY;
+
+        /// The store is emptied when it is full, so that it does not grow without limit.
+        #[test]
+        fn a_full_store_is_emptied() {
+            let (outbox, _inbox) = unbounded();
+            let store = state::WebLegResultStore::new(outbox);
+            for key in 0..512 {
+                store.store(LegCacheKey(key), 7, &NO_JOURNEY);
+            }
+            assert!(store.load(LegCacheKey(0)).is_some());
+
+            store.store(LegCacheKey(512), 7, &NO_JOURNEY);
+
+            assert_eq!(store.load(LegCacheKey(0)), None);
+            assert!(store.load(LegCacheKey(512)).is_some());
+        }
+
+        /// A text without the channel prefix is not a channel.
+        #[test]
+        fn other_text_is_not_a_channel() {
+            let arguments = Arguments::parse(r#"{"events": "3"}"#).unwrap();
+
+            let Err(Failure::Other(message)) = state::channel_id(&arguments, "events") else {
+                panic!("A text without the prefix must not be a channel.");
+            };
+            assert_eq!(message, "the argument `events` is not a channel");
+        }
+    }
+
+    /// The commands on a backend that calls the functions of a page.
+    #[cfg(target_arch = "wasm32")]
+    mod in_a_page {
+        use btt_backend::problem_report::ProblemReportView;
+        use btt_model::edit::NewTripPlace;
+        use btt_model::{
+            CommandError, GeoCoordinates, LegPlanningResult, PassScenarioLeg, PlanningSessionEvent,
+            SnapshotLeg, TicketLeg, Traveller, Trip, TripEdit, TripEditOutcome, TripId,
+        };
+        use btt_timetable::format::{BundleStationIndex, ServiceDayBitset};
+        use btt_timetable::{
+            BundleBuilder, FeedAttributionInput, LoadedTimetableBundle, StationInput,
+            TrainLabelInput, TripInput, TripStopInput,
+        };
+        use chrono::NaiveDate;
+        use serde_json::{Value, json};
+        use wasm_bindgen_test::wasm_bindgen_test;
+
+        use crate::command::{Arguments, Failure};
+        use crate::page_testing::{FakePage, ReceivedCalls};
+        use crate::state::WebBackend;
+
+        /// The first day of the timetable.
+        const FIRST_DAY: NaiveDate = NaiveDate::from_ymd_opt(2026, 7, 1).unwrap();
+
+        /// Builds a timetable of 30 days, on which PKP Intercity trains run from Warsaw to
+        /// Kraków every two hours.
+        fn build_timetable() -> LoadedTimetableBundle {
+            let mut builder = BundleBuilder::new(FIRST_DAY, 30, 2_026_070_101).unwrap();
+            for (name, latitude, longitude) in [
+                ("Warszawa Centralna", 52.228_8, 21.003_2),
+                ("Kraków Główny", 50.067_2, 19.947_4),
+            ] {
+                builder
+                    .add_station(StationInput {
+                        name: name.into(),
+                        coordinates: GeoCoordinates::from_degrees(latitude, longitude).unwrap(),
+                        time_zone: "Europe/Warsaw".into(),
+                        trainline_station_id: None,
+                    })
+                    .unwrap();
+            }
+            let mut every_day = ServiceDayBitset::default();
+            for day in 0..30 {
+                every_day.insert(day);
+            }
+            // The times are minutes after midnight.
+            for departure in (360..=1080).step_by(120) {
+                let stop = |station, time| TripStopInput {
+                    station: BundleStationIndex(station),
+                    arrival: time,
+                    departure: time,
+                    boarding_allowed: true,
+                    alighting_allowed: true,
+                };
+                builder.add_trip(TripInput {
+                    stops: vec![stop(0, departure), stop(1, departure + 140)],
+                    service_days: every_day,
+                    train_label: TrainLabelInput {
+                        category: "IC".into(),
+                        number: departure.to_string(),
+                        agency: "PKP Intercity".into(),
+                        offers_berths: false,
+                    },
+                });
+            }
+            builder.add_attribution(FeedAttributionInput {
+                feed_name: "pl_PKP".into(),
+                license: "CC0-1.0".into(),
+                url: "https://example.org/feed".into(),
+            });
+            LoadedTimetableBundle::from_bundle(&builder.build().unwrap()).unwrap()
+        }
+
+        /// Creates a backend on the functions of a page, with no stored state and no timetable.
+        fn create_backend(page: &FakePage) -> WebBackend {
+            WebBackend::new(page.create_host(), None).unwrap()
+        }
+
+        /// Runs a command that must succeed and returns its result.
+        fn run(backend: &WebBackend, command: &str, arguments: &Value) -> Value {
+            let arguments = Arguments::parse(&arguments.to_string()).unwrap();
+            let Ok(result) = backend.run(command, &arguments) else {
+                panic!("The command `{command}` must succeed.");
+            };
+            result
+        }
+
+        /// Runs a command that must fail with an error for the traveller, and returns the error.
+        fn run_to_error(backend: &WebBackend, command: &str, arguments: &Value) -> CommandError {
+            let arguments = Arguments::parse(&arguments.to_string()).unwrap();
+            let Err(Failure::Command(error)) = backend.run(command, &arguments) else {
+                panic!("The command `{command}` must fail with a command error.");
+            };
+            error
+        }
+
+        /// Returns the first planned leg that the page received, if any.
+        fn find_planned_leg(received: &ReceivedCalls) -> Option<SnapshotLeg> {
+            received.messages.iter().find_map(|(_, json)| {
+                match serde_json::from_str(json).unwrap() {
+                    PlanningSessionEvent::LegPlanned {
+                        arrival_place_id,
+                        result,
+                        ..
+                    } => Some(SnapshotLeg {
+                        arrival_place_id,
+                        result,
+                    }),
+                    _ => None,
+                }
+            })
+        }
+
+        /// A backend with an open trip from Warsaw to Kraków, whose leg is planned.
+        struct PlannedTrip {
+            /// The page of the backend.
+            page: FakePage,
+            /// The backend.
+            backend: WebBackend,
+            /// The trip after the two places were added.
+            trip: Trip,
+            /// The planned leg from Warsaw to Kraków.
+            leg: SnapshotLeg,
+        }
+
+        /// Creates a trip on the first day of the timetable, opens it on channel 7, adds Warsaw
+        /// and Kraków by their coordinates and waits for the plan of the leg.
+        async fn plan_trip_to_krakow() -> PlannedTrip {
+            let page = FakePage::new();
+            let backend = create_backend(&page);
+            backend.use_timetable(build_timetable());
+            let created = run(
+                &backend,
+                "create_trip",
+                &json!({"name": "Poland", "startDate": FIRST_DAY}),
+            );
+            let trip_id = created["id"].clone();
+            run(
+                &backend,
+                "open_trip",
+                &json!({"tripId": trip_id, "events": "__CHANNEL__:7"}),
+            );
+            let mut outcome = Value::Null;
+            for (latitude, longitude) in [(52.23, 21.01), (50.06, 19.94)] {
+                let coordinates = GeoCoordinates::from_degrees(latitude, longitude).unwrap();
+                outcome = run(
+                    &backend,
+                    "add_place_at_coordinates",
+                    &json!({"tripId": trip_id, "coordinates": coordinates}),
+                );
+            }
+            let trip = serde_json::from_value::<TripEditOutcome>(outcome)
+                .unwrap()
+                .trip;
+            page.wait_for(|received| {
+                find_planned_leg(received).is_some() && !received.saved_legs.is_empty()
+            })
+            .await;
+            let leg = find_planned_leg(&page.received()).unwrap();
+            PlannedTrip {
+                page,
+                backend,
+                trip,
+                leg,
+            }
+        }
+
+        /// The page receives the plan of an open trip on its channel and saves each planned leg.
+        ///
+        /// After a reload, the backend reads the saved leg back, so the planner does not have to
+        /// plan the leg again.
+        #[wasm_bindgen_test]
+        async fn an_open_trip_is_planned() {
+            let planned = plan_trip_to_krakow().await;
+
+            assert!(matches!(planned.leg.result, LegPlanningResult::Found(_)));
+            assert!(
+                planned
+                    .page
+                    .received()
+                    .messages
+                    .iter()
+                    .all(|(id, _)| *id == 7)
+            );
+            let (namespace, key, result) = planned.page.received().saved_legs[0].clone();
+            assert_eq!(namespace, planned.backend.leg_cache_namespace().unwrap());
+
+            let next_visit = create_backend(&FakePage::new());
+            let entries = json!([{"key": key, "result": result}]).to_string();
+            next_visit.load_leg_results(&entries).unwrap();
+            let cache_key = btt_planner::LegCacheKey(key.parse().unwrap());
+            assert!(
+                btt_planner::LegResultStore::load(&next_visit.leg_results, cache_key).is_some()
+            );
+        }
+
+        /// Edits of an open trip are saved, and undo and redo step through them.
+        #[wasm_bindgen_test]
+        async fn an_edit_can_be_undone() {
+            let planned = plan_trip_to_krakow().await;
+            let trip_id = planned.trip.id;
+            let second_day = FIRST_DAY.succ_opt().unwrap();
+            let edit = TripEdit::SetStartDate(second_day);
+
+            let edited = run(
+                &planned.backend,
+                "apply_trip_edit",
+                &json!({"tripId": trip_id, "edit": edit}),
+            );
+            let undone = run(
+                &planned.backend,
+                "undo_trip_edit",
+                &json!({"tripId": trip_id}),
+            );
+            let redone = run(
+                &planned.backend,
+                "redo_trip_edit",
+                &json!({"tripId": trip_id}),
+            );
+
+            assert_eq!(edited["trip"]["start_date"], json!(second_day));
+            assert_eq!(undone["trip"]["start_date"], json!(FIRST_DAY));
+            assert_eq!(redone["trip"]["start_date"], json!(second_day));
+            let saved_state = planned.page.received().saved_states.last().unwrap().clone();
+            assert!(saved_state.contains(&second_day.to_string()));
+        }
+
+        /// A place that the traveller added on the map gets the name of the town that the page
+        /// looked up.
+        #[wasm_bindgen_test]
+        async fn a_place_gets_the_name_of_its_town() {
+            let planned = plan_trip_to_krakow().await;
+            let place = planned.trip.itinerary.trip_places().next().unwrap();
+            let arguments = json!({
+                "tripId": planned.trip.id,
+                "placeId": place.id,
+                "coordinates": place.coordinates,
+                "name": "Warsaw",
+            });
+
+            run(&planned.backend, "web_name_place", &arguments);
+
+            planned
+                .page
+                .wait_for(|received| {
+                    received.messages.iter().any(|(_, json)| {
+                        matches!(
+                            serde_json::from_str(json),
+                            Ok(PlanningSessionEvent::TripChanged(trip))
+                                if trip.itinerary.place(place.id).unwrap().name == "Warsaw"
+                        )
+                    })
+                })
+                .await;
+        }
+
+        /// The planned journeys get single tickets and the choice between tickets and passes.
+        #[wasm_bindgen_test]
+        async fn a_planned_trip_gets_tickets() {
+            let planned = plan_trip_to_krakow().await;
+            let LegPlanningResult::Found(plan) = planned.leg.result else {
+                panic!("The leg must have a journey.");
+            };
+            let ticket_leg = TicketLeg {
+                arrival_place_id: planned.leg.arrival_place_id,
+                journey: plan.chosen_journey.clone(),
+                stations: plan.station_table.to_vec(),
+            };
+            let scenario_leg = PassScenarioLeg {
+                date: FIRST_DAY,
+                single_cost_minutes: plan.best_journey_cost,
+                single_price: None,
+                pass_options: Vec::new(),
+            };
+
+            let tickets = run(
+                &planned.backend,
+                "plan_tickets",
+                &json!({"tripId": planned.trip.id, "legs": [ticket_leg]}),
+            );
+            let scenarios = run(
+                &planned.backend,
+                "plan_pass_scenarios",
+                &json!({"tripId": planned.trip.id, "legs": [scenario_leg]}),
+            );
+
+            assert!(tickets.to_string().contains("PKP Intercity"));
+            assert!(!scenarios.as_array().unwrap().is_empty());
+        }
+
+        /// An open trip becomes a link for the viewer and a file, and the file can be imported
+        /// as a new trip.
+        #[wasm_bindgen_test]
+        async fn a_planned_trip_is_shared_and_exported() {
+            let planned = plan_trip_to_krakow().await;
+            let legs = [&planned.leg];
+
+            let shared = run(
+                &planned.backend,
+                "share_trip",
+                &json!({
+                    "tripId": planned.trip.id,
+                    "legs": legs,
+                    "includeAlternatives": true,
+                    "includePrices": true,
+                    "namePlacesByStation": false,
+                    "compact": false,
+                }),
+            );
+            let file_name = run(
+                &planned.backend,
+                "export_trip_file",
+                &json!({"tripId": planned.trip.id, "legs": legs}),
+            );
+
+            assert!(shared["url"].as_str().unwrap().contains('#'));
+            let (name, contents) = planned.page.received().saved_files[0].clone();
+            assert_eq!(json!(name), file_name);
+            let imported = run(
+                &planned.backend,
+                "import_trip_file",
+                &json!({"contents": contents.as_string().unwrap()}),
+            );
+            assert_eq!(imported["name"], "Poland");
+            assert_ne!(imported["id"], json!(planned.trip.id));
+        }
+
+        /// A problem report is a ZIP archive that the page offers for download.
+        #[wasm_bindgen_test]
+        async fn a_problem_report_is_downloaded() {
+            let planned = plan_trip_to_krakow().await;
+            let view = ProblemReportView {
+                selected_place_id: None,
+                map_center: GeoCoordinates::from_degrees(52.0, 20.0).unwrap(),
+                map_zoom: 6.0,
+            };
+            let arguments = json!({"tripId": planned.trip.id, "note": "Slow", "view": view});
+            let arguments = Arguments::parse(&arguments.to_string()).unwrap();
+
+            let Ok(file_name) = planned.backend.export_problem_report(&arguments).await else {
+                panic!("The report must be made.");
+            };
+
+            let (name, contents) = planned.page.received().saved_files[0].clone();
+            assert_eq!(json!(name), file_name);
+            let bytes = js_sys::Uint8Array::new(&contents).to_vec();
+            assert!(bytes.starts_with(b"PK"));
+        }
+
+        /// The timetable page of the app shows the installed bundle, its feeds and what the
+        /// server has.
+        #[wasm_bindgen_test]
+        fn the_timetable_is_described() {
+            let page = FakePage::new();
+            let backend = create_backend(&page);
+            backend.use_timetable(build_timetable());
+            backend
+                .record_manifest(Some(r#"{"bundles": []}"#), Some("offline".to_owned()))
+                .unwrap();
+
+            run(&backend, "set_timetable_checks", &json!({"enabled": false}));
+            let status = run(&backend, "timetable_status", &json!({}));
+            let feeds = run(&backend, "timetable_feeds", &json!({}));
+            let ends = run(&backend, "operator_end_dates", &json!({}));
+
+            assert_eq!(status["checks_enabled"], false);
+            assert_eq!(status["check_error"], "offline");
+            assert!(!status["installed"].is_null());
+            assert_eq!(feeds[0]["name"], "pl_PKP");
+            assert!(ends.as_array().unwrap().is_empty());
+        }
+
+        /// Trips and travellers can be listed, saved and deleted without a timetable, and every
+        /// change gives the page a new state.
+        #[wasm_bindgen_test]
+        fn changes_are_saved_without_a_timetable() {
+            let page = FakePage::new();
+            let backend = create_backend(&page);
+            let traveller = Traveller::new(
+                "Ada".into(),
+                NaiveDate::from_ymd_opt(1990, 3, 4).unwrap(),
+                "NL".into(),
+            );
+
+            let trip = run(
+                &backend,
+                "create_trip",
+                &json!({"name": "Spain", "startDate": "2027-05-01"}),
+            );
+            run(&backend, "save_traveller", &json!({"traveller": traveller}));
+            let travellers = run(&backend, "list_travellers", &json!({}));
+            run(
+                &backend,
+                "delete_traveller",
+                &json!({"travellerId": traveller.id}),
+            );
+            run(&backend, "delete_trip", &json!({"tripId": trip["id"]}));
+
+            assert_eq!(travellers, json!([traveller]));
+            assert_eq!(run(&backend, "list_trips", &json!({})), json!([]));
+            assert_eq!(page.received().saved_states.len(), 4);
+        }
+
+        /// Without a timetable, the search finds cities.
+        #[wasm_bindgen_test]
+        fn the_search_finds_cities() {
+            let backend = create_backend(&FakePage::new());
+
+            let results = run(&backend, "search_places", &json!({"query": "Warsaw"}));
+
+            assert!(!results.as_array().unwrap().is_empty());
+        }
+
+        /// The browser has no live prices, because booking sites do not allow requests from a
+        /// page.
+        #[wasm_bindgen_test]
+        fn there_are_no_live_prices() {
+            let backend = create_backend(&FakePage::new());
+
+            assert_eq!(run(&backend, "live_journey_price", &json!({})), Value::Null);
+            assert_eq!(run(&backend, "fetch_live_quote", &json!({})), Value::Null);
+        }
+
+        /// A command reports what it needs and does not have.
+        #[wasm_bindgen_test]
+        fn commands_report_what_is_missing() {
+            let page = FakePage::new();
+            let backend = create_backend(&page);
+            let trip = run(
+                &backend,
+                "create_trip",
+                &json!({"name": "Poland", "startDate": FIRST_DAY}),
+            );
+            let trip_id: TripId = serde_json::from_value(trip["id"].clone()).unwrap();
+            let open = json!({"tripId": trip_id, "events": "__CHANNEL__:1"});
+
+            let error = run_to_error(&backend, "open_trip", &open);
+            assert!(matches!(error, CommandError::Timetable { .. }));
+            let edit = TripEdit::AddPlace {
+                place: NewTripPlace {
+                    name: "Kraków".into(),
+                    coordinates: GeoCoordinates::from_degrees(50.06, 19.94).unwrap(),
+                    station_search_radius: btt_model::StationSearchRadius::DEFAULT,
+                },
+                insert_at: btt_model::PlaceInsertionPoint::LeastAddedDistance,
+            };
+            let error = run_to_error(
+                &backend,
+                "apply_trip_edit",
+                &json!({"tripId": trip_id, "edit": edit}),
+            );
+            assert!(matches!(error, CommandError::TripNotOpen(id) if id == trip_id));
+            run(&backend, "close_trip", &json!({"tripId": trip_id}));
+
+            backend.use_timetable(build_timetable());
+            let error = run_to_error(
+                &backend,
+                "create_trip",
+                &json!({"name": "Late", "startDate": "2027-05-01"}),
+            );
+            assert!(matches!(
+                error,
+                CommandError::StartDateOutsideTimetable { .. }
+            ));
+        }
+
+        /// A stored leg that does not read back is skipped, because the planner can plan the
+        /// leg again.
+        #[wasm_bindgen_test]
+        fn an_unreadable_stored_leg_is_skipped() {
+            let backend = create_backend(&FakePage::new());
+            let entries = json!([{"key": "not a number", "result": "{}"}]).to_string();
+
+            assert_eq!(backend.load_leg_results(&entries), Ok(()));
+            assert!(backend.leg_cache_namespace().is_err());
+        }
+    }
 }

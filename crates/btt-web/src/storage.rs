@@ -121,3 +121,104 @@ impl WebStorage {
             .retain(|traveller| traveller.id != traveller_id);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    //! Demonstrations for the stored trips and travellers.
+
+    use btt_model::{Traveller, Trip};
+    use chrono::NaiveDate;
+
+    use crate::storage::WebStorage;
+
+    /// Creates an empty trip that starts on 1 July 2026.
+    fn create_trip(name: &str) -> Trip {
+        Trip::new(name.into(), NaiveDate::from_ymd_opt(2026, 7, 1).unwrap())
+    }
+
+    /// The list of trips starts with the trip that changed most recently.
+    #[test]
+    fn trips_are_listed_by_their_last_change() {
+        let mut storage = WebStorage::default();
+        let mut poland = create_trip("Poland");
+        let spain = create_trip("Spain");
+        storage.save_trip(&poland, 1_000);
+        storage.save_trip(&spain, 2_000);
+
+        poland.name = "Poland by night".into();
+        storage.save_trip(&poland, 3_000);
+
+        let names: Vec<_> = storage
+            .list_trips()
+            .into_iter()
+            .map(|trip| trip.name)
+            .collect();
+        assert_eq!(names, ["Poland by night", "Spain"]);
+        assert_eq!(storage.load_trip(poland.id), Some(poland.clone()));
+    }
+
+    /// The JSON of the state contains everything, so the next visit reads the same state.
+    #[test]
+    fn the_state_survives_as_json() {
+        let mut storage = WebStorage::default();
+        let trip = create_trip("Poland");
+        storage.save_trip(&trip, 1_000);
+        let mut traveller = Traveller::new(
+            "Ada".into(),
+            NaiveDate::from_ymd_opt(1990, 3, 4).unwrap(),
+            "NL".into(),
+        );
+        storage.save_traveller(&traveller);
+        traveller.name = "Ada L.".into();
+        storage.save_traveller(&traveller);
+        storage.timetable_checks_enabled = false;
+
+        let restored = WebStorage::from_json(&storage.to_json()).unwrap();
+
+        assert_eq!(restored.load_trip(trip.id), Some(trip));
+        assert_eq!(restored.travellers(), [traveller]);
+        assert!(!restored.timetable_checks_enabled);
+    }
+
+    /// A deleted trip or traveller is not in the state any more.
+    #[test]
+    fn a_deleted_item_is_removed() {
+        let mut storage = WebStorage::default();
+        let trip = create_trip("Poland");
+        storage.save_trip(&trip, 1_000);
+        let traveller = Traveller::new(
+            "Ada".into(),
+            NaiveDate::from_ymd_opt(1990, 3, 4).unwrap(),
+            "NL".into(),
+        );
+        storage.save_traveller(&traveller);
+
+        storage.delete_trip(trip.id);
+        storage.delete_traveller(traveller.id);
+
+        assert_eq!(storage.load_trip(trip.id), None);
+        assert!(storage.list_trips().is_empty());
+        assert!(storage.travellers().is_empty());
+    }
+
+    /// States that the page can give which the app did not write in this form.
+    mod other_states {
+        use crate::storage::WebStorage;
+
+        /// A state without the setting for timetable checks has the checks turned on.
+        #[test]
+        fn a_missing_check_setting_means_on() {
+            let storage = WebStorage::from_json(r#"{"trips": [], "travellers": []}"#).unwrap();
+
+            assert!(storage.timetable_checks_enabled);
+        }
+
+        /// Text that is not a stored state is an error that says so.
+        #[test]
+        fn unreadable_text_is_an_error() {
+            let error = WebStorage::from_json("not JSON").unwrap_err();
+
+            assert!(error.starts_with("the stored state is unreadable:"));
+        }
+    }
+}
