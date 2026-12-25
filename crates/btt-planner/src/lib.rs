@@ -6,6 +6,8 @@ mod chain;
 mod cost_model;
 pub mod explanation;
 pub mod input;
+#[cfg(test)]
+mod input_testing;
 mod layout_links;
 pub mod operators;
 pub mod place_search;

@@ -220,40 +220,19 @@ pub fn leg_chain_inputs(trip: &Trip) -> SmallVec<[LegChainInput; 8]> {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
-    use btt_model::{PlaceInsertionPoint, PlaceStay, TripEdit, edit::NewTripPlace};
+mod tests {
+    //! Demonstrations for the cache keys of the legs of a trip. An edit changes only the keys
+    //! of the legs that it affects, so the other legs keep their cached results.
 
-    use super::*;
+    use btt_model::{
+        DurationMinutes, GeoCoordinates, JourneyChoice, PlaceStay, PriceWeight, TrainLabel, Trip,
+        TripEdit, UnixTimeMinutes,
+    };
 
-    pub(crate) fn trip_with_places(places: &[(&str, f64, f64)]) -> Trip {
-        let start_date = NaiveDate::from_ymd_opt(2026, 10, 1).unwrap();
-        let mut trip = Trip::new("Test".into(), start_date);
-        for (name, latitude, longitude) in places {
-            let index = u16::try_from(trip.itinerary.place_count()).unwrap();
-            trip.apply_edit(TripEdit::AddPlace {
-                place: NewTripPlace {
-                    name: (*name).into(),
-                    coordinates: GeoCoordinates::from_degrees(*latitude, *longitude).unwrap(),
-                    station_search_radius: StationSearchRadius::DEFAULT,
-                },
-                insert_at: PlaceInsertionPoint::AtIndex(index),
-            })
-            .unwrap();
-        }
-        trip
-    }
+    use crate::input::{LegCacheKey, leg_planning_inputs};
+    use crate::input_testing::{FOUR_CITIES, place_id, trip_with_places};
 
-    pub(crate) const FOUR_CITIES: [(&str, f64, f64); 4] = [
-        ("Amsterdam", 52.378_9, 4.900_3),
-        ("Berlin", 52.525_1, 13.369_4),
-        ("Vienna", 48.185_2, 16.376_1),
-        ("Rome", 41.901_0, 12.500_7),
-    ];
-
-    pub(crate) fn place_id(trip: &Trip, index: usize) -> TripPlaceId {
-        trip.itinerary.trip_places().nth(index).unwrap().id
-    }
-
+    /// Returns the cache key of each leg of a trip, in travel order.
     fn cache_keys(trip: &Trip) -> Vec<LegCacheKey> {
         leg_planning_inputs(trip)
             .iter()
@@ -277,9 +256,9 @@ pub(crate) mod tests {
     fn choosing_a_journey_changes_only_its_leg() {
         let mut trip = trip_with_places(&FOUR_CITIES);
         let before = cache_keys(&trip);
-        let choice = btt_model::JourneyChoice {
-            first_departure_time: btt_model::UnixTimeMinutes(29_000_000),
-            trains: smallvec::smallvec![btt_model::TrainLabel {
+        let choice = JourneyChoice {
+            first_departure_time: UnixTimeMinutes(29_000_000),
+            trains: smallvec::smallvec![TrainLabel {
                 category: "ICE".into(),
                 number: "145".into(),
                 operator: "db-fernverkehr".into(),
@@ -362,7 +341,7 @@ pub(crate) mod tests {
     fn a_zero_price_weight_keeps_the_key_and_a_larger_one_changes_it() {
         let mut trip = trip_with_places(&FOUR_CITIES);
         let without_price = leg_planning_inputs(&trip)[0].input.clone();
-        trip.preferences.price_weight = btt_model::PriceWeight::FRUGAL;
+        trip.preferences.price_weight = PriceWeight::FRUGAL;
         let frugal = leg_planning_inputs(&trip)[0].input.clone();
         // The encoding of an input without a weight is the encoding the input had before the
         // weight existed, so cached results planned at weight zero survive.

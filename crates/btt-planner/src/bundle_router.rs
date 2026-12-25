@@ -26,8 +26,10 @@ use smallvec::SmallVec;
 use smol_str::SmolStr;
 
 mod fare_samples;
+mod plan_stations;
 
 pub use fare_samples::FareSampleRide;
+use plan_stations::LegPlanStations;
 
 use crate::chain::{ChainJourney, ChainStay, chain_through_costs};
 use crate::cost_model::LegCostModel;
@@ -35,7 +37,7 @@ use crate::explanation::{CandidateExplanation, LegExplanation, RankedJourneyExpl
 use crate::input::{LegChainInput, LegEndpoint, LegPlanningInput, SameDayStop};
 use crate::operators::{OperatorEnd, OperatorTable};
 use crate::place_search::PlaceIndex;
-use crate::pricing::{JourneyPricer, NoPrice, PriceMode, RidePrices};
+use crate::pricing::{JourneyPricer, MINUTES_PER_DAY, NoPrice, PriceMode, RidePrices};
 use crate::ride_path::StationHopGraph;
 use crate::scoring::{
     JourneyCostInputs, ScoringWeights, journey_cost, journey_cost_parts, transfer_cost_minutes,
@@ -71,9 +73,6 @@ const FASTEST_SAVING_MINUTES: u32 = 30;
 
 /// A faster journey shows when its price is at most this share above the chosen one's.
 const FASTEST_EXTRA_PRICE_PERCENT: u32 = 25;
-
-/// Minutes in one day.
-const MINUTES_PER_DAY: u32 = 1440;
 
 /// Number of parts the departure window splits into, each searched on its own thread.
 const PARALLEL_WINDOW_SLICES: u32 = 4;
@@ -1674,41 +1673,6 @@ impl<P: JourneyPricer> TimetableBundleRouter<P> {
                 departure_time,
             ),
         })
-    }
-}
-
-/// The station table of a leg plan while it is being filled.
-#[derive(Default)]
-struct LegPlanStations {
-    /// Bundle stations in table order.
-    bundle_stations: SmallVec<[BundleStationIndex; 8]>,
-    /// The table itself.
-    table: SmallVec<[LegPlanStation; 8]>,
-}
-
-impl LegPlanStations {
-    /// Returns the table index of a bundle station, adding it on first use. Returns `None` once
-    /// the table is full.
-    fn index_of(
-        &mut self,
-        bundle: &LoadedTimetableBundle,
-        station: BundleStationIndex,
-    ) -> Option<LegPlanStationIndex> {
-        if let Some(position) = self
-            .bundle_stations
-            .iter()
-            .position(|&known| known == station)
-        {
-            return Some(LegPlanStationIndex(u8::try_from(position).ok()?));
-        }
-        let index = LegPlanStationIndex(u8::try_from(self.table.len()).ok()?);
-        self.bundle_stations.push(station);
-        self.table.push(LegPlanStation {
-            name: bundle.station_name(station).into(),
-            coordinates: bundle.station_coordinates(station),
-            time_zone: bundle.station_time_zone(station).into(),
-        });
-        Some(index)
     }
 }
 

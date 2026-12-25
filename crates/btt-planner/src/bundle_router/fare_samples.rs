@@ -7,8 +7,9 @@ use btt_timetable::{BundleTripIndex, RaptorRouteIndex};
 use chrono::NaiveDate;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::{LegPlanStations, MINUTES_PER_DAY, TimetableBundleRouter};
-use crate::pricing::JourneyPricer;
+use crate::bundle_router::TimetableBundleRouter;
+use crate::bundle_router::plan_stations::LegPlanStations;
+use crate::pricing::{JourneyPricer, MINUTES_PER_DAY};
 
 /// How many picks a sample may try per ride it asks for. Picks fail on days a trip does not
 /// run and on stops where boarding or alighting is not allowed.

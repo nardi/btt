@@ -519,8 +519,11 @@ impl RidePrices {
     }
 }
 
-/// Minutes in a day.
-const MINUTES_PER_DAY: u32 = 1440;
+/// The number of minutes in a service day of a bundle.
+///
+/// The search counts moments in minutes since the bundle starts. The router and the fare samples
+/// use the same constant to convert a service day to such a moment.
+pub(crate) const MINUTES_PER_DAY: u32 = 1440;
 
 /// Returns the offset of local time from UTC in minutes for each time zone and each day of a
 /// bundle, flattened as `zone * validity_days + day`. The offset of a day is the one at noon
@@ -643,6 +646,25 @@ mod tests {
             prices.boarding_extension_cents(ROUTE, 1, 2, PriceMode::Pass),
             Some(0)
         );
+    }
+
+    /// A ride counts on the local date of its departure and not on the date in UTC.
+    ///
+    /// At two hours ahead of UTC, the travel day changes two hours before the service day does.
+    #[test]
+    fn a_ride_before_midnight_utc_counts_on_the_next_travel_day() {
+        let prices = RidePrices {
+            utc_offset_minutes: vec![120, 120],
+            validity_days: 2,
+            ..border_prices()
+        };
+        let local_midnight = MINUTES_PER_DAY - 120;
+        assert_eq!(
+            prices.pass_travel_day(ROUTE, 0, local_midnight - 1),
+            Some(0)
+        );
+        assert_eq!(prices.pass_travel_day(ROUTE, 0, local_midnight), Some(1));
+        assert_eq!(prices.pass_travel_day(ROUTE, 0, MINUTES_PER_DAY), Some(1));
     }
 
     #[test]

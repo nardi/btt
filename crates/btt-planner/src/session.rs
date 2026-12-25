@@ -608,7 +608,7 @@ mod tests {
     use tokio::sync::mpsc;
 
     use super::*;
-    use crate::input::tests::{FOUR_CITIES, place_id, trip_with_places};
+    use crate::input_testing::{FOUR_CITIES, place_id, trip_with_places};
     use crate::stub::StubBackend;
 
     /// Forwards events into a channel the test reads from.
