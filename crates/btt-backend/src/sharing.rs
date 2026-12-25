@@ -189,43 +189,145 @@ fn file_stem(name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    //! Demonstrations for sharing a trip as a link or as a file.
 
-    #[test]
-    fn a_file_name_drops_the_characters_file_systems_reject() {
-        assert_eq!(file_stem("Wien / Roma: 2026"), "Wien _ Roma_ 2026");
-        assert_eq!(file_stem("  "), "trip");
-        assert_eq!(file_stem("Zürich"), "Zürich");
+    use btt_model::{LegPlanningResult, SnapshotLeg, Trip, TripSnapshot, decode_snapshot_link};
+
+    use crate::planning_testing::{
+        FIRST_DAY, TIMETABLE_VERSION, create_trip_to_krakow, plan_first_leg,
+    };
+    use crate::sharing::{LinkOptions, QrText, SharedTrip, share_snapshot};
+
+    /// The choices of the share dialog that keep the link short.
+    const SHORT_LINK: LinkOptions = LinkOptions {
+        include_alternatives: false,
+        include_prices: false,
+        name_places_by_station: false,
+        compact: false,
+    };
+
+    /// Creates the snapshot of a trip with its planned leg.
+    fn create_snapshot(trip: &Trip) -> TripSnapshot {
+        let (arrival_place_id, plan) = plan_first_leg(trip);
+        let leg = SnapshotLeg {
+            arrival_place_id,
+            result: LegPlanningResult::Found(plan),
+        };
+        TripSnapshot::new(trip, &[leg], FIRST_DAY, TIMETABLE_VERSION)
     }
 
+    /// A link has the trip after the `#`, and a QR code can hold the same trip.
     #[test]
-    fn a_text_that_is_not_a_trip_file_is_unreadable() {
-        for contents in ["", "not json", "{}", r#"{"schema_version": 2}"#] {
-            assert!(matches!(
-                trip_of_file_json(contents),
-                Err(CommandError::TripFileUnreadable { .. })
-            ));
+    fn a_link_has_the_trip_after_the_address_of_the_viewer() {
+        let trip = create_trip_to_krakow();
+
+        let shared: SharedTrip = share_snapshot(create_snapshot(&trip), SHORT_LINK).unwrap();
+
+        let payload = shared
+            .url
+            .strip_prefix("https://nardi.github.io/btt/#")
+            .unwrap();
+        let snapshot = decode_snapshot_link(payload).unwrap();
+        assert_eq!(snapshot.trip.name, "Poland");
+        assert_eq!(snapshot.legs.len(), 1);
+        assert_eq!(shared.link_characters as usize, shared.url.len());
+        assert!(!shared.long_for_messengers);
+        let code: QrText = shared.qr.unwrap();
+        assert_eq!(code.address, "https://nardi.github.io/btt/#");
+        assert!(!code.payload.is_empty());
+    }
+
+    /// A compact link has fewer characters than a link in the usual alphabet.
+    #[test]
+    fn a_compact_link_has_fewer_characters() {
+        let trip = create_trip_to_krakow();
+        let compact = LinkOptions {
+            compact: true,
+            ..SHORT_LINK
+        };
+
+        let usual = share_snapshot(create_snapshot(&trip), SHORT_LINK).unwrap();
+        let shorter = share_snapshot(create_snapshot(&trip), compact).unwrap();
+
+        assert!(shorter.link_characters < usual.link_characters);
+    }
+
+    /// The `.btt` files of trips.
+    mod files {
+        use crate::planning_testing::create_trip_to_krakow;
+        use crate::sharing::tests::create_snapshot;
+        use crate::sharing::{trip_file_json, trip_file_name, trip_of_file_json};
+
+        /// A trip file opens as a new trip with the same places.
+        #[test]
+        fn a_trip_file_opens_as_a_new_trip() {
+            let trip = create_trip_to_krakow();
+            let contents = trip_file_json(create_snapshot(&trip), &trip).unwrap();
+
+            let opened = trip_of_file_json(&contents).unwrap();
+
+            assert_ne!(opened.id, trip.id);
+            assert_eq!(opened.name, "Poland");
+            assert_eq!(opened.itinerary, trip.itinerary);
+        }
+
+        /// The name of a trip file is the name of the trip.
+        #[test]
+        fn a_trip_file_has_the_name_of_the_trip() {
+            assert_eq!(trip_file_name("Summer 2026"), "Summer 2026.btt");
+        }
+
+        /// A file name drops the characters that file systems reject.
+        #[test]
+        fn a_file_name_drops_the_characters_file_systems_reject() {
+            assert_eq!(
+                super::super::file_stem("Wien / Roma: 2026"),
+                "Wien _ Roma_ 2026"
+            );
+            assert_eq!(super::super::file_stem("  "), "trip");
+            assert_eq!(super::super::file_stem("Zürich"), "Zürich");
         }
     }
 
-    #[test]
-    fn a_file_from_a_newer_version_names_the_version() {
-        let contents = format!(
-            r#"{{"schema_version": {}, "layout": "new"}}"#,
-            SNAPSHOT_SCHEMA_VERSION + 1
-        );
-        let Err(CommandError::TripFileUnreadable { message }) = trip_of_file_json(&contents) else {
-            panic!("A file from a newer version must be refused.");
-        };
-        assert!(message.contains("newer version"), "{message}");
-    }
+    /// The files that the app cannot open.
+    mod failures {
+        use btt_model::{CommandError, SNAPSHOT_SCHEMA_VERSION};
 
-    #[test]
-    fn a_file_larger_than_the_limit_is_unreadable() {
-        let contents = " ".repeat(MAXIMUM_TRIP_FILE_BYTES + 1);
-        assert!(matches!(
-            trip_of_file_json(&contents),
-            Err(CommandError::TripFileUnreadable { .. })
-        ));
+        use crate::sharing::trip_of_file_json;
+
+        /// A text that is not a trip file is unreadable.
+        #[test]
+        fn a_text_that_is_not_a_trip_file_is_unreadable() {
+            for contents in ["", "not json", "{}", r#"{"schema_version": 2}"#] {
+                assert!(matches!(
+                    trip_of_file_json(contents),
+                    Err(CommandError::TripFileUnreadable { .. })
+                ));
+            }
+        }
+
+        /// The message for a file from a newer version of the app says that it is newer.
+        #[test]
+        fn a_file_from_a_newer_version_names_the_version() {
+            let contents = format!(
+                r#"{{"schema_version": {}, "layout": "new"}}"#,
+                SNAPSHOT_SCHEMA_VERSION + 1
+            );
+            let Err(CommandError::TripFileUnreadable { message }) = trip_of_file_json(&contents)
+            else {
+                panic!("A file from a newer version must be refused.");
+            };
+            assert!(message.contains("newer version"), "{message}");
+        }
+
+        /// A file that is larger than the limit is unreadable.
+        #[test]
+        fn a_file_larger_than_the_limit_is_unreadable() {
+            let contents = " ".repeat(super::super::MAXIMUM_TRIP_FILE_BYTES + 1);
+            assert!(matches!(
+                trip_of_file_json(&contents),
+                Err(CommandError::TripFileUnreadable { .. })
+            ));
+        }
     }
 }
