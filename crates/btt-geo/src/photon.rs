@@ -277,8 +277,19 @@ fn place_search_results(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    //! Demonstrations for the Photon client and for its separate steps.
+    //!
+    //! The desktop app sends its requests through `PhotonClient`. The page of the web app sends
+    //! its own requests, so it uses only the functions that create an address and read an answer.
 
+    use btt_model::GeoCoordinates;
+
+    use crate::photon::{
+        PUBLIC_PHOTON_BASE_URL, PhotonClient, PlaceSearchResults, parse_reverse_answer,
+        parse_search_answer, reverse_request_url, search_request_url,
+    };
+
+    /// An answer with a city, a station in that city and a village without a name.
     const WIEN_ANSWER: &str = r#"{
         "type": "FeatureCollection",
         "features": [
@@ -306,12 +317,27 @@ mod tests {
         ]
     }"#;
 
+    /// A search by name asks for settlements and stations.
+    ///
+    /// Without the filters, Photon also returns streets and shops, which are not travel
+    /// destinations.
     #[test]
-    fn parses_photon_answer_into_search_results() {
-        let feature_collection: PhotonFeatureCollection =
-            serde_json::from_str(WIEN_ANSWER).unwrap();
-        let results = place_search_results(feature_collection, ResultNaming::ObjectName);
-        assert_eq!(results.len(), 2, "the feature without a name is skipped");
+    fn search_address_contains_the_query_and_the_filters() {
+        let url = search_request_url(PUBLIC_PHOTON_BASE_URL, "Bad Gastein", "de").unwrap();
+        assert!(url.starts_with("https://photon.komoot.io/api/?q=Bad+Gastein&"));
+        assert!(url.contains("lang=de"));
+        assert!(url.contains("osm_tag=place%3Acity"));
+        assert!(url.contains("osm_tag=railway%3Astation"));
+    }
+
+    /// The answer to a search by name keeps the name of each object that Photon found.
+    ///
+    /// The context tells places with the same name apart. The village has no name to show, so
+    /// it is not in the results.
+    #[test]
+    fn search_answer_has_the_found_objects() {
+        let results: PlaceSearchResults = parse_search_answer(WIEN_ANSWER).unwrap();
+        assert_eq!(results.len(), 2);
         assert_eq!(results[0].name, "Wien");
         assert_eq!(results[0].context, "Wien, Österreich");
         assert_eq!(results[1].name, "Wien Hauptbahnhof");
@@ -319,19 +345,39 @@ mod tests {
         assert_eq!(results[1].coordinates.latitude.microdegrees(), 48_185_200);
     }
 
+    /// A search by position asks for the object closest to the coordinates.
     #[test]
-    fn reverse_answers_name_the_settlement() {
-        let feature_collection: PhotonFeatureCollection =
-            serde_json::from_str(WIEN_ANSWER).unwrap();
-        let results = place_search_results(feature_collection, ResultNaming::SettlementFirst);
+    fn reverse_address_contains_the_position() {
+        let coordinates = GeoCoordinates::from_degrees(48.185_2, 16.376_1).unwrap();
+        let url = reverse_request_url(PUBLIC_PHOTON_BASE_URL, coordinates, "en").unwrap();
         assert_eq!(
-            results[1].name, "Wien",
-            "the station lies in the city of Wien"
+            url,
+            "https://photon.komoot.io/reverse?lat=48.1852&lon=16.3761&lang=en"
         );
-        assert_eq!(results[1].context, "Wien, Österreich");
     }
 
-    /// Sends one real request to the public server. Run with `cargo test -- --ignored`.
+    /// The answer to a search by position has the name of the settlement.
+    ///
+    /// A traveller who clicks near a station thinks of the town, so the station
+    /// "Wien Hauptbahnhof" becomes "Wien".
+    #[test]
+    fn reverse_answer_has_the_settlement() {
+        let station_answer = r#"{
+            "features": [{
+                "geometry": { "coordinates": [16.3761, 48.1852] },
+                "properties": {
+                    "name": "Wien Hauptbahnhof", "city": "Wien", "country": "Österreich"
+                }
+            }]
+        }"#;
+        let place = parse_reverse_answer(station_answer).unwrap().unwrap();
+        assert_eq!(place.name, "Wien");
+        assert_eq!(place.context, "Österreich");
+    }
+
+    /// Sends one real request to the public server.
+    ///
+    /// Run it with `cargo test -- --ignored`.
     #[tokio::test]
     #[ignore = "sends a request to the public Photon server"]
     async fn searches_public_server() {
@@ -342,5 +388,32 @@ mod tests {
                 .iter()
                 .any(|result| result.name.contains("Salzburg"))
         );
+    }
+
+    /// Requests and answers that fail.
+    mod failures {
+        use crate::photon::{PhotonClient, PhotonError, parse_reverse_answer, parse_search_answer};
+
+        /// The client returns an error when no server answers, for example without a network
+        /// connection.
+        #[tokio::test]
+        async fn unreachable_server() {
+            // No server listens on port 1 of the local machine.
+            let client = PhotonClient::new("http://127.0.0.1:1/", "BTT tests").unwrap();
+            let PhotonError::Request(error) = client.search("Wien", "en").await.unwrap_err();
+            assert!(error.is_connect());
+        }
+
+        /// A position without a place nearby has no result, which is not an error.
+        #[test]
+        fn no_place_nearby() {
+            assert_eq!(parse_reverse_answer(r#"{"features": []}"#).unwrap(), None);
+        }
+
+        /// A text that is not a Photon answer, such as an error page, is an error.
+        #[test]
+        fn error_page() {
+            assert!(parse_search_answer("<html></html>").is_err());
+        }
     }
 }

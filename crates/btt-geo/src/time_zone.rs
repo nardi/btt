@@ -73,8 +73,16 @@ impl Default for TimeZoneFinder {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    //! Demonstrations for `TimeZoneFinder` and `local_time_to_unix_minutes`, which together turn
+    //! a local time at a clicked place into a moment that the planner can compare.
 
+    use btt_model::{GeoCoordinates, UnixTimeMinutes};
+    use chrono::NaiveDate;
+    use chrono_tz::Tz;
+
+    use crate::time_zone::{TimeZoneFinder, local_time_to_unix_minutes};
+
+    /// The finder returns the IANA time zone of a city.
     #[test]
     fn finds_zones_of_european_cities() {
         let finder = TimeZoneFinder::new();
@@ -99,6 +107,9 @@ mod tests {
         UnixTimeMinutes(u32::try_from(moment.timestamp() / 60).unwrap())
     }
 
+    /// A local time in summer is two hours ahead of UTC in Amsterdam, also past midnight.
+    ///
+    /// A departure window that ends at 01:00 on the next day ends at minute 1,500 of its date.
     #[test]
     fn converts_summer_time_and_times_past_midnight() {
         let amsterdam = Tz::Europe__Amsterdam;
@@ -112,12 +123,20 @@ mod tests {
         );
     }
 
+    /// A local time that does not exist becomes the moment at which the clocks go forward.
+    ///
+    /// In Amsterdam, 02:30 does not exist on 29 March 2026, because the clocks go from 02:00 to
+    /// 03:00.
     #[test]
     fn skipped_local_time_maps_to_the_jump() {
         let skipped = local_time_to_unix_minutes(date(3, 29), 2 * 60 + 30, Tz::Europe__Amsterdam);
         assert_eq!(skipped, utc_minutes(3, 29, 1, 0));
     }
 
+    /// A local time that occurs twice becomes the earlier moment.
+    ///
+    /// In Amsterdam, 02:30 occurs twice on 25 October 2026. With the earlier moment, a departure
+    /// window contains both.
     #[test]
     fn repeated_local_time_maps_to_the_earlier_moment() {
         let repeated = local_time_to_unix_minutes(date(10, 25), 2 * 60 + 30, Tz::Europe__Amsterdam);
