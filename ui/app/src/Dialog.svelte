@@ -1,5 +1,6 @@
 <script lang="ts">
-  // A dialog above the page, with a title and a row of buttons.
+  // A dialog above the page, with a title, a close button and an optional row of buttons.
+  import CloseButton from "@btt/shared/components/CloseButton.svelte";
   import { backdropTransition, emerge } from "@btt/shared/motion";
   import type { Snippet } from "svelte";
   import { fade } from "svelte/transition";
@@ -13,7 +14,7 @@
     title: string;
     children: Snippet;
     /** The buttons at the bottom. */
-    actions: Snippet;
+    actions?: Snippet;
     onClose: () => void;
   } = $props();
 
@@ -30,9 +31,12 @@
 
 <div class="backdrop" role="presentation" transition:fade={backdropTransition()}>
   <div class="dialog" transition:emerge role="dialog" aria-modal="true" aria-labelledby={titleId}>
+    <CloseButton {onClose} />
     <h2 id={titleId}>{title}</h2>
     {@render children()}
-    <div class="actions">{@render actions()}</div>
+    {#if actions !== undefined}
+      <div class="actions">{@render actions()}</div>
+    {/if}
   </div>
 </div>
 

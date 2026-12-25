@@ -2,6 +2,7 @@
   // Saves a problem report for the open trip: the trip, its planned legs, what the planner
   // considered and the map view, with a note from the traveller. The desktop app adds recent log
   // lines and live price lookups.
+  import CloseButton from "@btt/shared/components/CloseButton.svelte";
   import { backdropTransition, emerge } from "@btt/shared/motion";
   import { fade } from "svelte/transition";
   import { commands, type GeoCoordinates, type TripId } from "@btt/shared/bindings";
@@ -51,6 +52,7 @@
 
 <div class="backdrop" role="presentation" transition:fade={backdropTransition()}>
   <div class="dialog" transition:emerge role="dialog" aria-modal="true" aria-labelledby="problem-report-title">
+    <CloseButton {onClose} />
     <h2 id="problem-report-title">Report a problem</h2>
     <p>
       Describe what looks wrong, such as an odd route, a missing train or a ticket price that is
@@ -65,7 +67,6 @@
       <p class="message">{message}</p>
     {/if}
     <div class="actions">
-      <button type="button" onclick={onClose}>Close</button>
       <button type="button" class="primary" disabled={saving} onclick={save}>
         {saving ? "Saving…" : features.runsInBrowser ? "Download report" : "Save report…"}
       </button>

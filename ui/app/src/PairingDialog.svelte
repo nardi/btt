@@ -129,10 +129,6 @@
   {#if message !== null}
     <p class="error" role="alert">{message}</p>
   {/if}
-
-  {#snippet actions()}
-    <button type="button" onclick={onClose}>Close</button>
-  {/snippet}
 </Dialog>
 
 <style>

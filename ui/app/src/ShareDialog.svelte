@@ -5,6 +5,7 @@
   import { fade } from "svelte/transition";
   import { appFeatures } from "@btt/shared/app-features";
   import { commands, type SharedTrip, type SynchronizationStatus, type TripId } from "@btt/shared/bindings";
+  import CloseButton from "@btt/shared/components/CloseButton.svelte";
   import QrCode from "@btt/shared/components/QrCode.svelte";
   import { qrCodeImage, qrCodeOf } from "@btt/shared/qr";
   import { sharedLegs } from "@btt/shared/shared-legs";
@@ -154,6 +155,7 @@
 
 <div class="backdrop" role="presentation" transition:fade={backdropTransition()}>
   <div class="dialog" transition:emerge role="dialog" aria-modal="true" aria-labelledby="share-title">
+    <CloseButton {onClose} />
     <h2 id="share-title">Share this trip</h2>
     {#if synchronizationStatus !== null}
       <TripConnection {tripId} status={synchronizationStatus} {suggestedName} />
@@ -229,7 +231,6 @@
       <p class="message" role="status">{message}</p>
     {/if}
     <div class="actions">
-      <button type="button" onclick={onClose}>Close</button>
       <button type="button" disabled={saving || shared.unfinishedLegs > 0} onclick={saveFile}>
         {saving ? "Saving…" : "Save as file…"}
       </button>
