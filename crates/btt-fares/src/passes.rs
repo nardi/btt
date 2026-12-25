@@ -244,10 +244,11 @@ impl PassCatalogue {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{FareData, PASSES_TOML};
+    use crate::FareData;
 
+    /// Returns the catalogue that is compiled into the crate.
     fn catalogue() -> PassCatalogue {
-        PassCatalogue::from_toml(PASSES_TOML).unwrap()
+        FareData::bundled().unwrap().passes
     }
 
     #[test]
