@@ -12,9 +12,9 @@ use btt_timetable::{
 };
 use std::num::NonZeroU32;
 
-use crate::BuildError;
 use crate::config::FeedConfig;
 use crate::database::{WorkDatabase, sql_string};
+use crate::error::BuildError;
 use crate::load::ValidityWindow;
 use crate::resolve::ResolvedTrip;
 
@@ -23,7 +23,7 @@ use crate::resolve::ResolvedTrip;
 /// # Errors
 ///
 /// Returns an error when a query fails or the bundle builder rejects the input.
-pub fn assemble_bundle(
+pub(crate) fn assemble_bundle(
     database: &WorkDatabase,
     trips: Vec<ResolvedTrip>,
     attributions: Vec<FeedAttributionInput>,
@@ -86,7 +86,7 @@ pub fn assemble_bundle(
 /// Falls back to the license in the builder configuration when the file has no entry with a
 /// license for the feed. Without either, the license is unknown, so a gap shows up in the
 /// bundle instead of stopping the build.
-pub fn feed_attribution(
+pub(crate) fn feed_attribution(
     database: &WorkDatabase,
     feed: &FeedConfig,
     country_config: &Path,
@@ -152,4 +152,65 @@ pub fn write_station_map(database: &WorkDatabase, path: &Path) -> Result<(), Bui
         sql_string(&path.display().to_string().replace('\\', "/"))
     ))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    //! Demonstrations for assembling the bundle and reading the license of a feed.
+
+    use btt_timetable::LoadedTimetableBundle;
+
+    use crate::assemble::{assemble_bundle, feed_attribution, write_station_map};
+    use crate::feed_testing::{FixtureFeed, create_feed_database};
+    use crate::resolve::resolve_trips;
+
+    /// The stations, footpaths and trips of a matched feed form a bundle.
+    #[test]
+    fn assembles_a_bundle_from_a_matched_feed() {
+        let fixture = FixtureFeed::write("assemble");
+        let database = fixture.match_database();
+        let window = fixture.window();
+        let trips = resolve_trips(
+            &database,
+            &[fixture.feed()],
+            &fixture.config.night_train_categories,
+            window,
+        )
+        .unwrap();
+        let attribution = feed_attribution(&database, fixture.feed(), &fixture.country_config_path);
+        assert_eq!(attribution.license, "CC-BY-4.0");
+        assert_eq!(attribution.url, "https://example.org/license");
+
+        let bundle = assemble_bundle(&database, trips, vec![attribution], window, 1).unwrap();
+        let loaded = LoadedTimetableBundle::from_bundle(&bundle).unwrap();
+        assert_eq!((loaded.station_count(), loaded.trip_count()), (4, 2));
+    }
+
+    /// The station map lists the bundle station of each feed stop.
+    #[test]
+    fn writes_the_bundle_station_of_each_stop() {
+        let fixture = FixtureFeed::write("station-map");
+        let database = fixture.match_database();
+        let path = fixture.directory.join("station-map.csv");
+        write_station_map(&database, &path).unwrap();
+        let map = std::fs::read_to_string(&path).unwrap();
+        let lines: Vec<&str> = map.lines().collect();
+        assert_eq!(lines[0], "feed,stop_id,bundle_station");
+        assert_eq!(lines.len(), 5);
+        assert!(lines[1].starts_with("at_Rail,frankfurt,"));
+    }
+
+    /// A feed without any listed license has an unknown license.
+    ///
+    /// The gap then shows in the bundle, and the build continues.
+    #[test]
+    fn a_feed_without_a_license_has_an_unknown_one() {
+        let fixture = FixtureFeed::write("unknown-license");
+        let database = create_feed_database(&fixture.directory);
+        let country_config = fixture.directory.join("empty.json");
+        std::fs::write(&country_config, r#"{"sources": []}"#).unwrap();
+        let attribution = feed_attribution(&database, fixture.feed(), &country_config);
+        assert_eq!(attribution.license, "unknown");
+        assert_eq!(attribution.url, "");
+    }
 }

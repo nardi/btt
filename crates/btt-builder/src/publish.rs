@@ -10,7 +10,7 @@ use btt_timetable::format::BUNDLE_FORMAT_VERSION;
 use btt_timetable::manifest::{MINIMUM_APP_VERSION, ManifestEntry, last_valid_day};
 use sha2::{Digest, Sha256};
 
-use crate::BuildError;
+use crate::error::BuildError;
 
 /// Compression level of the download. The app only decompresses, which costs the same at every
 /// level, so the build pays for the smallest file.
@@ -77,7 +77,7 @@ pub fn write_published_files(
 }
 
 /// Compresses a file with zstd, on as many threads as the machine has.
-fn compress(source: &Path, destination: &Path) -> io::Result<()> {
+pub(crate) fn compress(source: &Path, destination: &Path) -> io::Result<()> {
     let mut input = BufReader::new(File::open(source)?);
     let mut encoder = zstd::stream::Encoder::new(
         BufWriter::new(File::create(destination)?),
@@ -91,7 +91,7 @@ fn compress(source: &Path, destination: &Path) -> io::Result<()> {
 }
 
 /// Returns the SHA-256 of a file as lowercase hexadecimal.
-fn sha256_hex(path: &Path) -> io::Result<String> {
+pub(crate) fn sha256_hex(path: &Path) -> io::Result<String> {
     let mut hasher = Sha256::new();
     let mut file = File::open(path)?;
     let mut buffer = vec![0; 1 << 20];
@@ -114,12 +114,38 @@ fn sha256_hex(path: &Path) -> io::Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    //! Demonstrations for the files of a bundle release.
 
+    use std::fs::File;
+
+    use btt_timetable::LoadedTimetableBundle;
+
+    use crate::feed_testing::{FixtureFeed, create_temporary_directory};
+    use crate::publish::{PublishedFiles, compress, sha256_hex, write_published_files};
+
+    /// A release has the compressed bundle, its checksum and its manifest entry.
+    #[test]
+    fn writes_the_files_of_a_release() {
+        let fixture = FixtureFeed::write("publish");
+        let (_database, outcome) = fixture.build();
+        let bundle_path = fixture.directory.join("timetable-7.bundle");
+        LoadedTimetableBundle::write_bundle(&outcome.bundle, &bundle_path).unwrap();
+        let bundle = LoadedTimetableBundle::open(&bundle_path).unwrap();
+
+        let published: PublishedFiles =
+            write_published_files(&bundle_path, &bundle, "https://example.org/releases/").unwrap();
+
+        let checksum = std::fs::read_to_string(&published.checksum).unwrap();
+        assert!(checksum.ends_with("  timetable-7.bundle.zst\n"));
+        let entry = std::fs::read_to_string(&published.manifest_entry).unwrap();
+        assert!(entry.contains("https://example.org/releases/timetable-7/timetable-7.bundle.zst"));
+        assert!(published.compressed_bundle.exists());
+    }
+
+    /// A compressed file decompresses to the original, and the checksum is SHA-256.
     #[test]
     fn a_compressed_file_decompresses_to_the_original_and_has_a_known_checksum() {
-        let directory = std::env::temp_dir().join(format!("btt-publish-{}", std::process::id()));
-        std::fs::create_dir_all(&directory).unwrap();
+        let directory = create_temporary_directory("compression");
         let source = directory.join("source.bin");
         let compressed = directory.join("source.bin.zst");
         let contents: Vec<u8> = (0..100_000_u32)

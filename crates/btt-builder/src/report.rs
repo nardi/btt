@@ -10,11 +10,11 @@ use btt_timetable::format::{
     ArchivedServiceDayBitset, ArchivedStopEventTimes,
 };
 
-use crate::BuildError;
 use crate::config::FeedConfig;
 use crate::database::{WorkDatabase, sql_string};
 use crate::dedup::MergeCounts;
 use crate::download::CachedReuse;
+use crate::error::BuildError;
 use crate::layout_pages::LayoutPageReport;
 
 /// Most uncertain station matches the report lists.
@@ -121,7 +121,7 @@ fn layout_pages_section(report: &LayoutPageReport) -> String {
 
 /// Lists the downloads that came from the cache, so a stale feed shows in the report. The
 /// section is empty when every download is up to date.
-fn cached_reuses_section(cached_reuses: &[CachedReuse]) -> String {
+pub(crate) fn cached_reuses_section(cached_reuses: &[CachedReuse]) -> String {
     if cached_reuses.is_empty() {
         return String::new();
     }
@@ -343,8 +343,46 @@ fn to_statistic(count: usize) -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    //! Demonstrations for the build report.
 
+    use crate::download::CachedReuse;
+    use crate::feed_testing::FixtureFeed;
+    use crate::report::{BuildStatistic, ReportSections, cached_reuses_section, write_report};
+
+    /// A build writes its report and its statistics next to the bundle.
+    #[test]
+    fn writes_the_report_of_a_build() {
+        let fixture = FixtureFeed::write("report");
+        let (database, outcome) = fixture.build();
+        let sections = ReportSections {
+            cached_reuses: &[],
+            layout_pages: None,
+        };
+        let statistics = write_report(
+            &database,
+            &[fixture.feed()],
+            &outcome.merge_counts,
+            &outcome.bundle,
+            1234,
+            &sections,
+            &fixture.directory,
+        )
+        .unwrap();
+
+        assert!(statistics.contains(&BuildStatistic {
+            scope: "bundle".to_owned(),
+            statistic: "trips".to_owned(),
+            value: 2,
+        }));
+        let report = std::fs::read_to_string(fixture.directory.join("report.md")).unwrap();
+        assert!(report.contains("| bundle | file bytes | 1234 |"));
+        assert!(!report.contains("## Stale downloads"));
+        assert!(fixture.directory.join("build_statistics.parquet").exists());
+    }
+
+    /// The report lists each download that came from the cache.
+    ///
+    /// Without such a download, the report has no section for them.
     #[test]
     fn the_stale_downloads_section_lists_each_file_and_vanishes_without_any() {
         assert_eq!(cached_reuses_section(&[]), "");

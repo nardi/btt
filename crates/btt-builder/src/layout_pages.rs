@@ -702,8 +702,15 @@ pub fn attach_layout_pages(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    //! Demonstrations for linking train labels to vagonWEB pages.
 
+    use crate::feed_testing::FixtureFeed;
+    use crate::layout_pages::{
+        CategoryMatches, LayoutPageReport, LayoutRules, TrainDictionary, TrainPage,
+        VAGONWEB_TRAIN_SITEMAP_URLS, attach_layout_pages, parse_sitemap,
+    };
+
+    /// A sitemap with five train pages and entries that are not train pages.
     const SITEMAP: &str = r"<?xml version='1.0' encoding='UTF-8'?>
 <urlset>
   <url><loc>https://www.vagonweb.cz/razeni/</loc><lastmod>2026-10-04</lastmod></url>
@@ -715,6 +722,7 @@ mod tests {
   <url><loc>https://www.vagonweb.cz/razeni/vlak.php?zeme=DB&amp;kategorie=EC&amp;cislo=8&amp;rok=2026</loc></url>
 </urlset>";
 
+    /// Rules for three operators, with the categories that can match the page of another one.
     const RULES: &str = r#"
 approximate_categories = ["EC", "RJ"]
 
@@ -737,24 +745,56 @@ agency = '^Schweizerische'
 operator = "SBB"
 "#;
 
-    fn page_of(category: &str, number: &str, agency: &str) -> Option<LayoutPageMatch> {
-        let index = TrainDictionary::new(parse_sitemap(SITEMAP));
-        LayoutRules::parse(RULES)
-            .unwrap()
-            .find_page(&index, category, number, agency)
+    /// Each train label of a bundle gets the best page that the dictionary has.
+    #[test]
+    fn links_the_labels_of_a_bundle() {
+        let fixture = FixtureFeed::write("layout-pages");
+        let (_database, mut outcome) = fixture.build();
+        let rules = LayoutRules::parse("[[rule]]\nagency = '^ÖBB'\noperator = \"ÖBB\"\n").unwrap();
+        let index = TrainDictionary::new([TrainPage {
+            operator: "ÖBB".into(),
+            category: "NJ".into(),
+            number: "421".into(),
+            year: 2026,
+        }]);
+
+        let report: LayoutPageReport = attach_layout_pages(&mut outcome.bundle, &rules, &index);
+
+        assert_eq!(report.known_trains, 1);
+        // The night train has its own page. The regional train gets the list of its operator.
+        assert_eq!(
+            report.categories,
+            [
+                CategoryMatches {
+                    category: "NJ".to_owned(),
+                    labels: 1,
+                    train: 1,
+                    ..CategoryMatches::default()
+                },
+                CategoryMatches {
+                    category: "RB".to_owned(),
+                    labels: 1,
+                    operator_list: 1,
+                    ..CategoryMatches::default()
+                },
+            ]
+        );
+        assert_eq!(outcome.bundle.layout_pages.len(), report.pages);
     }
 
-    fn summary(page: Option<LayoutPageMatch>) -> Option<(LayoutPageKind, String, String, String)> {
-        page.map(|page| {
-            (
-                page.kind,
-                page.operator.to_string(),
-                page.category.to_string(),
-                page.number.to_string(),
-            )
-        })
+    /// The dictionary is made from sitemaps of the site, and only train pages count.
+    #[test]
+    fn reads_train_pages_from_the_sitemaps() {
+        assert!(
+            VAGONWEB_TRAIN_SITEMAP_URLS
+                .iter()
+                .all(|url| url.starts_with("https://www.vagonweb.cz/"))
+        );
+        let trains = parse_sitemap(SITEMAP);
+        assert_eq!(trains.len(), 5);
     }
 
+    /// A sitemap entry gives the operator, category, number and year of a train.
     #[test]
     fn reads_train_pages_and_skips_other_entries() {
         let trains = parse_sitemap(SITEMAP);
@@ -774,153 +814,204 @@ operator = "SBB"
         assert_eq!(trains[0].year, 2026);
     }
 
-    #[test]
-    fn matches_the_train_itself_without_regard_to_case_and_leading_zeros() {
-        let page = page_of("ice", "0071", "DB Fernverkehr AG");
-        assert_eq!(
-            summary(page),
-            Some((
-                LayoutPageKind::Train,
-                "DB".into(),
-                "ICE".into(),
-                "71".into()
-            ))
-        );
-    }
+    /// The page for a train label.
+    mod pages {
+        use btt_timetable::format::LayoutPageKind;
 
-    #[test]
-    fn looks_for_the_renamed_category_of_a_rule() {
-        // The site has no page for the renamed category "SB", so the list of the operator comes.
-        let page = page_of("S", "1", "OEBB Personenverkehr AG");
-        assert_eq!(
-            summary(page),
-            Some((
-                LayoutPageKind::OperatorList,
-                "ÖBB".into(),
-                String::new(),
-                String::new()
-            ))
-        );
-    }
+        use crate::layout_pages::tests::{RULES, SITEMAP};
+        use crate::layout_pages::{LayoutPageMatch, LayoutRules, TrainDictionary, parse_sitemap};
 
-    #[test]
-    fn matches_a_joined_train_under_the_number_without_its_leading_digit() {
-        let page = page_of("NJ", "40421", "OEBB Personenverkehr AG");
-        assert_eq!(
-            summary(page),
-            Some((
-                LayoutPageKind::Train,
-                "ÖBB".into(),
-                "NJ".into(),
-                "421".into()
-            ))
-        );
-    }
+        /// Returns the page that the fixture rules find for a train label.
+        fn page_of(category: &str, number: &str, agency: &str) -> Option<LayoutPageMatch> {
+            let index = TrainDictionary::new(parse_sitemap(SITEMAP));
+            LayoutRules::parse(RULES)
+                .unwrap()
+                .find_page(&index, category, number, agency)
+        }
 
-    #[test]
-    fn matches_another_operators_page_for_a_listed_category() {
-        let page = page_of("EC", "8", "Schweizerische Bundesbahnen SBB");
-        assert_eq!(
-            summary(page),
-            Some((
-                LayoutPageKind::ApproximateTrain,
-                "DB".into(),
-                "EC".into(),
-                "8".into()
-            ))
-        );
-    }
-
-    #[test]
-    fn leaves_another_operators_page_unmatched_for_other_categories() {
-        let page = page_of("RE", "4001", "Schweizerische Bundesbahnen SBB");
-        assert_eq!(page, None);
-    }
-
-    #[test]
-    fn falls_back_to_the_list_of_the_category_then_of_the_operator() {
-        assert_eq!(
-            summary(page_of("ICE", "999", "DB Fernverkehr AG")),
-            Some((
-                LayoutPageKind::CategoryList,
-                "DB".into(),
-                "ICE".into(),
-                String::new()
-            ))
-        );
-        assert_eq!(
-            summary(page_of("IC", "999", "DB Fernverkehr AG")),
-            Some((
-                LayoutPageKind::OperatorList,
-                "DB".into(),
-                String::new(),
-                String::new()
-            ))
-        );
-    }
-
-    #[test]
-    fn gives_no_page_to_an_agency_without_a_rule() {
-        assert_eq!(page_of("ICE", "71", "Unknown Railways"), None);
-    }
-
-    /// Returns the trains of a dictionary as sorted tuples.
-    fn sorted_trains(dictionary: &TrainDictionary) -> Vec<(String, String, String, u16)> {
-        let mut trains: Vec<_> = dictionary
-            .trains()
-            .map(|(operator, category, number, year)| {
-                (operator.into(), category.into(), number.into(), year)
+        /// Returns the kind and the names of a page.
+        fn summary(
+            page: Option<LayoutPageMatch>,
+        ) -> Option<(LayoutPageKind, String, String, String)> {
+            page.map(|page| {
+                (
+                    page.kind,
+                    page.operator.to_string(),
+                    page.category.to_string(),
+                    page.number.to_string(),
+                )
             })
-            .collect();
-        trains.sort();
-        trains
+        }
+
+        /// A train matches its own page without regard to case and leading zeros.
+        #[test]
+        fn matches_the_train_itself_without_regard_to_case_and_leading_zeros() {
+            let page = page_of("ice", "0071", "DB Fernverkehr AG");
+            assert_eq!(
+                summary(page),
+                Some((
+                    LayoutPageKind::Train,
+                    "DB".into(),
+                    "ICE".into(),
+                    "71".into()
+                ))
+            );
+        }
+
+        /// A joined train matches under its number without the leading digit.
+        #[test]
+        fn matches_a_joined_train_under_the_number_without_its_leading_digit() {
+            let page = page_of("NJ", "40421", "OEBB Personenverkehr AG");
+            assert_eq!(
+                summary(page),
+                Some((
+                    LayoutPageKind::Train,
+                    "ÖBB".into(),
+                    "NJ".into(),
+                    "421".into()
+                ))
+            );
+        }
+
+        /// A listed category can match the page of the train of another operator.
+        #[test]
+        fn matches_another_operators_page_for_a_listed_category() {
+            let page = page_of("EC", "8", "Schweizerische Bundesbahnen SBB");
+            assert_eq!(
+                summary(page),
+                Some((
+                    LayoutPageKind::ApproximateTrain,
+                    "DB".into(),
+                    "EC".into(),
+                    "8".into()
+                ))
+            );
+        }
+
+        /// A train without a page gets the list of its category or of its operator.
+        #[test]
+        fn falls_back_to_the_list_of_the_category_then_of_the_operator() {
+            assert_eq!(
+                summary(page_of("ICE", "999", "DB Fernverkehr AG")),
+                Some((
+                    LayoutPageKind::CategoryList,
+                    "DB".into(),
+                    "ICE".into(),
+                    String::new()
+                ))
+            );
+            assert_eq!(
+                summary(page_of("IC", "999", "DB Fernverkehr AG")),
+                Some((
+                    LayoutPageKind::OperatorList,
+                    "DB".into(),
+                    String::new(),
+                    String::new()
+                ))
+            );
+        }
+
+        /// A rule can rename the category that the site uses.
+        #[test]
+        fn looks_for_the_renamed_category_of_a_rule() {
+            // The site has no page for the renamed category "SB", so the list of the operator comes.
+            let page = page_of("S", "1", "OEBB Personenverkehr AG");
+            assert_eq!(
+                summary(page),
+                Some((
+                    LayoutPageKind::OperatorList,
+                    "ÖBB".into(),
+                    String::new(),
+                    String::new()
+                ))
+            );
+        }
+
+        /// Other categories do not match the page of another operator.
+        #[test]
+        fn leaves_another_operators_page_unmatched_for_other_categories() {
+            let page = page_of("RE", "4001", "Schweizerische Bundesbahnen SBB");
+            assert_eq!(page, None);
+        }
+
+        /// An agency without a rule gets no page.
+        #[test]
+        fn gives_no_page_to_an_agency_without_a_rule() {
+            assert_eq!(page_of("ICE", "71", "Unknown Railways"), None);
+        }
     }
 
-    #[test]
-    fn writes_consecutive_numbers_as_ranges() {
-        let dictionary = TrainDictionary::new(
-            ["8", "9", "10", "12", "Bavorský expres", "7000"].map(|number| TrainPage {
-                operator: "ČD".into(),
-                category: "Ex".into(),
-                number: number.into(),
-                year: 2026,
-            }),
-        );
-        let text = dictionary.to_text();
-        assert!(text.ends_with("ČD\tEx\t2026\t8-10\t12\t7000\tBavorský expres\n"));
-    }
+    /// The dictionary of known train pages.
+    mod dictionary {
+        use std::path::Path;
 
-    #[test]
-    fn reads_back_the_dictionary_it_wrote() {
-        let original = TrainDictionary::new(parse_sitemap(SITEMAP));
-        let copy = TrainDictionary::from_text(&original.to_text()).unwrap();
-        assert_eq!(sorted_trains(&copy), sorted_trains(&original));
-    }
+        use crate::config::ConfigError;
+        use crate::layout_pages::tests::SITEMAP;
+        use crate::layout_pages::{LayoutRules, TrainDictionary, TrainPage, parse_sitemap};
 
-    #[test]
-    fn reports_the_line_of_a_malformed_dictionary() {
-        let result = TrainDictionary::from_text("# Header\nDB\tICE\n");
-        assert!(matches!(
-            result,
-            Err(ConfigError::TrainDictionary { line: 2, .. })
-        ));
-        let result = TrainDictionary::from_text("DB\tICE\t2026\t1-9999999\n");
-        assert!(matches!(
-            result,
-            Err(ConfigError::TrainDictionary { line: 1, .. })
-        ));
-    }
+        /// Returns the trains of a dictionary as sorted tuples.
+        fn sorted_trains(dictionary: &TrainDictionary) -> Vec<(String, String, String, u16)> {
+            let mut trains: Vec<_> = dictionary
+                .trains()
+                .map(|(operator, category, number, year)| {
+                    (operator.into(), category.into(), number.into(), year)
+                })
+                .collect();
+            trains.sort();
+            trains
+        }
 
-    #[test]
-    fn reads_the_dictionary_file_of_the_repository() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/vagonweb-trains.txt");
-        let dictionary = TrainDictionary::read(&path).unwrap();
-        assert!(dictionary.train_count() > 10_000);
-    }
+        /// The text of a dictionary reads back as the same dictionary.
+        #[test]
+        fn reads_back_the_dictionary_it_wrote() {
+            let original = TrainDictionary::new(parse_sitemap(SITEMAP));
+            let copy = TrainDictionary::from_text(&original.to_text()).unwrap();
+            assert_eq!(sorted_trains(&copy), sorted_trains(&original));
+        }
 
-    #[test]
-    fn rejects_a_rule_with_a_broken_pattern() {
-        let result = LayoutRules::parse("[[rule]]\nagency = '('\noperator = \"DB\"\n");
-        assert!(matches!(result, Err(ConfigError::LayoutRulePattern { .. })));
+        /// Consecutive numbers are written as ranges, to keep the file small.
+        #[test]
+        fn writes_consecutive_numbers_as_ranges() {
+            let dictionary = TrainDictionary::new(
+                ["8", "9", "10", "12", "Bavorský expres", "7000"].map(|number| TrainPage {
+                    operator: "ČD".into(),
+                    category: "Ex".into(),
+                    number: number.into(),
+                    year: 2026,
+                }),
+            );
+            let text = dictionary.to_text();
+            assert!(text.ends_with("ČD\tEx\t2026\t8-10\t12\t7000\tBavorský expres\n"));
+        }
+
+        /// The dictionary file of the repository can be read.
+        #[test]
+        fn reads_the_dictionary_file_of_the_repository() {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/vagonweb-trains.txt");
+            let dictionary = TrainDictionary::read(&path).unwrap();
+            assert!(dictionary.train_count() > 10_000);
+        }
+
+        /// A malformed dictionary reports the line of the mistake.
+        #[test]
+        fn reports_the_line_of_a_malformed_dictionary() {
+            let result = TrainDictionary::from_text("# Header\nDB\tICE\n");
+            assert!(matches!(
+                result,
+                Err(ConfigError::TrainDictionary { line: 2, .. })
+            ));
+            let result = TrainDictionary::from_text("DB\tICE\t2026\t1-9999999\n");
+            assert!(matches!(
+                result,
+                Err(ConfigError::TrainDictionary { line: 1, .. })
+            ));
+        }
+
+        /// A rule with a broken pattern is rejected.
+        #[test]
+        fn rejects_a_rule_with_a_broken_pattern() {
+            let result = LayoutRules::parse("[[rule]]\nagency = '('\noperator = \"DB\"\n");
+            assert!(matches!(result, Err(ConfigError::LayoutRulePattern { .. })));
+        }
     }
 }

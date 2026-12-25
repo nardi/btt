@@ -223,9 +223,10 @@ struct BuilderConfigFile {
     feed: Vec<FeedConfigFile>,
 }
 
+/// One `[[feed]]` table of the configuration file.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct FeedConfigFile {
+pub(crate) struct FeedConfigFile {
     mirror_name: String,
     station_key_pattern: Option<String>,
     station_key_namespace: Option<String>,
@@ -397,13 +398,38 @@ fn read_text(path: &Path) -> Result<String, ConfigError> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    //! Demonstrations for reading the configuration.
 
+    use crate::config::{
+        BuilderConfig, ConfigError, FeedConfig, FeedConfigFile, FeedFormat, FeedStationCodeScheme,
+        StationKeyRule, TrainLabelField, TrainLabelRule,
+    };
+    use crate::feed_testing::FixtureFeed;
+
+    /// Reads one feed table of the configuration.
     fn feed(toml_text: &str) -> Result<FeedConfig, ConfigError> {
         let file: FeedConfigFile = toml::from_str(toml_text).unwrap();
         FeedConfig::try_from(file)
     }
 
+    /// The builder reads its feeds and the stopword list from two files.
+    #[test]
+    fn reads_the_configuration_and_the_stopwords() {
+        let fixture = FixtureFeed::write("configuration");
+        let config = BuilderConfig::read(&fixture.config_path, &fixture.stopwords_path).unwrap();
+        assert_eq!(config.validity_window_days, 3);
+        assert_eq!(config.night_train_categories, ["NJ"]);
+        assert_eq!(config.station_name_stopwords, ["hbf"]);
+        let feed = &config.feeds[0];
+        assert_eq!(feed.format, FeedFormat::Gtfs);
+        let rule: &TrainLabelRule = &feed.train_label;
+        assert_eq!(rule.field, TrainLabelField::TripShortName);
+        assert_eq!(rule.category_field, TrainLabelField::RouteShortName);
+    }
+
+    /// A station key pattern replaces the parent station of a stop.
+    ///
+    /// Stop IDs in the DHID style need it, because their platforms often have no parent.
     #[test]
     fn reads_a_feed_with_a_station_key_pattern() {
         let feed = feed(
@@ -422,6 +448,27 @@ mod tests {
         assert_eq!(feed.station_code, FeedStationCodeScheme::NoStationCodes);
     }
 
+    /// A feed can replace how its station codes are read from stop IDs.
+    #[test]
+    fn reads_a_station_code_pattern_with_a_prefix() {
+        let feed = feed(
+            r#"
+            mirror_name = "cz_CZPTT"
+            station_code = "uic_in_stop_id"
+            station_code_pattern = '^czptt:stop:CZ:(\d{5})'
+            station_code_prefix = "54"
+            [train_label]
+            field = "trip_short_name"
+            pattern = '^(?<number>\d+)$'
+            category_field = "route_short_name"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(feed.station_code, FeedStationCodeScheme::UicInStopId);
+        assert_eq!(feed.station_code_prefix, "54");
+    }
+
+    /// A feed can name its license and where the license is published.
     #[test]
     fn reads_a_license_for_a_feed() {
         let feed = feed(
@@ -443,6 +490,7 @@ mod tests {
         );
     }
 
+    /// A train label pattern without a `number` group is rejected.
     #[test]
     fn rejects_a_label_pattern_without_number_group() {
         let result = feed(
@@ -457,25 +505,7 @@ mod tests {
         assert!(matches!(result, Err(ConfigError::MissingNumberGroup(_))));
     }
 
-    #[test]
-    fn reads_a_station_code_pattern_with_a_prefix() {
-        let feed = feed(
-            r#"
-            mirror_name = "cz_CZPTT"
-            station_code = "uic_in_stop_id"
-            station_code_pattern = '^czptt:stop:CZ:(\d{5})'
-            station_code_prefix = "54"
-            [train_label]
-            field = "trip_short_name"
-            pattern = '^(?<number>\d+)$'
-            category_field = "route_short_name"
-            "#,
-        )
-        .unwrap();
-        assert_eq!(feed.station_code, FeedStationCodeScheme::UicInStopId);
-        assert_eq!(feed.station_code_prefix, "54");
-    }
-
+    /// A station code pattern without a capture group is rejected.
     #[test]
     fn rejects_a_station_code_pattern_without_one_group() {
         let result = feed(

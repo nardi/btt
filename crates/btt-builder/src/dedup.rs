@@ -21,14 +21,9 @@ const MINIMUM_SHARED_STATIONS: usize = 2;
 /// configuration with the smaller one first.
 pub type MergeCounts = FxHashMap<(usize, usize), usize>;
 
-/// Largest distance between two stations that copies of a train may use for the same stop, the
-/// distance nigiri uses for this check. Feeds can place one station a few hundred meters apart,
-/// for example at the building in one feed and at a platform in the other.
-pub const SAME_STOP_RADIUS_METERS: f64 = 600.0;
-
-/// Pairs of distinct stations within `SAME_STOP_RADIUS_METERS`, in both directions.
+/// Pairs of distinct stations close enough to be the same stop of a train, in both directions.
 #[derive(Debug, Default)]
-pub struct NearbyStationPairs(pub FxHashSet<(BundleStationIndex, BundleStationIndex)>);
+pub(crate) struct NearbyStationPairs(pub FxHashSet<(BundleStationIndex, BundleStationIndex)>);
 
 impl NearbyStationPairs {
     /// Returns whether two stations can stand for the same stop of a train.
@@ -47,7 +42,7 @@ struct DuplicateMatch {
 
 /// Merges copies of the same train and returns the remaining trips with merge counts. Two
 /// copies share a stop when they use the same station or two stations in `nearby`.
-pub fn merge_duplicate_trips(
+pub(crate) fn merge_duplicate_trips(
     trips: Vec<ResolvedTrip>,
     nearby: &NearbyStationPairs,
 ) -> (Vec<ResolvedTrip>, MergeCounts) {
@@ -327,7 +322,7 @@ pub(crate) fn train_number_key(train_number: &str) -> &str {
 /// shared day, and they stop at one station within `BERTH_LINK_TOLERANCE_MINUTES` of each
 /// other. The whole trip gets the label, including days the other copy doesn't run on,
 /// because a train with berths on one day has them on the others too.
-pub fn link_berths(trips: &mut [ResolvedTrip], nearby: &NearbyStationPairs) -> usize {
+pub(crate) fn link_berths(trips: &mut [ResolvedTrip], nearby: &NearbyStationPairs) -> usize {
     let mut positions_by_key: FxHashMap<&str, Vec<usize>> = FxHashMap::default();
     for (position, trip) in trips.iter().enumerate() {
         if !trip.train_number.is_empty() {
@@ -410,7 +405,10 @@ const LONGEST_CONTINUATION_WAIT_MINUTES: i32 = 60;
 /// A train in three parts, such as DB's EC 81 to Kufstein, ÖBB's on to Brennero and
 /// Trenitalia's on to Venezia, needs a second pass that joins the joined parts again. The
 /// passes stop when one joins nothing, or after `MAXIMUM_JOIN_PASSES`.
-pub fn join_continuations(trips: &mut Vec<ResolvedTrip>, nearby: &NearbyStationPairs) -> usize {
+pub(crate) fn join_continuations(
+    trips: &mut Vec<ResolvedTrip>,
+    nearby: &NearbyStationPairs,
+) -> usize {
     let mut joined = 0;
     for _ in 0..MAXIMUM_JOIN_PASSES {
         let joined_in_pass = join_continuations_once(trips, nearby);
@@ -551,10 +549,16 @@ fn ordered_pair(left: usize, right: usize) -> (usize, usize) {
 
 #[cfg(test)]
 mod tests {
-    use btt_timetable::{TrainLabelInput, TripInput};
+    //! Demonstrations for merging, linking and joining the trips of a train.
 
-    use super::*;
+    use btt_timetable::{
+        BundleStationIndex, ServiceDayBitset, TrainLabelInput, TripInput, TripStopInput,
+    };
 
+    use crate::dedup::{MergeCounts, NearbyStationPairs, merge_duplicate_trips};
+    use crate::resolve::ResolvedTrip;
+
+    /// Returns a stop with times in minutes since the UTC service date.
     fn stop(station: u32, arrival: u16, departure: u16) -> TripStopInput {
         TripStopInput {
             station: BundleStationIndex(station),
@@ -565,6 +569,7 @@ mod tests {
         }
     }
 
+    /// Returns the service days with the given day numbers.
     fn days(days: &[u16]) -> ServiceDayBitset {
         let mut bitset = ServiceDayBitset::default();
         for &day in days {
@@ -573,6 +578,7 @@ mod tests {
         bitset
     }
 
+    /// Returns RJX 65 as a feed has it.
     fn trip(
         feed_index: usize,
         stops: Vec<TripStopInput>,
@@ -594,6 +600,7 @@ mod tests {
         }
     }
 
+    /// Two copies of a train merge, and the merged trip has the stops of both.
     #[test]
     fn copies_merge_and_extend_the_longer_trip() {
         // Feed 0 runs Munich (0), Salzburg (1), Linz (2), Vienna (3). Feed 1 only covers
@@ -615,7 +622,7 @@ mod tests {
         );
         let (trips, counts) =
             merge_duplicate_trips(vec![full, partial], &NearbyStationPairs::default());
-        assert_eq!(counts.get(&(0, 1)), Some(&1));
+        assert_eq!(counts, MergeCounts::from_iter([((0, 1), 1)]));
         let merged = trips
             .iter()
             .find(|trip| trip.trip.stops.len() == 5)
@@ -633,20 +640,7 @@ mod tests {
         );
     }
 
-    #[test]
-    fn different_trains_with_the_same_number_stay_apart() {
-        let morning = trip(0, vec![stop(0, 600, 600), stop(1, 690, 690)], days(&[0]));
-        let evening = trip(
-            1,
-            vec![stop(0, 1200, 1200), stop(1, 1290, 1290)],
-            days(&[0]),
-        );
-        let (trips, counts) =
-            merge_duplicate_trips(vec![morning, evening], &NearbyStationPairs::default());
-        assert_eq!(trips.len(), 2);
-        assert!(counts.is_empty());
-    }
-
+    /// Copies can use different stations for one stop, when the stations are close.
     #[test]
     fn copies_at_nearby_stations_merge_and_extend() {
         // Feed 1 uses station 11 for Salzburg and 12 for Vienna, each close to feed 0's.
@@ -682,35 +676,7 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_copy_that_knows_about_berths_gives_its_label() {
-        // The longer copy files the train as an Intercity, the shorter one as a Nightjet.
-        let intercity = trip(
-            0,
-            vec![stop(0, 600, 600), stop(1, 690, 692), stop(3, 840, 845)],
-            days(&[0]),
-        );
-        let mut nightjet = trip(1, vec![stop(0, 600, 600), stop(1, 690, 692)], days(&[0]));
-        nightjet.trip.train_label.category = "NJ".into();
-        nightjet.trip.train_label.offers_berths = true;
-        let (trips, _) =
-            merge_duplicate_trips(vec![intercity, nightjet], &NearbyStationPairs::default());
-        assert_eq!(trips.len(), 1);
-        assert_eq!(trips[0].trip.stops.len(), 3);
-        assert_eq!(trips[0].trip.train_label.category, "NJ");
-        assert!(trips[0].trip.train_label.offers_berths);
-    }
-
-    #[test]
-    fn copies_at_distant_stations_stay_apart() {
-        let first = trip(0, vec![stop(1, 690, 692), stop(3, 840, 845)], days(&[0]));
-        let second = trip(1, vec![stop(11, 690, 692), stop(12, 840, 845)], days(&[0]));
-        let (trips, counts) =
-            merge_duplicate_trips(vec![first, second], &NearbyStationPairs::default());
-        assert_eq!(trips.len(), 2);
-        assert!(counts.is_empty());
-    }
-
+    /// Copies that start on different UTC dates merge.
     #[test]
     fn copies_on_adjacent_utc_dates_merge() {
         // Feed 1 starts the train after midnight UTC, so its service date is a day later.
@@ -743,141 +709,207 @@ mod tests {
         assert_eq!(merged.trip.service_days, days(&[3]));
     }
 
+    /// The merged trip takes the label of the copy that knows about berths.
     #[test]
-    fn codeshare_prefixes_are_dropped_from_the_key() {
-        assert_eq!(train_number_key("40421"), "421");
-        assert_eq!(train_number_key("60470"), "470");
-        assert_eq!(train_number_key("12345"), "12345");
-        assert_eq!(train_number_key("4211"), "4211");
-        assert_eq!(train_number_key("40000"), "40000");
-    }
-
-    #[test]
-    fn a_split_night_train_passes_its_berths_on() {
-        // SBB runs the Nightjet from Zürich (0) to Singen (1). DB continues it from Singen to
-        // Hamburg (2) as an IC with another number and without berths.
-        let mut swiss_part = trip(
+    fn a_copy_that_knows_about_berths_gives_its_label() {
+        // The longer copy files the train as an Intercity, the shorter one as a Nightjet.
+        let intercity = trip(
             0,
-            vec![stop(0, 1140, 1140), stop(1, 1207, 1207)],
-            days(&[3]),
+            vec![stop(0, 600, 600), stop(1, 690, 692), stop(3, 840, 845)],
+            days(&[0]),
         );
-        swiss_part.train_number = "470".into();
-        swiss_part.trip.train_label.category = "NJ".into();
-        swiss_part.trip.train_label.number = "470".into();
-        swiss_part.trip.train_label.offers_berths = true;
-        let mut german_part = trip(
-            1,
-            vec![stop(1, 1210, 1240), stop(2, 1880, 1880)],
-            days(&[3]),
-        );
-        german_part.train_number = "60470".into();
-        german_part.trip.train_label.category = "IC".into();
-        german_part.trip.train_label.number = "60470".into();
-        // Another IC at Singen at the same time, with an unrelated number, stays as it is.
-        let other = trip(
-            1,
-            vec![stop(1, 1205, 1215), stop(2, 1900, 1900)],
-            days(&[3]),
-        );
-
-        let mut trips = vec![swiss_part, german_part, other];
-        assert_eq!(link_berths(&mut trips, &NearbyStationPairs::default()), 1);
-        assert!(trips[1].trip.train_label.offers_berths);
-        assert_eq!(trips[1].trip.train_label.number, "470");
-        assert!(!trips[2].trip.train_label.offers_berths);
+        let mut nightjet = trip(1, vec![stop(0, 600, 600), stop(1, 690, 692)], days(&[0]));
+        nightjet.trip.train_label.category = "NJ".into();
+        nightjet.trip.train_label.offers_berths = true;
+        let (trips, _) =
+            merge_duplicate_trips(vec![intercity, nightjet], &NearbyStationPairs::default());
+        assert_eq!(trips.len(), 1);
+        assert_eq!(trips[0].trip.stops.len(), 3);
+        assert_eq!(trips[0].trip.train_label.category, "NJ");
+        assert!(trips[0].trip.train_label.offers_berths);
     }
 
+    /// Trains with one number at different times stay apart.
     #[test]
-    fn a_trip_takes_the_label_of_its_own_portion() {
-        // Nightjet 421 and 40421 run coupled from Amsterdam (0) to Köln (1). A copy of 40421
-        // without berths touches both at Köln and takes the label with its own number.
-        let berth_portion = |number: &str| {
-            let mut portion = trip(
+    fn different_trains_with_the_same_number_stay_apart() {
+        let morning = trip(0, vec![stop(0, 600, 600), stop(1, 690, 690)], days(&[0]));
+        let evening = trip(
+            1,
+            vec![stop(0, 1200, 1200), stop(1, 1290, 1290)],
+            days(&[0]),
+        );
+        let (trips, counts) =
+            merge_duplicate_trips(vec![morning, evening], &NearbyStationPairs::default());
+        assert_eq!(trips.len(), 2);
+        assert!(counts.is_empty());
+    }
+
+    /// Trips at distant stations stay apart.
+    #[test]
+    fn copies_at_distant_stations_stay_apart() {
+        let first = trip(0, vec![stop(1, 690, 692), stop(3, 840, 845)], days(&[0]));
+        let second = trip(1, vec![stop(11, 690, 692), stop(12, 840, 845)], days(&[0]));
+        let (trips, counts) =
+            merge_duplicate_trips(vec![first, second], &NearbyStationPairs::default());
+        assert_eq!(trips.len(), 2);
+        assert!(counts.is_empty());
+    }
+
+    /// Night trains that split under more than one number.
+    mod linking {
+        use crate::dedup::tests::{days, stop, trip};
+        use crate::dedup::{NearbyStationPairs, link_berths, train_number_key};
+
+        /// A night train that continues under another number keeps its berths.
+        #[test]
+        fn a_split_night_train_passes_its_berths_on() {
+            // SBB runs the Nightjet from Zürich (0) to Singen (1). DB continues it from Singen to
+            // Hamburg (2) as an IC with another number and without berths.
+            let mut swiss_part = trip(
                 0,
-                vec![stop(0, 1100, 1100), stop(1, 1250, 1255)],
+                vec![stop(0, 1140, 1140), stop(1, 1207, 1207)],
                 days(&[3]),
             );
-            portion.train_number = number.into();
-            portion.trip.train_label.category = "NJ".into();
-            portion.trip.train_label.number = number.into();
-            portion.trip.train_label.offers_berths = true;
-            portion
-        };
-        let mut seated_copy = trip(
-            1,
-            vec![stop(1, 1250, 1255), stop(2, 1700, 1700)],
-            days(&[3]),
-        );
-        seated_copy.train_number = "40421".into();
-
-        let mut trips = vec![berth_portion("421"), berth_portion("40421"), seated_copy];
-        assert_eq!(link_berths(&mut trips, &NearbyStationPairs::default()), 1);
-        assert_eq!(trips[2].trip.train_label.number, "40421");
-    }
-
-    #[test]
-    fn a_train_that_continues_across_a_border_is_joined() {
-        // ÖBB runs EuroCity 83 from München (0) to Brennero (1), and Trenitalia from Brennero
-        // on to Verona (2), leaving nine minutes after the Austrian copy arrives.
-        let mut austrian_part = trip(0, vec![stop(0, 400, 400), stop(1, 605, 605)], days(&[3, 4]));
-        austrian_part.train_number = "83".into();
-        let mut italian_part = trip(1, vec![stop(1, 614, 614), stop(2, 781, 781)], days(&[3]));
-        italian_part.train_number = "83".into();
-        // A train with the same number that leaves Brennero two hours later isn't the same.
-        let mut later = trip(1, vec![stop(1, 725, 725), stop(2, 900, 900)], days(&[4]));
-        later.train_number = "83".into();
-
-        let mut trips = vec![austrian_part, italian_part, later];
-        assert_eq!(
-            join_continuations(&mut trips, &NearbyStationPairs::default()),
-            1
-        );
-        let joined = trips
-            .iter()
-            .find(|trip| trip.trip.stops.len() == 3)
-            .unwrap();
-        assert_eq!(joined.trip.service_days, days(&[3]));
-        let joint = joined.trip.stops[1];
-        assert_eq!((joint.arrival, joint.departure), (605, 614));
-        // The Austrian copy keeps the day without a continuation, and the Italian copy stays.
-        assert!(trips.iter().any(|trip| trip.feed_index == 0
-            && trip.trip.stops.len() == 2
-            && trip.trip.service_days == days(&[4])));
-        assert!(trips.iter().any(|trip| trip.trip.stops[0].arrival == 614));
-    }
-
-    #[test]
-    fn a_train_in_three_parts_is_joined_end_to_end() {
-        // München (0) to Kufstein (1), Kufstein to Brennero (2), Brennero to Venezia (3).
-        let part = |feed_index, first: (u32, u16), last: (u32, u16)| {
-            let mut part = trip(
-                feed_index,
-                vec![
-                    stop(first.0, first.1, first.1),
-                    stop(last.0, last.1, last.1),
-                ],
-                days(&[8]),
+            swiss_part.train_number = "470".into();
+            swiss_part.trip.train_label.category = "NJ".into();
+            swiss_part.trip.train_label.number = "470".into();
+            swiss_part.trip.train_label.offers_berths = true;
+            let mut german_part = trip(
+                1,
+                vec![stop(1, 1210, 1240), stop(2, 1880, 1880)],
+                days(&[3]),
             );
-            part.train_number = "81".into();
-            part
-        };
-        let mut trips = vec![
-            part(0, (0, 323), (1, 394)),
-            part(1, (1, 396), (2, 480)),
-            part(2, (2, 494), (3, 794)),
-        ];
-        join_continuations(&mut trips, &NearbyStationPairs::default());
-        let through = trips
-            .iter()
-            .find(|trip| trip.trip.stops.first().unwrap().station == BundleStationIndex(0))
-            .unwrap();
-        let stations: Vec<u32> = through
-            .trip
-            .stops
-            .iter()
-            .map(|stop| stop.station.0)
-            .collect();
-        assert_eq!(stations, [0, 1, 2, 3]);
-        assert_eq!(through.trip.service_days, days(&[8]));
+            german_part.train_number = "60470".into();
+            german_part.trip.train_label.category = "IC".into();
+            german_part.trip.train_label.number = "60470".into();
+            // Another IC at Singen at the same time, with an unrelated number, stays as it is.
+            let other = trip(
+                1,
+                vec![stop(1, 1205, 1215), stop(2, 1900, 1900)],
+                days(&[3]),
+            );
+
+            let mut trips = vec![swiss_part, german_part, other];
+            assert_eq!(link_berths(&mut trips, &NearbyStationPairs::default()), 1);
+            assert!(trips[1].trip.train_label.offers_berths);
+            assert_eq!(trips[1].trip.train_label.number, "470");
+            assert!(!trips[2].trip.train_label.offers_berths);
+        }
+
+        /// A copy takes the label of the portion that has its own number.
+        #[test]
+        fn a_trip_takes_the_label_of_its_own_portion() {
+            // Nightjet 421 and 40421 run coupled from Amsterdam (0) to Köln (1). A copy of 40421
+            // without berths touches both at Köln and takes the label with its own number.
+            let berth_portion = |number: &str| {
+                let mut portion = trip(
+                    0,
+                    vec![stop(0, 1100, 1100), stop(1, 1250, 1255)],
+                    days(&[3]),
+                );
+                portion.train_number = number.into();
+                portion.trip.train_label.category = "NJ".into();
+                portion.trip.train_label.number = number.into();
+                portion.trip.train_label.offers_berths = true;
+                portion
+            };
+            let mut seated_copy = trip(
+                1,
+                vec![stop(1, 1250, 1255), stop(2, 1700, 1700)],
+                days(&[3]),
+            );
+            seated_copy.train_number = "40421".into();
+
+            let mut trips = vec![berth_portion("421"), berth_portion("40421"), seated_copy];
+            assert_eq!(link_berths(&mut trips, &NearbyStationPairs::default()), 1);
+            assert_eq!(trips[2].trip.train_label.number, "40421");
+        }
+
+        /// A codeshare prefix does not count when train numbers are compared.
+        #[test]
+        fn codeshare_prefixes_are_dropped_from_the_key() {
+            assert_eq!(train_number_key("40421"), "421");
+            assert_eq!(train_number_key("60470"), "470");
+            assert_eq!(train_number_key("12345"), "12345");
+            assert_eq!(train_number_key("4211"), "4211");
+            assert_eq!(train_number_key("40000"), "40000");
+        }
+    }
+
+    /// Trains that continue in another feed.
+    mod joining {
+        use btt_timetable::BundleStationIndex;
+
+        use crate::dedup::tests::{days, stop, trip};
+        use crate::dedup::{NearbyStationPairs, join_continuations};
+
+        /// Two parts of a train that meet at a border become one trip.
+        #[test]
+        fn a_train_that_continues_across_a_border_is_joined() {
+            // ÖBB runs EuroCity 83 from München (0) to Brennero (1), and Trenitalia from Brennero
+            // on to Verona (2), leaving nine minutes after the Austrian copy arrives.
+            let mut austrian_part =
+                trip(0, vec![stop(0, 400, 400), stop(1, 605, 605)], days(&[3, 4]));
+            austrian_part.train_number = "83".into();
+            let mut italian_part = trip(1, vec![stop(1, 614, 614), stop(2, 781, 781)], days(&[3]));
+            italian_part.train_number = "83".into();
+            // A train with the same number that leaves Brennero two hours later isn't the same.
+            let mut later = trip(1, vec![stop(1, 725, 725), stop(2, 900, 900)], days(&[4]));
+            later.train_number = "83".into();
+
+            let mut trips = vec![austrian_part, italian_part, later];
+            assert_eq!(
+                join_continuations(&mut trips, &NearbyStationPairs::default()),
+                1
+            );
+            let joined = trips
+                .iter()
+                .find(|trip| trip.trip.stops.len() == 3)
+                .unwrap();
+            assert_eq!(joined.trip.service_days, days(&[3]));
+            let joint = joined.trip.stops[1];
+            assert_eq!((joint.arrival, joint.departure), (605, 614));
+            // The Austrian copy keeps the day without a continuation, and the Italian copy stays.
+            assert!(trips.iter().any(|trip| trip.feed_index == 0
+                && trip.trip.stops.len() == 2
+                && trip.trip.service_days == days(&[4])));
+            assert!(trips.iter().any(|trip| trip.trip.stops[0].arrival == 614));
+        }
+
+        /// A train in three parts becomes one trip.
+        #[test]
+        fn a_train_in_three_parts_is_joined_end_to_end() {
+            // München (0) to Kufstein (1), Kufstein to Brennero (2), Brennero to Venezia (3).
+            let part = |feed_index, first: (u32, u16), last: (u32, u16)| {
+                let mut part = trip(
+                    feed_index,
+                    vec![
+                        stop(first.0, first.1, first.1),
+                        stop(last.0, last.1, last.1),
+                    ],
+                    days(&[8]),
+                );
+                part.train_number = "81".into();
+                part
+            };
+            let mut trips = vec![
+                part(0, (0, 323), (1, 394)),
+                part(1, (1, 396), (2, 480)),
+                part(2, (2, 494), (3, 794)),
+            ];
+            join_continuations(&mut trips, &NearbyStationPairs::default());
+            let through = trips
+                .iter()
+                .find(|trip| trip.trip.stops.first().unwrap().station == BundleStationIndex(0))
+                .unwrap();
+            let stations: Vec<u32> = through
+                .trip
+                .stops
+                .iter()
+                .map(|stop| stop.station.0)
+                .collect();
+            assert_eq!(stations, [0, 1, 2, 3]);
+            assert_eq!(through.trip.service_days, days(&[8]));
+        }
     }
 }

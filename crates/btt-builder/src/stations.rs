@@ -8,9 +8,14 @@ use std::path::Path;
 
 use btt_timetable::BundleStationIndex;
 
-use crate::BuildError;
 use crate::database::{DatabaseError, WorkDatabase, sql_string};
-use crate::dedup::{NearbyStationPairs, SAME_STOP_RADIUS_METERS};
+use crate::dedup::NearbyStationPairs;
+use crate::error::BuildError;
+
+/// Largest distance between two stations that copies of a train may use for the same stop, the
+/// distance nigiri uses for this check. Feeds can place one station a few hundred meters apart,
+/// for example at the building in one feed and at a platform in the other.
+const SAME_STOP_RADIUS_METERS: f64 = 600.0;
 
 /// Largest distance between stations of different feeds that count as the same station, the
 /// distance nigiri uses for equivalent stops.
@@ -47,7 +52,7 @@ const FOOTPATH_RADIUS_METERS: f64 = 5000.0;
 /// # Errors
 ///
 /// Returns an error when a statement fails.
-pub fn match_stations(
+pub(crate) fn match_stations(
     database: &WorkDatabase,
     trainline_stations_csv: &Path,
     stopwords: &[String],
@@ -85,7 +90,9 @@ pub fn match_stations(
 /// # Errors
 ///
 /// Returns an error when the query fails.
-pub fn nearby_station_pairs(database: &WorkDatabase) -> Result<NearbyStationPairs, DatabaseError> {
+pub(crate) fn nearby_station_pairs(
+    database: &WorkDatabase,
+) -> Result<NearbyStationPairs, DatabaseError> {
     let mut statement = database.connection.prepare(&format!(
         "SELECT from_station, to_station FROM footpaths
          WHERE distance_meters <= {SAME_STOP_RADIUS_METERS}"
@@ -129,7 +136,7 @@ fn group_feed_stations(database: &WorkDatabase) -> Result<(), DatabaseError> {
 
 /// A union-find over feed station numbers, where each set's representative is its lowest
 /// number.
-struct StationUnionFind {
+pub(crate) struct StationUnionFind {
     /// The parent of each station, which is the station itself for a representative.
     parents: Vec<u32>,
 }
@@ -181,7 +188,7 @@ impl StationUnionFind {
 /// # Errors
 ///
 /// Returns an error when a statement fails.
-pub fn compute_footpaths(database: &WorkDatabase) -> Result<(), BuildError> {
+pub(crate) fn compute_footpaths(database: &WorkDatabase) -> Result<(), BuildError> {
     database.run(&format!(
         "SET VARIABLE footpath_radius_meters = {FOOTPATH_RADIUS_METERS};"
     ))?;
@@ -191,7 +198,7 @@ pub fn compute_footpaths(database: &WorkDatabase) -> Result<(), BuildError> {
 
 /// Builds a regular expression that matches any stopword as a whole word. Longer words come
 /// first, so "gare de" wins over "gare".
-fn stopword_pattern(stopwords: &[String]) -> String {
+pub(crate) fn stopword_pattern(stopwords: &[String]) -> String {
     let mut words: Vec<String> = stopwords
         .iter()
         .map(|word| regex::escape(&word.to_lowercase()))
@@ -206,14 +213,77 @@ fn stopword_pattern(stopwords: &[String]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    //! Demonstrations for matching stations and computing footpaths.
 
+    use btt_timetable::BundleStationIndex;
+
+    use crate::feed_testing::FixtureFeed;
+    use crate::stations::{
+        StationUnionFind, compute_footpaths, match_stations, nearby_station_pairs, stopword_pattern,
+    };
+
+    /// The stops of a feed become bundle stations that have their Trainline match.
+    #[test]
+    fn matches_feed_stations_to_trainline_stations() {
+        let fixture = FixtureFeed::write("station-matching");
+        let database = fixture.load_database();
+        match_stations(
+            &database,
+            &fixture.trainline_stations_csv,
+            &fixture.config.station_name_stopwords,
+        )
+        .unwrap();
+        assert_eq!(
+            database
+                .count(
+                    "SELECT count(*) FROM bundle_stations WHERE trainline_station_id IS NOT NULL"
+                )
+                .unwrap(),
+            4
+        );
+    }
+
+    /// Stations within walking distance of each other get a footpath in both directions.
+    #[test]
+    fn adds_footpaths_between_close_stations() {
+        let fixture = FixtureFeed::write("footpaths");
+        let database = fixture.load_database();
+        match_stations(
+            &database,
+            &fixture.trainline_stations_csv,
+            &fixture.config.station_name_stopwords,
+        )
+        .unwrap();
+        compute_footpaths(&database).unwrap();
+        // Only Frankfurt Hbf and Frankfurt Süd are close, two kilometers apart.
+        assert_eq!(database.count("SELECT count(*) FROM footpaths").unwrap(), 2);
+    }
+
+    /// Only stations much closer than a walk can stand for the same stop of a train.
+    #[test]
+    fn reads_the_pairs_that_can_be_one_stop() {
+        let fixture = FixtureFeed::write("nearby-pairs");
+        let database = fixture.match_database();
+        assert!(nearby_station_pairs(&database).unwrap().0.is_empty());
+        database
+            .run("INSERT INTO footpaths VALUES (0, 1, 300.0, 5)")
+            .unwrap();
+        let nearby = nearby_station_pairs(&database).unwrap();
+        assert!(
+            nearby
+                .0
+                .contains(&(BundleStationIndex(0), BundleStationIndex(1)))
+        );
+    }
+
+    /// A longer stopword is matched before a shorter word that it starts with.
     #[test]
     fn stopword_pattern_prefers_longer_words() {
         let pattern = stopword_pattern(&["gare".to_owned(), "gare de".to_owned()]);
         assert_eq!(pattern, r"\b(gare de|gare)\b");
     }
 
+    /// Chains of linked stations form one group under their lowest number.
     #[test]
     fn union_find_joins_chains_under_the_lowest_station() {
         let mut groups = StationUnionFind::new(6);

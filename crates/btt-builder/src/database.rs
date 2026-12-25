@@ -117,6 +117,61 @@ pub fn sql_string(text: &str) -> String {
 }
 
 /// Quotes a name as a SQL identifier.
-pub fn sql_identifier(name: &str) -> String {
+pub(crate) fn sql_identifier(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+#[cfg(test)]
+mod tests {
+    //! Demonstrations for the working database.
+
+    use crate::database::{DatabaseError, WorkDatabase, ZipReading, sql_identifier, sql_string};
+    use crate::feed_testing::create_temporary_directory;
+
+    /// Statements run in the database, and a query returns a count.
+    #[test]
+    fn counts_the_rows_that_a_statement_creates() {
+        let directory = create_temporary_directory("database");
+        let database = WorkDatabase::open(None, &directory, false).unwrap();
+        database.set_memory_limit("1GB").unwrap();
+        database
+            .run("CREATE TABLE numbers AS SELECT * FROM range(3)")
+            .unwrap();
+        assert_eq!(database.count("SELECT count(*) FROM numbers").unwrap(), 3);
+        // Without `zipfs`, feed files are unpacked below the temporary directory.
+        assert_eq!(
+            database.zip_reading,
+            ZipReading::Unpacked(directory.join("unpacked"))
+        );
+    }
+
+    /// Quoted text and names keep their quote characters in SQL.
+    #[test]
+    fn quotes_text_and_names_for_sql() {
+        let directory = create_temporary_directory("quoting");
+        let database = WorkDatabase::open(None, &directory, false).unwrap();
+        assert_eq!(sql_string("Val d'Isère"), "'Val d''Isère'");
+        assert_eq!(sql_identifier("stop \"name\""), "\"stop \"\"name\"\"\"");
+        // `order` is a reserved word, so it names a table only as a quoted identifier.
+        let table = sql_identifier("order");
+        let name = sql_string("Val d'Isère");
+        database
+            .run(&format!("CREATE TABLE {table} AS SELECT {name} AS name"))
+            .unwrap();
+        assert_eq!(
+            database
+                .count(&format!("SELECT length(name) FROM {table}"))
+                .unwrap(),
+            11
+        );
+    }
+
+    /// A statement that DuckDB rejects returns the DuckDB error.
+    #[test]
+    fn a_rejected_statement_returns_the_database_error() {
+        let directory = create_temporary_directory("rejected-statement");
+        let database = WorkDatabase::open(None, &directory, false).unwrap();
+        let result = database.set_memory_limit("lots");
+        assert!(matches!(result, Err(DatabaseError::DuckDb(_))));
+    }
 }
