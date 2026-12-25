@@ -5,7 +5,7 @@
 //! `motis generate`, then `motis batch -q queries.txt -r responses.txt`. Then run
 //! `cargo run --release -p btt-planner --example compare_motis -- <bundle> <queries.txt> <responses.txt>`.
 //!
-//! Both sides start at a stop and end at a stop, so ways to and from stations don't count. Our
+//! Both sides start at a stop and end at a stop, so ways to and from stations do not count. Our
 //! side finds each MOTIS stop in the station map the builder writes next to the bundle, falls
 //! back to the nearest station for stops the map lacks, and uses the same transfer time and
 //! number of trains as MOTIS's defaults.

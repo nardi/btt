@@ -16,7 +16,7 @@ const HUNDREDTHS: i32 = 100;
 /// hundredths of a minute of train travel.
 ///
 /// The two costs differ only in rounding: `journey_cost` rounds the extra weight of the ways
-/// to stations down once for the whole journey, while this model doesn't round.
+/// to stations down once for the whole journey, while this model does not round.
 pub(crate) struct LegCostModel<'a> {
     /// The bundle that says which trips have berths.
     pub(crate) bundle: &'a LoadedTimetableBundle,
@@ -30,7 +30,7 @@ pub(crate) struct LegCostModel<'a> {
     /// The night from bedtime to wake-up in bundle minutes, on an overnight leg.
     pub(crate) night: Option<Range<u32>>,
     /// Journeys that cost more than this many times the cheapest one found are not searched
-    /// for, because the leg plan wouldn't show them.
+    /// for, because the leg plan would not show them.
     pub(crate) cost_limit_factor: u32,
     /// Whether each route has a trip with berths.
     pub(crate) routes_with_berths: &'a [bool],
@@ -202,7 +202,7 @@ impl JourneyCostModel for LegCostModel<'_> {
         let Some(night) = &self.night else {
             return elapsed;
         };
-        // The sleep can't exceed the credit that rides from this station can still give.
+        // The sleep cannot exceed the credit that rides from this station can still give.
         let cap = credit_minutes_cap.map_or(i32::MAX, signed);
         let sleep_before = self
             .night_minutes_within(moment.0..earliest_arrival.0)
@@ -218,7 +218,7 @@ impl JourneyCostModel for LegCostModel<'_> {
         self.maximum_duration_minutes
     }
 
-    /// The credit for sleeping in a berth is the only cost that can be negative, and it can't
+    /// The credit for sleeping in a berth is the only cost that can be negative, and it cannot
     /// take off more than the whole night asleep.
     fn largest_credit(&self) -> i32 {
         self.night.as_ref().map_or(0, |night| {
@@ -248,8 +248,8 @@ impl JourneyCostModel for LegCostModel<'_> {
         }
     }
 
-    /// A ride costs a change penalty, which doesn't depend on time, and takes off the night
-    /// minutes on a train with berths, which does. Without a night or berths, time doesn't
+    /// A ride costs a change penalty, which does not depend on time, and takes off the night
+    /// minutes on a train with berths, which does. Without a night or berths, time does not
     /// matter.
     fn ride_cost_depends_on_time(&self, raptor_route: RaptorRouteIndex) -> bool {
         self.night.is_some()
@@ -270,8 +270,10 @@ impl JourneyCostModel for LegCostModel<'_> {
 
 #[cfg(test)]
 mod tests {
+    //! Demonstrations for the cost of the steps of a journey.
+
     use btt_model::{GeoCoordinates, TransferAversion};
-    use btt_router::CandidateStation;
+    use btt_router::{CandidateStation, JourneyCostModel, MinutesSinceBundleStart, PreviousRide};
     use btt_timetable::{
         BundleBuilder, BundleStationIndex, BundleTripIndex, LoadedTimetableBundle,
         RaptorRouteIndex, ServiceDayBitset, StationInput, TrainLabelInput, TripInput,
@@ -279,8 +281,9 @@ mod tests {
     };
     use chrono::NaiveDate;
 
-    use super::*;
-    use crate::scoring::{JourneyCostInputs, journey_cost, transfer_cost_minutes};
+    use crate::cost_model::{self, LegCostModel};
+    use crate::pricing::PriceMode;
+    use crate::scoring::{JourneyCostInputs, ScoringWeights, journey_cost, transfer_cost_minutes};
 
     /// A bundle with a night train with berths from station 0 to 1 and a seated train from 1
     /// to 2, which gives the model a trip of each kind. The model reads only whether a trip has
@@ -324,6 +327,10 @@ mod tests {
         LoadedTimetableBundle::from_bundle(&builder.build().unwrap()).unwrap()
     }
 
+    /// The costs of the steps of a journey add up to the cost that the ranking gives it.
+    ///
+    /// The search adds up these steps, so it orders journeys the way the ranking does. The
+    /// bound from the start of the journey does not exceed its cost.
     #[test]
     fn the_steps_of_a_journey_add_up_to_its_ranking_cost() {
         let bundle = bundle();
@@ -392,8 +399,10 @@ mod tests {
             night_minutes_awake: 110,
         };
         let ranking_cost = journey_cost(inputs, aversion, weights);
-        assert_eq!(steps.iter().sum::<i32>(), signed(ranking_cost) * HUNDREDTHS);
-        // The bound from the start never exceeds the journey's cost.
+        assert_eq!(
+            steps.iter().sum::<i32>(),
+            cost_model::signed(ranking_cost) * cost_model::HUNDREDTHS
+        );
         let bound = model.remaining_cost_lower_bound(
             minutes(1000),
             minutes(1010),

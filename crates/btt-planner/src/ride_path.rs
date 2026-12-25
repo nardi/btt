@@ -8,33 +8,6 @@ use btt_model::GeoCoordinates;
 use btt_timetable::{BundleStationIndex, LoadedTimetableBundle, RaptorRouteIndex};
 use rustc_hash::FxHashMap;
 
-/// Categories of trains that serve a region and not a country. The ranking of stations leaves
-/// them out, and a hop of the rail graph that only they run on is not a long-distance hop.
-pub const REGIONAL_CATEGORIES: [&str; 22] = [
-    "S",
-    "R",
-    "RB",
-    "RE",
-    "REX",
-    "IRE",
-    "TER",
-    "TE",
-    "Os",
-    "L",
-    "U",
-    "X",
-    "Bus",
-    "IC Bus",
-    "Zug",
-    "Train",
-    "Regionalzug",
-    "RegioExpress",
-    "Tog",
-    "Regionaltog",
-    "STUB",
-    "FLX",
-];
-
 /// Hops shorter than this keep the plain curve between their two stops.
 const SHORTEST_SEARCHED_HOP_METERS: u32 = 8_000;
 
@@ -224,7 +197,7 @@ impl StationHopGraph {
                 }
                 let neighbour_length = length + edge_meters;
                 // The straight distance to the end is a lower bound, so a station whose path
-                // plus that bound exceeds the limit can't be on an accepted path.
+                // plus that bound exceeds the limit cannot be on an accepted path.
                 let estimate = neighbour_length + remaining(neighbour);
                 if estimate > longest_path
                     || reached
@@ -241,6 +214,33 @@ impl StationHopGraph {
     }
 }
 
+/// Categories of trains that serve a region and not a country. The ranking of stations leaves
+/// them out, and a hop of the rail graph that only they run on is not a long-distance hop.
+pub const REGIONAL_CATEGORIES: [&str; 22] = [
+    "S",
+    "R",
+    "RB",
+    "RE",
+    "REX",
+    "IRE",
+    "TER",
+    "TE",
+    "Os",
+    "L",
+    "U",
+    "X",
+    "Bus",
+    "IC Bus",
+    "Zug",
+    "Train",
+    "Regionalzug",
+    "RegioExpress",
+    "Tog",
+    "Regionaltog",
+    "STUB",
+    "FLX",
+];
+
 /// Rounds a distance to whole meters. Distances between stations stay far below `u32::MAX`.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn meters(distance_meters: f64) -> u32 {
@@ -249,7 +249,12 @@ fn meters(distance_meters: f64) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    //! Demonstrations for the search of the stations that a train passes.
+
+    use btt_model::GeoCoordinates;
+    use btt_timetable::BundleStationIndex;
+
+    use crate::ride_path::{REGIONAL_CATEGORIES, StationHopGraph};
 
     /// Stations along a line east of 50° N, 7° E, at the given kilometers.
     fn stations_at_kilometers(kilometers: &[f64]) -> Vec<GeoCoordinates> {
@@ -263,11 +268,17 @@ mod tests {
     /// A graph, a hop and the stations the hop passes. The web viewer runs the same search, and
     /// reads these cases from `ui/viewer/src/fixtures/hop-paths.json`.
     struct HopCase {
+        /// What the case shows.
         name: &'static str,
+        /// The coordinates of the stations, by station index.
         coordinates: Vec<GeoCoordinates>,
+        /// The pairs of stations that follow each other on a route.
         hops: Vec<(u32, u32)>,
+        /// The station where the hop starts.
         from: u32,
+        /// The station where the hop ends.
         to: u32,
+        /// The coordinates that the search returns.
         passed: Vec<GeoCoordinates>,
     }
 
@@ -322,6 +333,7 @@ mod tests {
         ]
     }
 
+    /// The search returns the stations that a train most likely passes between two stops.
     #[test]
     fn the_cases_of_the_hop_search_give_their_stations() {
         for case in hop_cases() {
@@ -334,8 +346,9 @@ mod tests {
         }
     }
 
-    /// Checks the cases that the web viewer reads against the ones above, or writes them when
-    /// `UPDATE_VIEWER_FIXTURES` is set.
+    /// The cases that the web viewer reads are the same as the cases of this module.
+    ///
+    /// The test writes the file when `UPDATE_VIEWER_FIXTURES` is set.
     #[test]
     fn the_hop_cases_of_the_viewer_are_current() {
         let degrees = |points: &[GeoCoordinates]| -> Vec<[f64; 2]> {
@@ -372,5 +385,16 @@ mod tests {
             committed, fresh,
             "ui/viewer/src/fixtures/hop-paths.json is out of date. Run `UPDATE_VIEWER_FIXTURES=1 cargo test -p btt-planner the_hop_cases`."
         );
+    }
+
+    /// The regional categories contain local trains and no long-distance trains.
+    #[test]
+    fn regional_categories_leave_out_long_distance_trains() {
+        for category in ["RE", "S", "TER", "RegioExpress"] {
+            assert!(REGIONAL_CATEGORIES.contains(&category), "{category}");
+        }
+        for category in ["ICE", "IC", "TGV INOUI", "NJ"] {
+            assert!(!REGIONAL_CATEGORIES.contains(&category), "{category}");
+        }
     }
 }

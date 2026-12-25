@@ -18,41 +18,8 @@ use crate::input::{LegCacheKey, LegChainInput, leg_chain_inputs};
 use crate::pricing::{JourneyPricer, NoPrice};
 use crate::runtime::{self, TaskHandle};
 
-/// Time a session waits after the last trip change before it starts planning, so a burst of
-/// edits leads to one run.
-pub const DEFAULT_PLANNING_DEBOUNCE: Duration = Duration::from_millis(250);
-
 /// Largest number of leg results the session keeps in memory before it clears them.
 const MAXIMUM_CACHED_LEG_RESULTS: usize = 512;
-
-/// Receives the events of a planning session, such as a Tauri channel to the frontend.
-pub trait PlanningEventSink: Send + Sync + 'static {
-    /// Delivers one event. Called while the session holds its lock, so events arrive in order.
-    fn send_event(&self, event: PlanningSessionEvent);
-}
-
-/// Keeps leg results beyond a session, so reopening a trip or restarting the app needs no
-/// replanning.
-pub trait LegResultStore: Send + Sync + 'static {
-    /// Returns the result stored under a key, if any. Failures count as a miss.
-    fn load(&self, key: LegCacheKey) -> Option<LegPlanningResult>;
-
-    /// Stores a result under a key and the backend namespace it belongs to. Failures are only
-    /// logged, because the result is still delivered.
-    fn store(&self, key: LegCacheKey, namespace: u64, result: &LegPlanningResult);
-}
-
-/// A result store that keeps nothing, for sessions that only cache in memory.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct NoLegResultStore;
-
-impl LegResultStore for NoLegResultStore {
-    fn load(&self, _: LegCacheKey) -> Option<LegPlanningResult> {
-        None
-    }
-
-    fn store(&self, _: LegCacheKey, _: u64, _: &LegPlanningResult) {}
-}
 
 /// Plans the legs of one open trip.
 ///
@@ -157,7 +124,7 @@ impl<S: PlanningEventSink, C: LegResultStore, P: JourneyPricer> TripPlanningSess
             previous_run.task.abort();
         }
         let cancellation = CancellationToken::new();
-        let task = runtime::spawn(Arc::clone(&self.shared).run(trip, cancellation.clone()));
+        let task = TaskHandle::spawn(Arc::clone(&self.shared).run(trip, cancellation.clone()));
         state.current_run = Some(CurrentRun { cancellation, task });
     }
 
@@ -180,6 +147,39 @@ impl<S: PlanningEventSink, C: LegResultStore, P: JourneyPricer> Drop
             run.task.abort();
         }
     }
+}
+
+/// Time a session waits after the last trip change before it starts planning, so a burst of
+/// edits leads to one run.
+pub const DEFAULT_PLANNING_DEBOUNCE: Duration = Duration::from_millis(250);
+
+/// Receives the events of a planning session, such as a Tauri channel to the frontend.
+pub trait PlanningEventSink: Send + Sync + 'static {
+    /// Delivers one event. Called while the session holds its lock, so events arrive in order.
+    fn send_event(&self, event: PlanningSessionEvent);
+}
+
+/// Keeps leg results beyond a session, so reopening a trip or restarting the app needs no
+/// replanning.
+pub trait LegResultStore: Send + Sync + 'static {
+    /// Returns the result stored under a key, if any. Failures count as a miss.
+    fn load(&self, key: LegCacheKey) -> Option<LegPlanningResult>;
+
+    /// Stores a result under a key and the backend namespace it belongs to. Failures are only
+    /// logged, because the result is still delivered.
+    fn store(&self, key: LegCacheKey, namespace: u64, result: &LegPlanningResult);
+}
+
+/// A result store that keeps nothing, for sessions that only cache in memory.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoLegResultStore;
+
+impl LegResultStore for NoLegResultStore {
+    fn load(&self, _: LegCacheKey) -> Option<LegPlanningResult> {
+        None
+    }
+
+    fn store(&self, _: LegCacheKey, _: u64, _: &LegPlanningResult) {}
 }
 
 impl<S: PlanningEventSink, C: LegResultStore, P: JourneyPricer> SessionShared<S, C, P> {
@@ -566,7 +566,7 @@ const NEARBY_DAY_MINIMUM_GAIN: u32 = 90;
 /// large share of a short one both stay quiet.
 const NEARBY_DAY_MAXIMUM_COST_PERCENT: u32 = 85;
 
-/// Returns a chain with every leg moved by a number of days. Picks don't carry over, because
+/// Returns a chain with every leg moved by a number of days. Picks do not carry over, because
 /// they name trains at a time on the original day. Returns `None` at the edge of the calendar.
 fn shifted_chain(chain: &LegChainInput, day_offset: i8) -> Option<LegChainInput> {
     let mut shifted = chain.clone();
@@ -601,17 +601,20 @@ fn is_much_better(current: Option<&LegPlanningResult>, other: &LegPlan) -> bool 
 
 #[cfg(test)]
 mod tests {
-    use std::sync::OnceLock;
+    //! Demonstrations for planning sessions on a trip through four cities, with the stub backend.
+
+    use std::sync::{Arc, OnceLock};
 
     use btt_geo::TimeZoneFinder;
-    use btt_model::{GeoCoordinates, PlaceStay, TripEdit, apply_edit};
+    use btt_model::{GeoCoordinates, PlanningSessionEvent, TripEdit, TripPlaceId, apply_edit};
     use tokio::sync::mpsc;
 
-    use super::*;
+    use crate::backend::LegPlanningBackend;
     use crate::input_testing::{FOUR_CITIES, place_id, trip_with_places};
+    use crate::session::{DEFAULT_PLANNING_DEBOUNCE, PlanningEventSink, TripPlanningSession};
     use crate::stub::StubBackend;
 
-    /// Forwards events into a channel the test reads from.
+    /// Forwards events into a channel that the test reads.
     struct ChannelSink(mpsc::UnboundedSender<PlanningSessionEvent>);
 
     impl PlanningEventSink for ChannelSink {
@@ -620,6 +623,7 @@ mod tests {
         }
     }
 
+    /// Returns the stub backend. The tests share its time zone finder.
     fn stub_backend() -> Arc<LegPlanningBackend> {
         static TIME_ZONE_FINDER: OnceLock<Arc<TimeZoneFinder>> = OnceLock::new();
         let finder = TIME_ZONE_FINDER.get_or_init(|| Arc::new(TimeZoneFinder::new()));
@@ -628,6 +632,7 @@ mod tests {
         ))))
     }
 
+    /// Returns a session on the stub and the channel that receives its events.
     fn session() -> (
         TripPlanningSession<ChannelSink>,
         mpsc::UnboundedReceiver<PlanningSessionEvent>,
@@ -669,6 +674,7 @@ mod tests {
         panic!("the session stopped before the run finished");
     }
 
+    /// Returns the places of the legs that the run announced to replan.
     fn replanned_places(events: &[PlanningSessionEvent]) -> Vec<TripPlaceId> {
         match &events[0] {
             PlanningSessionEvent::PlanningStarted {
@@ -679,6 +685,7 @@ mod tests {
         }
     }
 
+    /// Returns the places of the legs that the run delivered, sorted.
     fn planned_places(events: &[PlanningSessionEvent]) -> Vec<TripPlaceId> {
         let mut places: Vec<_> = events
             .iter()
@@ -693,6 +700,7 @@ mod tests {
         places
     }
 
+    /// The first change of a trip plans every leg.
     #[tokio::test(start_paused = true)]
     async fn first_run_plans_every_leg() {
         let (session, mut receiver) = session();
@@ -704,6 +712,9 @@ mod tests {
         assert_eq!(planned_places(&events), expected);
     }
 
+    /// The main plan of every leg arrives before the extras of any leg.
+    ///
+    /// The traveller sees journeys without waiting for the slower searches.
     #[tokio::test(start_paused = true)]
     async fn the_main_results_come_before_the_extras() {
         let (session, mut receiver) = session();
@@ -739,111 +750,9 @@ mod tests {
         assert!(extras.iter().all(|&index| index > finished[0]));
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn a_leg_that_still_waits_for_its_extras_gets_them_in_the_next_run() {
-        let (session, mut receiver) = session();
-        let trip = trip_with_places(&FOUR_CITIES);
-        session.trip_changed(trip.clone());
-        events_of_next_run(&mut receiver).await;
-
-        // A newer run replaced the run of this leg before its extras were done, which leaves its
-        // result in memory without them.
-        let vienna = place_id(&trip, 2);
-        {
-            let namespace = stub_backend().cache_namespace();
-            let mut state = session.shared.lock_state();
-            for chain in crate::input::leg_chain_inputs(&trip) {
-                for (index, leg) in chain.legs.iter().enumerate() {
-                    if leg.arrival_place_id == vienna {
-                        let key = chain.leg_cache_key(namespace, index);
-                        state.cached_results.get_mut(&key).unwrap().extras_planned = false;
-                    }
-                }
-            }
-        }
-        // The trip is the same, so no leg is planned again, and only the extras of the leg
-        // are.
-        session.trip_changed(trip.clone());
-        let mut events = Vec::new();
-        while let Some(event) = receiver.recv().await {
-            let is_extras = matches!(event, PlanningSessionEvent::LegExtrasPlanned { .. });
-            events.push(event);
-            if is_extras {
-                break;
-            }
-        }
-        assert_eq!(replanned_places(&events), Vec::new());
-        assert_eq!(planned_places(&events), Vec::new());
-        let extras: Vec<_> = events
-            .iter()
-            .filter_map(|event| match event {
-                PlanningSessionEvent::LegExtrasPlanned {
-                    arrival_place_id, ..
-                } => Some(*arrival_place_id),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(extras, [vienna]);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn changing_nights_replans_only_later_legs() {
-        let (session, mut receiver) = session();
-        let mut trip = trip_with_places(&FOUR_CITIES);
-        session.trip_changed(trip.clone());
-        events_of_next_run(&mut receiver).await;
-
-        let vienna = place_id(&trip, 2);
-        let two_nights = PlaceStay::Nights(2.try_into().unwrap());
-        apply_edit(
-            &mut trip,
-            TripEdit::SetPlaceStay {
-                place_id: vienna,
-                stay: two_nights,
-            },
-        )
-        .unwrap();
-        session.trip_changed(trip.clone());
-        let events = events_of_next_run(&mut receiver).await;
-        assert_eq!(replanned_places(&events), [place_id(&trip, 3)]);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn legs_around_a_same_day_stop_replan_together() {
-        let (session, mut receiver) = session();
-        let mut trip = trip_with_places(&FOUR_CITIES);
-        let berlin = place_id(&trip, 1);
-        apply_edit(
-            &mut trip,
-            TripEdit::SetPlaceStay {
-                place_id: berlin,
-                stay: PlaceStay::SameDay {
-                    stay_range_override: None,
-                    prefers_longer_stay: false,
-                },
-            },
-        )
-        .unwrap();
-        session.trip_changed(trip.clone());
-        events_of_next_run(&mut receiver).await;
-
-        // Moving Amsterdam changes only the leg to Berlin, but the leg on from Berlin depends
-        // on its arrival, so both are planned again. The leg from Vienna is not.
-        let amsterdam = place_id(&trip, 0);
-        let haarlem = GeoCoordinates::from_degrees(52.387_4, 4.638_1).unwrap();
-        apply_edit(
-            &mut trip,
-            TripEdit::MovePlace {
-                place_id: amsterdam,
-                coordinates: haarlem,
-            },
-        )
-        .unwrap();
-        session.trip_changed(trip.clone());
-        let events = events_of_next_run(&mut receiver).await;
-        assert_eq!(replanned_places(&events), [berlin, place_id(&trip, 2)]);
-    }
-
+    /// A burst of edits leads to one run.
+    ///
+    /// The session waits for the debounce time, and a newer change cancels the waiting run.
     #[tokio::test(start_paused = true)]
     async fn burst_of_edits_leads_to_one_run() {
         let (session, mut receiver) = session();
@@ -876,129 +785,305 @@ mod tests {
         );
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn a_new_session_answers_from_the_result_store() {
-        /// Stored results, and the keys of loads that found one.
-        type MemoryStoreContents = (FxHashMap<LegCacheKey, LegPlanningResult>, Vec<LegCacheKey>);
+    /// Legs that a change plans again.
+    mod replanning {
+        use btt_model::{GeoCoordinates, PlaceStay, TripEdit, apply_edit};
 
-        /// Keeps results and records the keys of loads that found one.
-        #[derive(Clone, Default)]
-        struct MemoryStore(Arc<Mutex<MemoryStoreContents>>);
+        use crate::input_testing::{FOUR_CITIES, place_id, trip_with_places};
 
-        impl LegResultStore for MemoryStore {
-            fn load(&self, key: LegCacheKey) -> Option<LegPlanningResult> {
-                let mut contents = self.0.lock().unwrap();
-                let found = contents.0.get(&key).cloned();
-                if found.is_some() {
-                    contents.1.push(key);
-                }
-                found
-            }
+        use super::{events_of_next_run, planned_places, replanned_places, session};
 
-            fn store(&self, key: LegCacheKey, _: u64, result: &LegPlanningResult) {
-                self.0.lock().unwrap().0.insert(key, result.clone());
-            }
-        }
+        /// Changing the nights at a place plans only the later legs again.
+        #[tokio::test(start_paused = true)]
+        async fn changing_nights_replans_only_later_legs() {
+            let (session, mut receiver) = session();
+            let mut trip = trip_with_places(&FOUR_CITIES);
+            session.trip_changed(trip.clone());
+            events_of_next_run(&mut receiver).await;
 
-        let store = MemoryStore::default();
-        let trip = trip_with_places(&FOUR_CITIES);
-        for _ in 0..2 {
-            let (sender, mut receiver) = mpsc::unbounded_channel();
-            let session = TripPlanningSession::with_result_store(
-                stub_backend(),
-                ChannelSink(sender),
-                store.clone(),
-                DEFAULT_PLANNING_DEBOUNCE,
-            );
+            let vienna = place_id(&trip, 2);
+            let two_nights = PlaceStay::Nights(2.try_into().unwrap());
+            apply_edit(
+                &mut trip,
+                TripEdit::SetPlaceStay {
+                    place_id: vienna,
+                    stay: two_nights,
+                },
+            )
+            .unwrap();
             session.trip_changed(trip.clone());
             let events = events_of_next_run(&mut receiver).await;
-            assert_eq!(planned_places(&events).len(), 3);
+            assert_eq!(replanned_places(&events), [place_id(&trip, 3)]);
         }
-        // The second session loads the three legs from the store. The planning of nearby days
-        // loads other keys too.
-        let namespace = stub_backend().cache_namespace();
-        let loaded = store.0.lock().unwrap().1.clone();
-        for chain in crate::input::leg_chain_inputs(&trip) {
-            for index in 0..chain.legs.len() {
-                assert!(loaded.contains(&chain.leg_cache_key(namespace, index)));
+
+        /// The legs around a same-day stop are planned again together.
+        #[tokio::test(start_paused = true)]
+        async fn legs_around_a_same_day_stop_replan_together() {
+            let (session, mut receiver) = session();
+            let mut trip = trip_with_places(&FOUR_CITIES);
+            let berlin = place_id(&trip, 1);
+            apply_edit(
+                &mut trip,
+                TripEdit::SetPlaceStay {
+                    place_id: berlin,
+                    stay: PlaceStay::SameDay {
+                        stay_range_override: None,
+                        prefers_longer_stay: false,
+                    },
+                },
+            )
+            .unwrap();
+            session.trip_changed(trip.clone());
+            events_of_next_run(&mut receiver).await;
+
+            // Moving Amsterdam changes only the leg to Berlin, but the leg on from Berlin depends
+            // on its arrival, so both are planned again. The leg from Vienna is not.
+            let amsterdam = place_id(&trip, 0);
+            let haarlem = GeoCoordinates::from_degrees(52.387_4, 4.638_1).unwrap();
+            apply_edit(
+                &mut trip,
+                TripEdit::MovePlace {
+                    place_id: amsterdam,
+                    coordinates: haarlem,
+                },
+            )
+            .unwrap();
+            session.trip_changed(trip.clone());
+            let events = events_of_next_run(&mut receiver).await;
+            assert_eq!(replanned_places(&events), [berlin, place_id(&trip, 2)]);
+        }
+
+        /// Undoing an edit delivers the earlier results again.
+        #[tokio::test(start_paused = true)]
+        async fn undoing_an_edit_answers_from_the_cache() {
+            let (session, mut receiver) = session();
+            let mut trip = trip_with_places(&FOUR_CITIES);
+            session.trip_changed(trip.clone());
+            events_of_next_run(&mut receiver).await;
+
+            let berlin = place_id(&trip, 1);
+            let original = trip.itinerary.place(berlin).unwrap().coordinates;
+            let potsdam = GeoCoordinates::from_degrees(52.391_3, 13.066_8).unwrap();
+            apply_edit(
+                &mut trip,
+                TripEdit::MovePlace {
+                    place_id: berlin,
+                    coordinates: potsdam,
+                },
+            )
+            .unwrap();
+            session.trip_changed(trip.clone());
+            events_of_next_run(&mut receiver).await;
+
+            apply_edit(
+                &mut trip,
+                TripEdit::MovePlace {
+                    place_id: berlin,
+                    coordinates: original,
+                },
+            )
+            .unwrap();
+            session.trip_changed(trip.clone());
+            let events = events_of_next_run(&mut receiver).await;
+            assert_eq!(planned_places(&events).len(), 2);
+        }
+    }
+
+    /// Results that the session keeps.
+    mod kept_results {
+        use std::sync::{Arc, Mutex};
+
+        use btt_model::{LegPlanningResult, NoJourneyReason, PlanningSessionEvent};
+        use rustc_hash::FxHashMap;
+        use tokio::sync::mpsc;
+
+        use crate::input::{LegCacheKey, leg_chain_inputs};
+        use crate::input_testing::{FOUR_CITIES, place_id, trip_with_places};
+        use crate::session::{
+            DEFAULT_PLANNING_DEBOUNCE, LegResultStore, NoLegResultStore, TripPlanningSession,
+        };
+
+        use super::{
+            ChannelSink, events_of_next_run, planned_places, replanned_places, session,
+            stub_backend,
+        };
+
+        /// A new session loads the results that an earlier session stored.
+        ///
+        /// Reopening a trip then needs no replanning.
+        #[tokio::test(start_paused = true)]
+        async fn a_new_session_answers_from_the_result_store() {
+            /// Stored results, and the keys of loads that found one.
+            type MemoryStoreContents =
+                (FxHashMap<LegCacheKey, LegPlanningResult>, Vec<LegCacheKey>);
+
+            /// Keeps results and records the keys of loads that found one.
+            #[derive(Clone, Default)]
+            struct MemoryStore(Arc<Mutex<MemoryStoreContents>>);
+
+            impl LegResultStore for MemoryStore {
+                fn load(&self, key: LegCacheKey) -> Option<LegPlanningResult> {
+                    let mut contents = self.0.lock().unwrap();
+                    let found = contents.0.get(&key).cloned();
+                    if found.is_some() {
+                        contents.1.push(key);
+                    }
+                    found
+                }
+
+                fn store(&self, key: LegCacheKey, _: u64, result: &LegPlanningResult) {
+                    self.0.lock().unwrap().0.insert(key, result.clone());
+                }
+            }
+
+            let store = MemoryStore::default();
+            let trip = trip_with_places(&FOUR_CITIES);
+            for _ in 0..2 {
+                let (sender, mut receiver) = mpsc::unbounded_channel();
+                let session = TripPlanningSession::with_result_store(
+                    stub_backend(),
+                    ChannelSink(sender),
+                    store.clone(),
+                    DEFAULT_PLANNING_DEBOUNCE,
+                );
+                session.trip_changed(trip.clone());
+                let events = events_of_next_run(&mut receiver).await;
+                assert_eq!(planned_places(&events).len(), 3);
+            }
+            // The second session loads the three legs from the store. The planning of nearby days
+            // loads other keys too.
+            let namespace = stub_backend().cache_namespace();
+            let loaded = store.0.lock().unwrap().1.clone();
+            for chain in leg_chain_inputs(&trip) {
+                for index in 0..chain.legs.len() {
+                    assert!(loaded.contains(&chain.leg_cache_key(namespace, index)));
+                }
             }
         }
+
+        /// A leg whose extras are still missing gets them in the next run.
+        ///
+        /// A newer run can replace a run before the extras of its legs are done.
+        #[tokio::test(start_paused = true)]
+        async fn a_leg_that_still_waits_for_its_extras_gets_them_in_the_next_run() {
+            let (session, mut receiver) = session();
+            let trip = trip_with_places(&FOUR_CITIES);
+            session.trip_changed(trip.clone());
+            events_of_next_run(&mut receiver).await;
+
+            // A newer run replaced the run of this leg before its extras were done, which leaves its
+            // result in memory without them.
+            let vienna = place_id(&trip, 2);
+            {
+                let namespace = stub_backend().cache_namespace();
+                let mut state = session.shared.lock_state();
+                for chain in leg_chain_inputs(&trip) {
+                    for (index, leg) in chain.legs.iter().enumerate() {
+                        if leg.arrival_place_id == vienna {
+                            let key = chain.leg_cache_key(namespace, index);
+                            state.cached_results.get_mut(&key).unwrap().extras_planned = false;
+                        }
+                    }
+                }
+            }
+            // The trip is the same, so no leg is planned again, and only the extras of the leg
+            // are.
+            session.trip_changed(trip.clone());
+            let mut events = Vec::new();
+            while let Some(event) = receiver.recv().await {
+                let is_extras = matches!(event, PlanningSessionEvent::LegExtrasPlanned { .. });
+                events.push(event);
+                if is_extras {
+                    break;
+                }
+            }
+            assert_eq!(replanned_places(&events), Vec::new());
+            assert_eq!(planned_places(&events), Vec::new());
+            let extras: Vec<_> = events
+                .iter()
+                .filter_map(|event| match event {
+                    PlanningSessionEvent::LegExtrasPlanned {
+                        arrival_place_id, ..
+                    } => Some(*arrival_place_id),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(extras, [vienna]);
+        }
+
+        /// `NoLegResultStore` keeps nothing, so a session without a store caches in memory only.
+        #[test]
+        fn no_result_store_keeps_nothing() {
+            let store = NoLegResultStore;
+            let key = LegCacheKey(1);
+            store.store(
+                key,
+                1,
+                &LegPlanningResult::NoJourneyFound(NoJourneyReason::NoConnectionInWindow),
+            );
+            assert_eq!(store.load(key), None);
+        }
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn undoing_an_edit_answers_from_the_cache() {
-        let (session, mut receiver) = session();
-        let mut trip = trip_with_places(&FOUR_CITIES);
-        session.trip_changed(trip.clone());
-        events_of_next_run(&mut receiver).await;
+    /// Better days near the travel date.
+    mod nearby_days {
+        use btt_model::{LegPlanningResult, NoJourneyReason};
 
-        let berlin = place_id(&trip, 1);
-        let original = trip.itinerary.place(berlin).unwrap().coordinates;
-        let potsdam = GeoCoordinates::from_degrees(52.391_3, 13.066_8).unwrap();
-        apply_edit(
-            &mut trip,
-            TripEdit::MovePlace {
-                place_id: berlin,
-                coordinates: potsdam,
-            },
-        )
-        .unwrap();
-        session.trip_changed(trip.clone());
-        events_of_next_run(&mut receiver).await;
+        use crate::backend::LegPlanningBackend;
+        use crate::input::{leg_chain_inputs, leg_planning_inputs};
+        use crate::input_testing::{FOUR_CITIES, trip_with_places};
+        use crate::session;
 
-        apply_edit(
-            &mut trip,
-            TripEdit::MovePlace {
-                place_id: berlin,
-                coordinates: original,
-            },
-        )
-        .unwrap();
-        session.trip_changed(trip.clone());
-        let events = events_of_next_run(&mut receiver).await;
-        assert_eq!(planned_places(&events).len(), 2);
-    }
+        use super::stub_backend;
 
-    #[test]
-    fn only_a_much_better_day_is_suggested() {
-        let plan_with_cost = |cost: u32| {
-            let LegPlanningResult::Found(mut plan) = stub_backend_plan() else {
-                panic!("the stub always finds a journey");
+        /// Only a much better day is suggested.
+        #[test]
+        fn only_a_much_better_day_is_suggested() {
+            let plan_with_cost = |cost: u32| {
+                let LegPlanningResult::Found(mut plan) = stub_backend_plan() else {
+                    panic!("the stub always finds a journey");
+                };
+                plan.best_journey_cost = cost;
+                plan
             };
-            plan.best_journey_cost = cost;
-            plan
-        };
-        let current = LegPlanningResult::Found(plan_with_cost(1000));
-        // 90 minutes and 15% better is enough, less of either isn't.
-        assert!(is_much_better(Some(&current), &plan_with_cost(850)));
-        assert!(!is_much_better(Some(&current), &plan_with_cost(911)));
-        let short = LegPlanningResult::Found(plan_with_cost(400));
-        assert!(!is_much_better(Some(&short), &plan_with_cost(330)));
-        let none =
-            LegPlanningResult::NoJourneyFound(btt_model::NoJourneyReason::NoConnectionInWindow);
-        assert!(is_much_better(Some(&none), &plan_with_cost(5000)));
-    }
+            let current = LegPlanningResult::Found(plan_with_cost(1000));
+            // 90 minutes and 15% better is enough, but less of either is not.
+            assert!(session::is_much_better(
+                Some(&current),
+                &plan_with_cost(850)
+            ));
+            assert!(!session::is_much_better(
+                Some(&current),
+                &plan_with_cost(911)
+            ));
+            let short = LegPlanningResult::Found(plan_with_cost(400));
+            assert!(!session::is_much_better(Some(&short), &plan_with_cost(330)));
+            let none = LegPlanningResult::NoJourneyFound(NoJourneyReason::NoConnectionInWindow);
+            assert!(session::is_much_better(Some(&none), &plan_with_cost(5000)));
+        }
 
-    #[test]
-    fn a_shifted_chain_moves_every_leg_and_drops_picks() {
-        let trip = trip_with_places(&FOUR_CITIES);
-        let chain = crate::input::leg_chain_inputs(&trip)[0].clone();
-        let later = shifted_chain(&chain, 1).unwrap();
-        assert_eq!(
-            later.legs[0].input.departure_date,
-            chain.legs[0].input.departure_date.succ_opt().unwrap()
-        );
-        assert!(later.legs[0].input.chosen_journey.is_none());
-    }
+        /// A chain that is moved to another day has no journey that the traveller picked.
+        #[test]
+        fn a_shifted_chain_moves_every_leg_and_drops_picks() {
+            let trip = trip_with_places(&FOUR_CITIES);
+            let chain = leg_chain_inputs(&trip)[0].clone();
+            let later = session::shifted_chain(&chain, 1).unwrap();
+            assert_eq!(
+                later.legs[0].input.departure_date,
+                chain.legs[0].input.departure_date.succ_opt().unwrap()
+            );
+            assert!(later.legs[0].input.chosen_journey.is_none());
+        }
 
-    /// Plans the first leg of the four cities with the stub.
-    fn stub_backend_plan() -> LegPlanningResult {
-        let trip = trip_with_places(&FOUR_CITIES);
-        let input = &crate::input::leg_planning_inputs(&trip)[0].input;
-        let backend = stub_backend();
-        let LegPlanningBackend::Stub(stub) = backend.as_ref() else {
-            panic!("the test backend is the stub");
-        };
-        stub.plan_leg(input)
+        /// Plans the first leg of the trip with the stub.
+        fn stub_backend_plan() -> LegPlanningResult {
+            let trip = trip_with_places(&FOUR_CITIES);
+            let input = &leg_planning_inputs(&trip)[0].input;
+            let backend = stub_backend();
+            let LegPlanningBackend::Stub(stub) = backend.as_ref() else {
+                panic!("the test backend is the stub");
+            };
+            stub.plan_leg(input)
+        }
     }
 }

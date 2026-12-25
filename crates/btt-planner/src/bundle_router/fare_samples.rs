@@ -158,3 +158,52 @@ impl<P: JourneyPricer> TimetableBundleRouter<P> {
         samples
     }
 }
+
+#[cfg(test)]
+mod tests {
+    //! Demonstrations for the fare samples of a bundle with one train from Berlin to Hamburg.
+
+    use std::sync::Arc;
+
+    use btt_geo::TimeZoneFinder;
+    use chrono::NaiveDate;
+
+    use crate::bundle_router::TimetableBundleRouter;
+    use crate::bundle_router::fare_samples::FareSampleRide;
+    use crate::bundle_testing::berlin_hamburg_bundle;
+    use crate::pricing::NoPrice;
+
+    /// Returns a router on the bundle of one train.
+    fn router() -> TimetableBundleRouter {
+        TimetableBundleRouter::from_loaded(
+            berlin_hamburg_bundle(),
+            Arc::new(TimeZoneFinder::new()),
+            NoPrice,
+        )
+    }
+
+    /// A sample holds a ride of the operator on one of the days, with the stations of the ride.
+    #[test]
+    fn a_sample_holds_a_ride_and_its_stations() {
+        let days = [NaiveDate::from_ymd_opt(2026, 10, 3).unwrap()];
+        let samples: Vec<FareSampleRide> =
+            router().fare_sample_rides(&["db-fernverkehr"], 1, &days, 7);
+        assert_eq!(samples.len(), 1);
+        let FareSampleRide { ride, stations } = &samples[0];
+        assert_eq!(ride.train_label.category, "ICE");
+        let station_name =
+            |index: btt_model::LegPlanStationIndex| stations[usize::from(index.0)].name.as_str();
+        assert_eq!(station_name(ride.boarding_station), "Berlin");
+        assert_eq!(station_name(ride.alighting_station), "Hamburg");
+    }
+
+    /// A day outside the validity of the bundle is never picked.
+    ///
+    /// The bundle has no trains on that day, so a fare for the ride could not be asked.
+    #[test]
+    fn a_day_outside_the_validity_gives_no_sample() {
+        let days = [NaiveDate::from_ymd_opt(2027, 1, 1).unwrap()];
+        let samples = router().fare_sample_rides(&["db-fernverkehr"], 1, &days, 7);
+        assert!(samples.is_empty());
+    }
+}
