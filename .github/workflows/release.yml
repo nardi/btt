@@ -114,40 +114,18 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      # Windows and Linux get the bare executable. macOS needs the `.app` bundle to run at all.
-      - name: Build the app
-        run: |
-          if [ "$RUNNER_OS" = "macOS" ]; then
-            npx tauri build --bundles app --features portable-build
-          else
-            npx tauri build --no-bundle --features portable-build
-          fi
-      - name: Pack the portable folder
-        run: |
-          version="${GITHUB_REF_NAME#v}"
-          folder="BigTrainTrip-$version-portable"
-          mkdir "$folder"
-          case "$RUNNER_OS" in
-            Windows)
-              cp target/release/btt-app.exe "$folder/BigTrainTrip.exe"
-              7z a "$folder-windows.zip" "$folder"
-              echo "ARCHIVE=$folder-windows.zip" >> "$GITHUB_ENV"
-              ;;
-            Linux)
-              cp target/release/btt-app "$folder/BigTrainTrip"
-              tar -czf "$folder-linux.tar.gz" "$folder"
-              echo "ARCHIVE=$folder-linux.tar.gz" >> "$GITHUB_ENV"
-              ;;
-            macOS)
-              # `ditto` keeps the permissions and the extended attributes that the bundle needs.
-              ditto target/release/bundle/macos/BigTrainTrip.app "$folder/BigTrainTrip.app"
-              ditto -c -k --keepParent "$folder" "$folder-macos.zip"
-              echo "ARCHIVE=$folder-macos.zip" >> "$GITHUB_ENV"
-              ;;
-          esac
+      - name: Name the portable folder
+        id: name
+        run: echo "folder=BigTrainTrip-${GITHUB_REF_NAME#v}-portable" >> "$GITHUB_OUTPUT"
+      - id: portable
+        uses: ./.github/actions/desktop-archive
+        with:
+          folder: ${{ steps.name.outputs.folder }}
+          arguments: --features portable-build
       - name: Upload to the draft release
         env:
           GH_TOKEN: ${{ github.token }}
+          ARCHIVE: ${{ steps.portable.outputs.archive }}
         run: gh release upload "$GITHUB_REF_NAME" "$ARCHIVE" --repo "$GITHUB_REPOSITORY"
 
   # The viewer goes live at tag time, while the release is still a draft. That way the live

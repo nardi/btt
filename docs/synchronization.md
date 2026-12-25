@@ -77,14 +77,37 @@ The cookie has the path `/app/pairing/`, so the browser does not send it with ot
 - `otw-nostr` contains the transport, which converts the commands of `otw` to Nostr messages.
 - `btt-sync` connects these crates to the trips and travellers. `src-tauri` and `btt-web` save its changes and open the connections.
 
+## Test builds
+
+CI uploads builds with synchronization for each pull request. Download them under "Artifacts" on the summary page of the CI run. You must sign in to GitHub. GitHub deletes the files after 14 days.
+
+| Artifact | Content |
+| --- | --- |
+| `desktop-Linux`, `desktop-Windows`, `desktop-macOS` | An archive with the desktop app, which needs no installer |
+| `web-app` | The web app with its WebAssembly backend, the viewer and a timetable |
+
+The desktop apps are not signed, so Windows and macOS ask you to confirm that you want to open them. A test app has its own data folder, so the data of an installed app does not change. To test with your own trips, save them as files in the installed app and import the files.
+
+To run the web app, extract `web-app` into a folder and serve that folder:
+
+```bash
+python3 -m http.server 8080 --bind 127.0.0.1 -d <folder>
+```
+
+Then open `http://127.0.0.1:8080/app/`. A phone needs an HTTPS address, for example from `tailscale serve 8080`.
+
+A share link contains the address of the published web app, where synchronization is off. With a test build, select "Pair a device" and paste the link into the dialog.
+
 ## Builds with synchronization
 
 Set `VITE_SYNCHRONIZATION=true` for the build or the dev server. This applies to the desktop app and to the web app:
 
 ```bash
-VITE_SYNCHRONIZATION=true npm run dev
+BTT_DATA_DIRECTORY=/tmp/btt-test VITE_SYNCHRONIZATION=true npm run dev
 VITE_SYNCHRONIZATION=true npm run dev --workspace ui/web
 ```
+
+A desktop app from this code changes the format of the database, and a released app cannot open a database with a newer format. Set `BTT_DATA_DIRECTORY`, or add `--config src-tauri/test-build.conf.json` to `tauri build`, to keep the data of an installed app.
 
 `BTT_RELAY_URLS` replaces the relay list when the desktop app starts. `VITE_RELAY_URLS` replaces it when the web app is built. Both contain addresses with commas between them.
 

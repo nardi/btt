@@ -1,0 +1,57 @@
+name: Build the desktop archive
+description: >
+  Builds the desktop app without an installer and packs it into an archive. The job needs the Rust toolchain, Node, the npm packages and, on Linux, the Tauri system libraries.
+
+inputs:
+  folder:
+    description: The name of the folder in the archive, which is also the start of the archive name.
+    required: true
+  arguments:
+    description: More arguments for `tauri build`, with spaces between them.
+    required: true
+
+outputs:
+  archive:
+    description: The file name of the archive.
+    value: ${{ steps.pack.outputs.archive }}
+
+runs:
+  using: composite
+  steps:
+    # Windows and Linux get the bare executable. macOS needs the `.app` bundle to run at all.
+    - name: Build the app
+      shell: bash
+      env:
+        ARGUMENTS: ${{ inputs.arguments }}
+      # `$ARGUMENTS` has no quotes, so that the shell splits it into separate arguments.
+      run: |
+        if [ "$RUNNER_OS" = "macOS" ]; then
+          npx tauri build --bundles app $ARGUMENTS
+        else
+          npx tauri build --no-bundle $ARGUMENTS
+        fi
+    - name: Pack the folder
+      id: pack
+      shell: bash
+      env:
+        FOLDER: ${{ inputs.folder }}
+      run: |
+        mkdir "$FOLDER"
+        case "$RUNNER_OS" in
+          Windows)
+            cp target/release/btt-app.exe "$FOLDER/BigTrainTrip.exe"
+            7z a "$FOLDER-windows.zip" "$FOLDER"
+            echo "archive=$FOLDER-windows.zip" >> "$GITHUB_OUTPUT"
+            ;;
+          Linux)
+            cp target/release/btt-app "$FOLDER/BigTrainTrip"
+            tar -czf "$FOLDER-linux.tar.gz" "$FOLDER"
+            echo "archive=$FOLDER-linux.tar.gz" >> "$GITHUB_OUTPUT"
+            ;;
+          macOS)
+            # `ditto` keeps the permissions and the extended attributes that the bundle needs.
+            ditto target/release/bundle/macos/BigTrainTrip.app "$FOLDER/BigTrainTrip.app"
+            ditto -c -k --keepParent "$FOLDER" "$FOLDER-macos.zip"
+            echo "archive=$FOLDER-macos.zip" >> "$GITHUB_OUTPUT"
+            ;;
+        esac
