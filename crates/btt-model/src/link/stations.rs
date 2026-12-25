@@ -21,28 +21,10 @@ const DICTIONARY_FILE: &str = include_str!("../../data/stations.tsv");
 /// change, and the link then spends a few bytes on the difference.
 const MAXIMUM_OFFSET_MICRODEGREES: i64 = 20_000;
 
-/// A line of the dictionary.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct DictionaryStation {
-    /// Name of the station.
-    pub name: &'static str,
-    /// Latitude in microdegrees.
-    pub latitude: i32,
-    /// Longitude in microdegrees.
-    pub longitude: i32,
-    /// IANA time zone of the station.
-    pub time_zone: &'static str,
-}
-
-/// A station that matches a dictionary entry, with how far it lies from the entry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct DictionaryMatch {
-    /// Position of the entry in the dictionary.
-    pub index: usize,
-    /// The station's latitude minus the entry's, in microdegrees.
-    pub latitude_offset: i32,
-    /// The station's longitude minus the entry's, in microdegrees.
-    pub longitude_offset: i32,
+/// Returns the dictionary, which is parsed on first use.
+pub(super) fn dictionary() -> &'static StationDictionary {
+    static DICTIONARY: OnceLock<StationDictionary> = OnceLock::new();
+    DICTIONARY.get_or_init(|| StationDictionary::parse(DICTIONARY_FILE))
 }
 
 /// The stations of the dictionary file, and a lookup by name.
@@ -50,12 +32,6 @@ pub(super) struct DictionaryMatch {
 pub(super) struct StationDictionary {
     entries: Vec<DictionaryStation>,
     positions_by_name: HashMap<&'static str, Vec<usize>>,
-}
-
-/// Returns the dictionary, which is parsed on first use.
-pub(super) fn dictionary() -> &'static StationDictionary {
-    static DICTIONARY: OnceLock<StationDictionary> = OnceLock::new();
-    DICTIONARY.get_or_init(|| StationDictionary::parse(DICTIONARY_FILE))
 }
 
 impl StationDictionary {
@@ -131,71 +107,100 @@ impl StationDictionary {
     }
 }
 
+/// A line of the dictionary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct DictionaryStation {
+    /// Name of the station.
+    pub name: &'static str,
+    /// Latitude in microdegrees.
+    pub latitude: i32,
+    /// Longitude in microdegrees.
+    pub longitude: i32,
+    /// IANA time zone of the station.
+    pub time_zone: &'static str,
+}
+
+/// A station that matches a dictionary entry, with how far it lies from the entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct DictionaryMatch {
+    /// Position of the entry in the dictionary.
+    pub index: usize,
+    /// The station's latitude minus the entry's, in microdegrees.
+    pub latitude_offset: i32,
+    /// The station's longitude minus the entry's, in microdegrees.
+    pub longitude_offset: i32,
+}
+
 #[cfg(test)]
 mod tests {
-    use super::*;
+    //! The tests read the dictionary file and then match stations of leg plans to its entries.
+
     use crate::coordinates::GeoCoordinates;
+    use crate::link::stations;
+    use crate::link::stations::{
+        DictionaryMatch, DictionaryStation, StationDictionary, dictionary,
+    };
+    use crate::plan::LegPlanStation;
 
-    #[test]
-    fn every_line_of_the_file_is_a_station() {
-        let lines = DICTIONARY_FILE.lines().count();
-        assert_eq!(dictionary().len(), lines);
-        assert!(lines >= 1000);
-    }
-
-    #[test]
-    fn a_station_of_the_dictionary_finds_itself() {
-        let entry = dictionary().get(0).unwrap();
-        let station = LegPlanStation {
+    /// Returns the station of a leg plan that an entry stands for, moved by an offset in
+    /// microdegrees.
+    fn station_of(entry: &DictionaryStation, offset: (i32, i32)) -> LegPlanStation {
+        LegPlanStation {
             name: entry.name.into(),
             coordinates: GeoCoordinates::from_degrees(
-                f64::from(entry.latitude) / 1e6,
-                f64::from(entry.longitude) / 1e6,
+                f64::from(entry.latitude + offset.0) / 1e6,
+                f64::from(entry.longitude + offset.1) / 1e6,
             )
             .unwrap(),
             time_zone: entry.time_zone.into(),
-        };
-        let found = dictionary().find(&station).unwrap();
+        }
+    }
+
+    /// Each line of the file is a station.
+    ///
+    /// A skipped line would shift the numbers of the stations after it, and old links would
+    /// name other stations.
+    #[test]
+    fn every_line_of_the_file_is_a_station() {
+        let stations: &StationDictionary = dictionary();
+        let lines = stations::DICTIONARY_FILE.lines().count();
+        assert_eq!(stations.len(), lines);
+        assert!(lines >= 1000);
+    }
+
+    /// A station at the position of an entry matches the entry without an offset.
+    #[test]
+    fn a_station_of_the_dictionary_finds_itself() {
+        let entry = dictionary().get(0).unwrap();
+        let found: DictionaryMatch = dictionary().find(&station_of(entry, (0, 0))).unwrap();
         assert_eq!(found.index, 0);
         assert_eq!((found.latitude_offset, found.longitude_offset), (0, 0));
     }
 
-    #[test]
-    fn a_station_with_another_time_zone_or_far_away_is_not_found() {
-        let entry = dictionary().get(0).unwrap();
-        let near = GeoCoordinates::from_degrees(
-            f64::from(entry.latitude) / 1e6,
-            f64::from(entry.longitude) / 1e6,
-        )
-        .unwrap();
-        let other_zone = LegPlanStation {
-            name: entry.name.into(),
-            coordinates: near,
-            time_zone: "Pacific/Auckland".into(),
-        };
-        assert_eq!(dictionary().find(&other_zone), None);
-        let far = LegPlanStation {
-            name: entry.name.into(),
-            coordinates: GeoCoordinates::from_degrees(0.0, 0.0).unwrap(),
-            time_zone: entry.time_zone.into(),
-        };
-        assert_eq!(dictionary().find(&far), None);
-    }
-
+    /// A station near its entry matches it, and the match holds the offset.
+    ///
+    /// A timetable bundle can move a station a little, and the link then writes the difference.
     #[test]
     fn a_station_a_little_off_its_entry_reports_the_offset() {
         let entry = dictionary().get(1).unwrap();
-        let station = LegPlanStation {
-            name: entry.name.into(),
-            coordinates: GeoCoordinates::from_degrees(
-                f64::from(entry.latitude + 120) / 1e6,
-                f64::from(entry.longitude - 80) / 1e6,
-            )
-            .unwrap(),
-            time_zone: entry.time_zone.into(),
-        };
-        let found = dictionary().find(&station).unwrap();
+        let found = dictionary().find(&station_of(entry, (120, -80))).unwrap();
         assert_eq!(found.index, 1);
         assert_eq!((found.latitude_offset, found.longitude_offset), (120, -80));
+    }
+
+    /// A station in another time zone or far away does not match.
+    #[test]
+    fn a_station_with_another_time_zone_or_far_away_is_not_found() {
+        let entry = dictionary().get(0).unwrap();
+        let other_zone = LegPlanStation {
+            time_zone: "Pacific/Auckland".into(),
+            ..station_of(entry, (0, 0))
+        };
+        assert_eq!(dictionary().find(&other_zone), None);
+        let far = LegPlanStation {
+            coordinates: GeoCoordinates::from_degrees(0.0, 0.0).unwrap(),
+            ..station_of(entry, (0, 0))
+        };
+        assert_eq!(dictionary().find(&far), None);
     }
 }

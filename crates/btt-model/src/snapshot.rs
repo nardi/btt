@@ -1,4 +1,8 @@
 //! A trip with its planned journeys, as the traveller shares it with the web viewer.
+//!
+//! The module decides which parts of a trip the viewer receives, and defines the document of a
+//! trip file that the app can open again as a trip to edit. The format of the link that contains
+//! a snapshot is in [`link`](crate::link).
 
 use std::num::NonZeroU32;
 
@@ -21,136 +25,6 @@ use crate::plan::{
     LegPlanningResult, TrainLabel, TrainRide, TransferAndRide,
 };
 use crate::trip::{ChosenJourney, Trip, TripId, TripPreferences};
-
-/// Size of the steps that a snapshot places its places in, in microdegrees, which is about 11
-/// meters. A place is a point that the traveller picked on a map or found by search, and a
-/// difference of a few meters changes neither the map nor the stations around it, but it saves
-/// a byte in every link.
-pub(crate) const PLACE_STEP_MICRODEGREES: i64 = 100;
-
-/// Schema version that `StoredSnapshot` documents written by this build carry.
-///
-/// A change that old viewers cannot read bumps it. The viewer reads every older version, so a
-/// link that was sent once keeps opening.
-pub const SNAPSHOT_SCHEMA_VERSION: u16 = 2;
-
-/// A snapshot as it is exported, with the schema version of its document.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct StoredSnapshot {
-    /// Version of the document layout, which the reader checks before it reads the rest.
-    pub schema_version: u16,
-    /// The snapshot itself.
-    pub snapshot: TripSnapshot,
-    /// The trip with its settings and the journeys the traveller picked, so that the app can
-    /// open the file as a trip to edit. It has no ID and no travellers. The viewer ignores it.
-    /// Files from older versions do not have it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub editable_trip: Option<Trip>,
-}
-
-/// Why a trip file cannot be opened as a trip.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum TripFileError {
-    /// A newer version of the app wrote the file.
-    #[error("a newer version of the app wrote this file (schema version {0})")]
-    NewerSchema(u16),
-    /// The trip in the file breaks a rule that every trip follows.
-    #[error("the trip in this file is not valid: {0}")]
-    InvalidTrip(&'static str),
-}
-
-impl StoredSnapshot {
-    /// Builds the document of a `.btt` file from a snapshot and the trip it was made from.
-    ///
-    /// The document holds the trip a second time as `editable_trip`, without its ID and without
-    /// its travellers. Traveller profiles are not in the file, so their IDs have no use for the
-    /// reader.
-    pub fn of_trip(snapshot: TripSnapshot, trip: &Trip) -> Self {
-        let mut editable_trip = trip.clone();
-        editable_trip.id = TripId(Uuid::nil());
-        editable_trip.preferences.traveller_ids.clear();
-        Self {
-            schema_version: SNAPSHOT_SCHEMA_VERSION,
-            snapshot,
-            editable_trip: Some(editable_trip),
-        }
-    }
-
-    /// Returns the trip of the document as a new trip to edit, with a new ID.
-    ///
-    /// A document without `editable_trip` gives the trip of the snapshot, with default settings.
-    /// The chosen journey of each planned leg then becomes a picked journey, so that the planner
-    /// keeps the journeys of the file where the timetable still has them.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when a newer version of the app wrote the document, or when the trip
-    /// has too many places or two places with the same ID.
-    pub fn into_editable_trip(self) -> Result<Trip, TripFileError> {
-        if self.schema_version > SNAPSHOT_SCHEMA_VERSION {
-            return Err(TripFileError::NewerSchema(self.schema_version));
-        }
-        let mut trip = match self.editable_trip {
-            Some(trip) => trip,
-            None => trip_with_snapshot_choices(self.snapshot),
-        };
-        let place_ids: Vec<u32> = trip
-            .itinerary
-            .trip_places()
-            .map(|place| place.id.0.get())
-            .collect();
-        if place_ids.len() > MAXIMUM_PLACE_COUNT {
-            return Err(TripFileError::InvalidTrip("it has too many places"));
-        }
-        let mut sorted_ids = place_ids.clone();
-        sorted_ids.sort_unstable();
-        sorted_ids.dedup();
-        if sorted_ids.len() != place_ids.len() {
-            return Err(TripFileError::InvalidTrip("two places have the same ID"));
-        }
-        trip.id = TripId::new_v7();
-        trip.preferences.traveller_ids.clear();
-        // A new place must not reuse the ID of a place in the file.
-        trip.next_place_id = trip.next_place_id.max(next_place_id_after(&trip.itinerary));
-        drop_choices_of_missing_legs(&mut trip);
-        Ok(trip)
-    }
-}
-
-/// Returns the trip of a snapshot with the chosen journey of each planned leg as a picked
-/// journey.
-fn trip_with_snapshot_choices(snapshot: TripSnapshot) -> Trip {
-    let mut trip = snapshot.trip;
-    let choices: Vec<ChosenJourney> = trip
-        .itinerary
-        .legs()
-        .filter_map(|leg| {
-            let snapshot_leg = snapshot
-                .legs
-                .iter()
-                .find(|snapshot_leg| snapshot_leg.arrival_place_id == leg.arrival_place.id)?;
-            let LegPlanningResult::Found(plan) = &snapshot_leg.result else {
-                return None;
-            };
-            Some(ChosenJourney {
-                departure_place_id: leg.departure_place.id,
-                arrival_place_id: leg.arrival_place.id,
-                choice: JourneyChoice::of_journey(&plan.chosen_journey),
-            })
-        })
-        .collect();
-    trip.chosen_journeys = choices;
-    trip
-}
-
-/// The result for one leg of a snapshot.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct SnapshotLeg {
-    /// Place at which the leg arrives, which identifies the leg in the itinerary.
-    pub arrival_place_id: TripPlaceId,
-    /// The journeys of the leg, or why there are none.
-    pub result: LegPlanningResult,
-}
 
 /// Everything the web viewer shows of a trip, already computed.
 ///
@@ -269,6 +143,147 @@ impl TripSnapshot {
     }
 }
 
+/// The result for one leg of a snapshot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SnapshotLeg {
+    /// Place at which the leg arrives, which identifies the leg in the itinerary.
+    pub arrival_place_id: TripPlaceId,
+    /// The journeys of the leg, or why there are none.
+    pub result: LegPlanningResult,
+}
+
+/// A snapshot as it is exported, with the schema version of its document.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct StoredSnapshot {
+    /// Version of the document layout, which the reader checks before it reads the rest.
+    pub schema_version: u16,
+    /// The snapshot itself.
+    pub snapshot: TripSnapshot,
+    /// The trip with its settings and the journeys the traveller picked, so that the app can
+    /// open the file as a trip to edit. It has no ID and no travellers. The viewer ignores it.
+    /// Files from older versions do not have it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editable_trip: Option<Trip>,
+}
+
+impl StoredSnapshot {
+    /// Builds the document of a `.btt` file from a snapshot and the trip it was made from.
+    ///
+    /// The document holds the trip a second time as `editable_trip`, without its ID and without
+    /// its travellers. Traveller profiles are not in the file, so their IDs have no use for the
+    /// reader.
+    pub fn of_trip(snapshot: TripSnapshot, trip: &Trip) -> Self {
+        let mut editable_trip = trip.clone();
+        editable_trip.id = TripId(Uuid::nil());
+        editable_trip.preferences.traveller_ids.clear();
+        Self {
+            schema_version: SNAPSHOT_SCHEMA_VERSION,
+            snapshot,
+            editable_trip: Some(editable_trip),
+        }
+    }
+
+    /// Returns the trip of the document as a new trip to edit, with a new ID.
+    ///
+    /// A document without `editable_trip` gives the trip of the snapshot, with default settings.
+    /// The chosen journey of each planned leg then becomes a picked journey, so that the planner
+    /// keeps the journeys of the file where the timetable still has them.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a newer version of the app wrote the document, or when the trip
+    /// has too many places or two places with the same ID.
+    pub fn into_editable_trip(self) -> Result<Trip, TripFileError> {
+        if self.schema_version > SNAPSHOT_SCHEMA_VERSION {
+            return Err(TripFileError::NewerSchema(self.schema_version));
+        }
+        let mut trip = match self.editable_trip {
+            Some(trip) => trip,
+            None => trip_with_snapshot_choices(self.snapshot),
+        };
+        let place_ids: Vec<u32> = trip
+            .itinerary
+            .trip_places()
+            .map(|place| place.id.0.get())
+            .collect();
+        if place_ids.len() > MAXIMUM_PLACE_COUNT {
+            return Err(TripFileError::InvalidTrip("it has too many places"));
+        }
+        let mut sorted_ids = place_ids.clone();
+        sorted_ids.sort_unstable();
+        sorted_ids.dedup();
+        if sorted_ids.len() != place_ids.len() {
+            return Err(TripFileError::InvalidTrip("two places have the same ID"));
+        }
+        trip.id = TripId::new_v7();
+        trip.preferences.traveller_ids.clear();
+        // A new place must not reuse the ID of a place in the file.
+        trip.next_place_id = trip.next_place_id.max(next_place_id_after(&trip.itinerary));
+        drop_choices_of_missing_legs(&mut trip);
+        Ok(trip)
+    }
+}
+
+/// Why a trip file cannot be opened as a trip.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum TripFileError {
+    /// A newer version of the app wrote the file.
+    #[error("a newer version of the app wrote this file (schema version {0})")]
+    NewerSchema(u16),
+    /// The trip in the file breaks a rule that every trip follows.
+    #[error("the trip in this file is not valid: {0}")]
+    InvalidTrip(&'static str),
+}
+
+/// Schema version that `StoredSnapshot` documents written by this build carry.
+///
+/// A change that old viewers cannot read bumps it. The viewer reads every older version, so a
+/// link that was sent once keeps opening.
+pub const SNAPSHOT_SCHEMA_VERSION: u16 = 2;
+
+/// Returns the place ID that follows the highest ID of the itinerary, which is how a reader
+/// restores the counter of a snapshot that does not hold it.
+pub(crate) fn next_place_id_after(itinerary: &Itinerary) -> NonZeroU32 {
+    let highest = itinerary
+        .trip_places()
+        .map(|place| place.id.0.get())
+        .max()
+        .unwrap_or(0);
+    NonZeroU32::new(highest.saturating_add(1)).unwrap_or(NonZeroU32::MIN)
+}
+
+/// Size of the steps that a snapshot places its places in, in microdegrees, which is about 11
+/// meters. A place is a point that the traveller picked on a map or found by search, and a
+/// difference of a few meters changes neither the map nor the stations around it, but it saves
+/// a byte in every link.
+pub(crate) const PLACE_STEP_MICRODEGREES: i64 = 100;
+
+/// Returns the trip of a snapshot with the chosen journey of each planned leg as a picked
+/// journey.
+fn trip_with_snapshot_choices(snapshot: TripSnapshot) -> Trip {
+    let mut trip = snapshot.trip;
+    let choices: Vec<ChosenJourney> = trip
+        .itinerary
+        .legs()
+        .filter_map(|leg| {
+            let snapshot_leg = snapshot
+                .legs
+                .iter()
+                .find(|snapshot_leg| snapshot_leg.arrival_place_id == leg.arrival_place.id)?;
+            let LegPlanningResult::Found(plan) = &snapshot_leg.result else {
+                return None;
+            };
+            Some(ChosenJourney {
+                departure_place_id: leg.departure_place.id,
+                arrival_place_id: leg.arrival_place.id,
+                choice: JourneyChoice::of_journey(&plan.chosen_journey),
+            })
+        })
+        .collect();
+    trip.chosen_journeys = choices;
+    trip
+}
+
 /// Returns the trip as the snapshot keeps it: without an ID, without traveller profiles, without
 /// the journeys the traveller picked and without the settings that only steer the planner. Those
 /// settings have their default values, because the viewer shows the planned journeys and has no
@@ -286,17 +301,6 @@ fn shared_trip(trip: &Trip) -> Trip {
         chosen_journeys: Vec::new(),
         leg_transfer_overrides: Vec::new(),
     }
-}
-
-/// Returns the place ID that follows the highest ID of the itinerary, which is how a reader
-/// restores the counter of a snapshot that does not hold it.
-pub(crate) fn next_place_id_after(itinerary: &Itinerary) -> NonZeroU32 {
-    let highest = itinerary
-        .trip_places()
-        .map(|place| place.id.0.get())
-        .max()
-        .unwrap_or(0);
-    NonZeroU32::new(highest.saturating_add(1)).unwrap_or(NonZeroU32::MIN)
 }
 
 /// Returns the itinerary with every place at the nearest multiple of `PLACE_STEP_MICRODEGREES`
@@ -465,5 +469,192 @@ fn shared_journey(journey: &Journey) -> Journey {
             total_cost: 0,
         }),
         alternative_kind: journey.alternative_kind,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! The tests take a snapshot of a trip with settings, reduce it and then open it again from a
+    //! trip file.
+
+    use std::num::NonZeroU32;
+
+    use uuid::Uuid;
+
+    use crate::itinerary::TripPlaceId;
+    use crate::snapshot::{PLACE_STEP_MICRODEGREES, SnapshotLeg, TripSnapshot};
+    use crate::snapshot_testing::small_snapshot;
+    use crate::trip::{PriceWeight, TravellerId, Trip, TripId, TripPreferences};
+
+    /// Returns the trip of the small snapshot with a traveller and a price weight of its own.
+    fn trip_with_settings() -> Trip {
+        let mut trip = small_snapshot().trip;
+        trip.id = TripId::new_v7();
+        trip.preferences.traveller_ids.push(TravellerId::new_v7());
+        trip.preferences.price_weight = PriceWeight::FRUGAL;
+        trip
+    }
+
+    /// Returns a snapshot of the trip with the legs of the small snapshot.
+    fn snapshot_of(trip: &Trip, legs: &[SnapshotLeg]) -> TripSnapshot {
+        let snapshot = small_snapshot();
+        TripSnapshot::new(trip, legs, snapshot.planned_at, snapshot.bundle_version)
+    }
+
+    /// A snapshot holds the legs in itinerary order and drops legs that the trip does not have.
+    #[test]
+    fn a_snapshot_holds_the_legs_of_the_itinerary_in_order() {
+        let mut legs = small_snapshot().legs;
+        legs.reverse();
+        let mut stale = legs[0].clone();
+        stale.arrival_place_id = TripPlaceId(NonZeroU32::MAX);
+        legs.push(stale);
+        let snapshot = snapshot_of(&trip_with_settings(), &legs);
+        assert_eq!(snapshot.legs, small_snapshot().legs);
+    }
+
+    /// A snapshot has no ID, travellers or settings of the trip.
+    ///
+    /// A shared link then says nothing about the person who planned the trip.
+    #[test]
+    fn a_snapshot_keeps_nothing_about_the_traveller() {
+        let snapshot = snapshot_of(&trip_with_settings(), &small_snapshot().legs);
+        assert_eq!(snapshot.trip.id, TripId(Uuid::nil()));
+        assert_eq!(snapshot.trip.preferences, TripPreferences::default());
+        assert!(snapshot.trip.chosen_journeys.is_empty());
+    }
+
+    /// A snapshot places each place on a grid of steps of about 11 meters.
+    #[test]
+    fn a_snapshot_places_each_place_on_a_grid() {
+        let trip = trip_with_settings();
+        let snapshot = snapshot_of(&trip, &small_snapshot().legs);
+        let step = i32::try_from(PLACE_STEP_MICRODEGREES).unwrap();
+        for (shared, original) in snapshot
+            .trip
+            .itinerary
+            .trip_places()
+            .zip(trip.itinerary.trip_places())
+        {
+            let latitude = shared.coordinates.latitude.microdegrees();
+            assert_eq!(latitude % step, 0);
+            assert!((latitude - original.coordinates.latitude.microdegrees()).abs() <= step / 2);
+        }
+    }
+
+    /// The snapshot can drop more parts of the trip, so that its link is shorter.
+    mod smaller_links {
+        use crate::plan::LegPlanningResult;
+        use crate::snapshot_testing::small_snapshot;
+
+        /// Without alternatives, a leg keeps only the stations that its chosen journey uses.
+        #[test]
+        fn chosen_journeys_only_drops_the_alternatives() {
+            let smaller = small_snapshot().chosen_journeys_only();
+            let LegPlanningResult::Found(plan) = &smaller.legs[0].result else {
+                panic!("The day leg has a plan.");
+            };
+            assert!(plan.alternative_journeys.is_empty());
+            assert_eq!(plan.station_table.len(), 3);
+        }
+
+        /// Without prices, no journey has a price.
+        #[test]
+        fn without_prices_drops_each_price() {
+            let smaller = small_snapshot().without_prices();
+            let LegPlanningResult::Found(plan) = &smaller.legs[0].result else {
+                panic!("The day leg has a plan.");
+            };
+            assert_eq!(plan.chosen_journey.cost_parts.unwrap().price, None);
+        }
+
+        /// A place keeps its name when it names a city, because the link writes it in few bits.
+        #[test]
+        fn without_place_names_keeps_the_names_of_cities() {
+            let smaller = small_snapshot().without_place_names();
+            let names: Vec<_> = smaller
+                .trip
+                .itinerary
+                .trip_places()
+                .map(|place| place.name.as_str())
+                .collect();
+            assert_eq!(names, ["Amsterdam", "Vienna", "Rome", ""]);
+        }
+    }
+
+    /// A trip file holds a snapshot and can open as a new trip.
+    mod trip_files {
+        use crate::itinerary::Itinerary;
+        use crate::snapshot::tests::trip_with_settings;
+        use crate::snapshot::{
+            SNAPSHOT_SCHEMA_VERSION, StoredSnapshot, TripFileError, next_place_id_after,
+        };
+        use crate::snapshot_testing::small_snapshot;
+        use crate::trip::PriceWeight;
+
+        /// The new trip keeps the settings of the original trip under another ID.
+        ///
+        /// The file holds no travellers, so the new trip has none.
+        #[test]
+        fn a_trip_file_opens_as_a_new_trip() {
+            let original = trip_with_settings();
+            let document = StoredSnapshot::of_trip(small_snapshot(), &original);
+            assert_eq!(document.schema_version, SNAPSHOT_SCHEMA_VERSION);
+
+            let trip = document.into_editable_trip().unwrap();
+            assert_ne!(trip.id, original.id);
+            assert_eq!(trip.preferences.price_weight, PriceWeight::FRUGAL);
+            assert!(trip.preferences.traveller_ids.is_empty());
+        }
+
+        /// A file without an editable trip turns the journeys of the snapshot into choices.
+        ///
+        /// The planner then keeps the journeys of the file where the timetable still has them.
+        #[test]
+        fn a_file_without_an_editable_trip_takes_the_journeys_as_choices() {
+            let document = StoredSnapshot {
+                schema_version: SNAPSHOT_SCHEMA_VERSION,
+                snapshot: small_snapshot(),
+                editable_trip: None,
+            };
+            let trip = document.into_editable_trip().unwrap();
+            // The third leg has no journey, so it has no choice.
+            assert_eq!(trip.chosen_journeys.len(), 2);
+        }
+
+        /// The next ID follows the highest ID of the places.
+        #[test]
+        fn the_next_place_id_follows_the_highest_id() {
+            let trip = small_snapshot().trip;
+            assert_eq!(next_place_id_after(&trip.itinerary).get(), 5);
+        }
+
+        /// A file of a newer version of the app is refused.
+        #[test]
+        fn a_file_of_a_newer_version_is_refused() {
+            let document = StoredSnapshot {
+                schema_version: SNAPSHOT_SCHEMA_VERSION + 1,
+                snapshot: small_snapshot(),
+                editable_trip: None,
+            };
+            assert_eq!(
+                document.into_editable_trip(),
+                Err(TripFileError::NewerSchema(SNAPSHOT_SCHEMA_VERSION + 1))
+            );
+        }
+
+        /// A file with two places of one ID is refused.
+        #[test]
+        fn a_file_with_two_places_of_one_id_is_refused() {
+            let mut trip = small_snapshot().trip;
+            if let Itinerary::Route(route) = &mut trip.itinerary {
+                route.destination.id = route.origin.id;
+            }
+            let document = StoredSnapshot::of_trip(small_snapshot(), &trip);
+            assert_eq!(
+                document.into_editable_trip(),
+                Err(TripFileError::InvalidTrip("two places have the same ID"))
+            );
+        }
     }
 }

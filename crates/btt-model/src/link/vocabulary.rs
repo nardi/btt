@@ -206,8 +206,18 @@ fn quoted_literal(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    //! The tests check the lists, look up texts in them and render them for the web viewer.
 
+    use crate::link::vocabulary::{CATEGORIES, OPERATORS, TIME_ZONES, index_of, typescript_module};
+
+    /// A text has the index of its position in a vocabulary.
+    #[test]
+    fn a_text_has_the_index_of_its_entry() {
+        assert_eq!(index_of(CATEGORIES, CATEGORIES[1]), Some(1));
+        assert_eq!(index_of(CATEGORIES, "no such category"), None);
+    }
+
+    /// No vocabulary repeats an entry.
     #[test]
     fn no_vocabulary_repeats_an_entry() {
         for vocabulary in [TIME_ZONES, CATEGORIES, OPERATORS] {
@@ -216,5 +226,15 @@ mod tests {
             sorted.dedup();
             assert_eq!(sorted.len(), vocabulary.len());
         }
+    }
+
+    /// The TypeScript module for the web viewer declares each vocabulary.
+    #[test]
+    fn the_typescript_module_declares_each_vocabulary() {
+        let module = typescript_module();
+        for name in ["timeZones", "categories", "operators"] {
+            assert!(module.contains(&format!("export const {name}: readonly string[] = [")));
+        }
+        assert!(module.contains(&format!("\"{}\",", TIME_ZONES[0])));
     }
 }

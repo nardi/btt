@@ -16,100 +16,137 @@ use crate::itinerary::{Itinerary, SameDayStayRange, StationSearchRadius, TripPla
 use crate::plan::JourneyChoice;
 use crate::time::{DailyTimeWindow, DurationMinutes, LocalTimeOfDay, TravelDayWindows};
 
-/// Identifies a trip. A UUID v7, so trips imported from another machine never collide.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Type,
-)]
-#[serde(transparent)]
-pub struct TripId(pub Uuid);
+/// A planned multi-stop train trip.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
+pub struct Trip {
+    /// Identifies the trip across machines.
+    pub id: TripId,
+    /// Name shown in the trip list.
+    pub name: SmolStr,
+    /// Date of the first leg's departure, before any nights at via places.
+    pub start_date: NaiveDate,
+    /// The ordered places of the trip.
+    pub itinerary: Itinerary,
+    /// Trip-wide planning preferences.
+    pub preferences: TripPreferences,
+    /// Next free `TripPlaceId` in this trip. IDs of removed places are never reused.
+    pub next_place_id: NonZeroU32,
+    /// Journeys the traveller picked instead of the planner's pick, at most one per leg.
+    #[serde(default)]
+    pub chosen_journeys: Vec<ChosenJourney>,
+    /// Legs whose minimum transfer time differs from the trip-wide one, at most one per leg.
+    #[serde(default)]
+    pub leg_transfer_overrides: Vec<LegTransferOverride>,
+}
 
-impl TripId {
-    /// Creates a new time-ordered trip ID.
-    pub fn new_v7() -> Self {
-        Self(Uuid::now_v7())
+impl Trip {
+    /// Creates an empty trip with default preferences.
+    pub fn new(name: SmolStr, start_date: NaiveDate) -> Self {
+        Self {
+            id: TripId::new_v7(),
+            name,
+            start_date,
+            itinerary: Itinerary::Empty,
+            preferences: TripPreferences::default(),
+            next_place_id: NonZeroU32::MIN,
+            chosen_journeys: Vec::new(),
+            leg_transfer_overrides: Vec::new(),
+        }
+    }
+
+    /// Returns the minimum transfer time that applies to the leg between two places, which is
+    /// the override of that leg when it has one and the trip-wide time otherwise.
+    pub fn minimum_transfer_time_of_leg(
+        &self,
+        departure_place_id: TripPlaceId,
+        arrival_place_id: TripPlaceId,
+    ) -> DurationMinutes {
+        self.leg_transfer_overrides
+            .iter()
+            .find(|leg| {
+                leg.departure_place_id == departure_place_id
+                    && leg.arrival_place_id == arrival_place_id
+            })
+            .map_or(self.preferences.minimum_transfer_time, |leg| {
+                leg.minimum_transfer_time
+            })
+    }
+
+    /// Returns the places of the trip in travel order, for the small map of the trip list.
+    pub fn summary_route(&self) -> Vec<TripSummaryStop> {
+        let origin = self
+            .itinerary
+            .trip_places()
+            .next()
+            .map(|place| TripSummaryStop {
+                coordinates: place.coordinates,
+                station_search_radius: place.station_search_radius,
+                arrives_by_night: false,
+            });
+        let arrivals = self.itinerary.legs().map(|leg| TripSummaryStop {
+            coordinates: leg.arrival_place.coordinates,
+            station_search_radius: leg.arrival_place.station_search_radius,
+            arrives_by_night: leg.travel_mode.is_overnight(),
+        });
+        origin.into_iter().chain(arrivals).collect()
     }
 }
 
-/// Identifies a traveller profile, which lives outside any single trip.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Type,
-)]
-#[serde(transparent)]
-pub struct TravellerId(pub Uuid);
+/// Trip-wide planning preferences. Places and legs can override some of them.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
+pub struct TripPreferences {
+    /// Windows for places without their own override.
+    pub default_windows: TravelDayWindows,
+    /// Trade-off between travel time and transfers.
+    pub transfer_aversion: TransferAversion,
+    /// Stay range for same-day places without their own override.
+    pub default_same_day_stay: SameDayStayRange,
+    /// How the planner treats trains the pass does not cover.
+    pub pass_policy: InterrailPassPolicy,
+    /// Shortest time allowed between arriving on one train and departing on the next.
+    pub minimum_transfer_time: DurationMinutes,
+    /// Travellers on this trip, referring to profiles from the traveller screen.
+    #[specta(type = Vec<TravellerId>)]
+    pub traveller_ids: SmallVec<[TravellerId; 4]>,
+    /// Class for passes and fares.
+    pub travel_class: TravelClass,
+    /// Weight of price against travel time in scoring.
+    pub price_weight: PriceWeight,
+    /// How tickets are chosen.
+    pub ticket_preferences: TicketPreferences,
+}
 
-impl TravellerId {
-    /// Creates a new time-ordered traveller ID.
-    pub fn new_v7() -> Self {
-        Self(Uuid::now_v7())
+impl Default for TripPreferences {
+    fn default() -> Self {
+        let time = |hour: u16| {
+            LocalTimeOfDay::from_hour_and_minute(hour, 0).unwrap_or(LocalTimeOfDay::MIDNIGHT)
+        };
+        Self {
+            default_windows: TravelDayWindows {
+                departure: DailyTimeWindow::from_start_and_end(time(7), time(20)),
+                arrival: DailyTimeWindow::from_start_and_end(time(7), time(23)),
+            },
+            transfer_aversion: TransferAversion { percent: 50 },
+            default_same_day_stay: SameDayStayRange {
+                minimum: DurationMinutes::from_hours_and_minutes(2, 0),
+                maximum_beyond_minimum: None,
+            },
+            pass_policy: InterrailPassPolicy::PreferPass,
+            minimum_transfer_time: DurationMinutes(10),
+            traveller_ids: SmallVec::new(),
+            travel_class: TravelClass::Second,
+            price_weight: PriceWeight {
+                hundredths_of_minute_per_euro: 0,
+            },
+            ticket_preferences: TicketPreferences::default(),
+        }
     }
-}
-
-/// How the planner treats trains the Interrail pass does not cover.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
-pub enum InterrailPassPolicy {
-    /// Never board trains the pass does not cover.
-    PassOnly,
-    /// Allow trains the pass does not cover, with a penalty.
-    PreferPass,
-    /// Treat all trains the same.
-    Ignore,
-}
-
-/// Travel class for passes and fares.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
-pub enum TravelClass {
-    /// First class.
-    First,
-    /// Second class.
-    Second,
 }
 
 bounded_integer! {
     /// Trade-off between travel time and transfers. 0 favors the shortest travel time, 100 the
     /// fewest transfers.
     TransferAversion { percent: u8 } in 0, 100
-}
-
-/// The kind of single ticket the optimizer prices.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
-pub enum FareType {
-    /// Full flexibility, valid on any train of the day.
-    Flexible,
-    /// The cheaper ticket that ties the traveller to one train.
-    Saver,
-}
-
-/// How tickets for the trip are chosen. The options are independent switches.
-#[allow(clippy::struct_excessive_bools)]
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
-pub struct TicketPreferences {
-    /// Whether the optimizer compares an Interrail pass with single tickets.
-    pub consider_passes: bool,
-    /// Whether children travelling with an adult on a pass are priced as free.
-    pub consider_families: bool,
-    /// The kind of single ticket to price.
-    pub fare_type: FareType,
-    /// Whether optional seat reservations are bought, so they count in the price.
-    pub reserve_optional_seats: bool,
-    /// Whether prices are looked up on the booking sites of operators. These sites are not
-    /// meant to be read by programs, so the lookup is a choice.
-    pub live_prices: bool,
-    /// The day tickets are assumed to be bought, which decides the booking window. `None` means
-    /// today.
-    pub assumed_purchase_date: Option<NaiveDate>,
-}
-
-impl Default for TicketPreferences {
-    fn default() -> Self {
-        Self {
-            consider_passes: true,
-            consider_families: true,
-            fare_type: FareType::Flexible,
-            reserve_optional_seats: false,
-            live_prices: true,
-            assumed_purchase_date: None,
-        }
-    }
 }
 
 bounded_integer! {
@@ -173,78 +210,78 @@ impl PriceWeight {
     }
 }
 
-/// Trip-wide planning preferences. Places and legs can override some of them.
+/// How tickets for the trip are chosen. The options are independent switches.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
-pub struct TripPreferences {
-    /// Windows for places without their own override.
-    pub default_windows: TravelDayWindows,
-    /// Trade-off between travel time and transfers.
-    pub transfer_aversion: TransferAversion,
-    /// Stay range for same-day places without their own override.
-    pub default_same_day_stay: SameDayStayRange,
-    /// How the planner treats trains the pass does not cover.
-    pub pass_policy: InterrailPassPolicy,
-    /// Shortest time allowed between arriving on one train and departing on the next.
-    pub minimum_transfer_time: DurationMinutes,
-    /// Travellers on this trip, referring to profiles from the traveller screen.
-    #[specta(type = Vec<TravellerId>)]
-    pub traveller_ids: SmallVec<[TravellerId; 4]>,
-    /// Class for passes and fares.
-    pub travel_class: TravelClass,
-    /// Weight of price against travel time in scoring.
-    pub price_weight: PriceWeight,
-    /// How tickets are chosen.
-    pub ticket_preferences: TicketPreferences,
+pub struct TicketPreferences {
+    /// Whether the optimizer compares an Interrail pass with single tickets.
+    pub consider_passes: bool,
+    /// Whether children travelling with an adult on a pass are priced as free.
+    pub consider_families: bool,
+    /// The kind of single ticket to price.
+    pub fare_type: FareType,
+    /// Whether optional seat reservations are bought, so they count in the price.
+    pub reserve_optional_seats: bool,
+    /// Whether prices are looked up on the booking sites of operators. These sites are not
+    /// meant to be read by programs, so the lookup is a choice.
+    pub live_prices: bool,
+    /// The day tickets are assumed to be bought, which decides the booking window. `None` means
+    /// today.
+    pub assumed_purchase_date: Option<NaiveDate>,
 }
 
-impl Default for TripPreferences {
+impl Default for TicketPreferences {
     fn default() -> Self {
-        let time = |hour: u16| {
-            LocalTimeOfDay::from_hour_and_minute(hour, 0).unwrap_or(LocalTimeOfDay::MIDNIGHT)
-        };
         Self {
-            default_windows: TravelDayWindows {
-                departure: DailyTimeWindow::from_start_and_end(time(7), time(20)),
-                arrival: DailyTimeWindow::from_start_and_end(time(7), time(23)),
-            },
-            transfer_aversion: TransferAversion { percent: 50 },
-            default_same_day_stay: SameDayStayRange {
-                minimum: DurationMinutes::from_hours_and_minutes(2, 0),
-                maximum_beyond_minimum: None,
-            },
-            pass_policy: InterrailPassPolicy::PreferPass,
-            minimum_transfer_time: DurationMinutes(10),
-            traveller_ids: SmallVec::new(),
-            travel_class: TravelClass::Second,
-            price_weight: PriceWeight {
-                hundredths_of_minute_per_euro: 0,
-            },
-            ticket_preferences: TicketPreferences::default(),
+            consider_passes: true,
+            consider_families: true,
+            fare_type: FareType::Flexible,
+            reserve_optional_seats: false,
+            live_prices: true,
+            assumed_purchase_date: None,
         }
     }
 }
 
-/// A planned multi-stop train trip.
+/// The kind of single ticket the optimizer prices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
+pub enum FareType {
+    /// Full flexibility, valid on any train of the day.
+    Flexible,
+    /// The cheaper ticket that ties the traveller to one train.
+    Saver,
+}
+
+/// Travel class for passes and fares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
+pub enum TravelClass {
+    /// First class.
+    First,
+    /// Second class.
+    Second,
+}
+
+/// How the planner treats trains the Interrail pass does not cover.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
+pub enum InterrailPassPolicy {
+    /// Never board trains the pass does not cover.
+    PassOnly,
+    /// Allow trains the pass does not cover, with a penalty.
+    PreferPass,
+    /// Treat all trains the same.
+    Ignore,
+}
+
+/// A journey the traveller picked for the leg between two places. A reorder that separates the
+/// two places drops it, because that leg no longer exists.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
-pub struct Trip {
-    /// Identifies the trip across machines.
-    pub id: TripId,
-    /// Name shown in the trip list.
-    pub name: SmolStr,
-    /// Date of the first leg's departure, before any nights at via places.
-    pub start_date: NaiveDate,
-    /// The ordered places of the trip.
-    pub itinerary: Itinerary,
-    /// Trip-wide planning preferences.
-    pub preferences: TripPreferences,
-    /// Next free `TripPlaceId` in this trip. IDs of removed places are never reused.
-    pub next_place_id: NonZeroU32,
-    /// Journeys the traveller picked instead of the planner's pick, at most one per leg.
-    #[serde(default)]
-    pub chosen_journeys: Vec<ChosenJourney>,
-    /// Legs whose minimum transfer time differs from the trip-wide one, at most one per leg.
-    #[serde(default)]
-    pub leg_transfer_overrides: Vec<LegTransferOverride>,
+pub struct ChosenJourney {
+    /// Place the leg leaves from.
+    pub departure_place_id: TripPlaceId,
+    /// Place the leg arrives at.
+    pub arrival_place_id: TripPlaceId,
+    /// The picked journey.
+    pub choice: JourneyChoice,
 }
 
 /// A minimum transfer time for the leg between two places, which replaces the trip-wide
@@ -260,73 +297,33 @@ pub struct LegTransferOverride {
     pub minimum_transfer_time: DurationMinutes,
 }
 
-/// A journey the traveller picked for the leg between two places. A reorder that separates the
-/// two places drops it, because that leg no longer exists.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
-pub struct ChosenJourney {
-    /// Place the leg leaves from.
-    pub departure_place_id: TripPlaceId,
-    /// Place the leg arrives at.
-    pub arrival_place_id: TripPlaceId,
-    /// The picked journey.
-    pub choice: JourneyChoice,
-}
+/// Identifies a trip. A UUID v7, so trips imported from another machine never collide.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Type,
+)]
+#[serde(transparent)]
+pub struct TripId(pub Uuid);
 
-impl Trip {
-    /// Creates an empty trip with default preferences.
-    pub fn new(name: SmolStr, start_date: NaiveDate) -> Self {
-        Self {
-            id: TripId::new_v7(),
-            name,
-            start_date,
-            itinerary: Itinerary::Empty,
-            preferences: TripPreferences::default(),
-            next_place_id: NonZeroU32::MIN,
-            chosen_journeys: Vec::new(),
-            leg_transfer_overrides: Vec::new(),
-        }
-    }
-
-    /// Returns the minimum transfer time that applies to the leg between two places, which is
-    /// the override of that leg when it has one and the trip-wide time otherwise.
-    pub fn minimum_transfer_time_of_leg(
-        &self,
-        departure_place_id: TripPlaceId,
-        arrival_place_id: TripPlaceId,
-    ) -> DurationMinutes {
-        self.leg_transfer_overrides
-            .iter()
-            .find(|leg| {
-                leg.departure_place_id == departure_place_id
-                    && leg.arrival_place_id == arrival_place_id
-            })
-            .map_or(self.preferences.minimum_transfer_time, |leg| {
-                leg.minimum_transfer_time
-            })
-    }
-
-    /// Returns the places of the trip in travel order, for the small map of the trip list.
-    pub fn summary_route(&self) -> Vec<TripSummaryStop> {
-        let origin = self
-            .itinerary
-            .trip_places()
-            .next()
-            .map(|place| TripSummaryStop {
-                coordinates: place.coordinates,
-                station_search_radius: place.station_search_radius,
-                arrives_by_night: false,
-            });
-        let arrivals = self.itinerary.legs().map(|leg| TripSummaryStop {
-            coordinates: leg.arrival_place.coordinates,
-            station_search_radius: leg.arrival_place.station_search_radius,
-            arrives_by_night: leg.travel_mode.is_overnight(),
-        });
-        origin.into_iter().chain(arrivals).collect()
+impl TripId {
+    /// Creates a new time-ordered trip ID.
+    pub fn new_v7() -> Self {
+        Self(Uuid::now_v7())
     }
 }
 
-/// Schema version that `StoredTrip` documents written by this build carry.
-pub const CURRENT_TRIP_SCHEMA_VERSION: u16 = 5;
+/// Identifies a traveller profile, which lives outside any single trip.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Type,
+)]
+#[serde(transparent)]
+pub struct TravellerId(pub Uuid);
+
+impl TravellerId {
+    /// Creates a new time-ordered traveller ID.
+    pub fn new_v7() -> Self {
+        Self(Uuid::now_v7())
+    }
+}
 
 /// A trip as it is stored and exported, with the schema version of its document.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -336,6 +333,9 @@ pub struct StoredTrip {
     /// The trip itself.
     pub trip: Trip,
 }
+
+/// Schema version that `StoredTrip` documents written by this build carry.
+pub const CURRENT_TRIP_SCHEMA_VERSION: u16 = 5;
 
 /// Short description of a trip for the trip list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -367,7 +367,103 @@ pub struct TripSummaryStop {
 
 #[cfg(test)]
 mod tests {
-    //! Demonstrations for the route in the trip list and for the weight of the price.
+    //! The tests create a trip, store it and read it back, then check the route in the trip list
+    //! and the weight of the price.
+
+    use std::num::NonZeroU32;
+
+    use chrono::NaiveDate;
+
+    use crate::itinerary::TripPlaceId;
+    use crate::plan::JourneyChoice;
+    use crate::time::{DurationMinutes, UnixTimeMinutes};
+    use crate::trip::{
+        CURRENT_TRIP_SCHEMA_VERSION, ChosenJourney, FareType, InterrailPassPolicy,
+        LegTransferOverride, StoredTrip, TicketPreferences, TravelClass, TravellerId, Trip, TripId,
+        TripPreferences, TripSummary, TripSummaryStop,
+    };
+
+    /// Returns an empty trip that starts on 1 October 2026.
+    fn empty_trip() -> Trip {
+        Trip::new("Test".into(), NaiveDate::from_ymd_opt(2026, 10, 1).unwrap())
+    }
+
+    /// A new trip has no places and has the default preferences.
+    #[test]
+    fn a_new_trip_has_the_default_preferences() {
+        let trip = empty_trip();
+        let preferences: TripPreferences = trip.preferences;
+        assert_eq!(preferences.pass_policy, InterrailPassPolicy::PreferPass);
+        assert_eq!(preferences.travel_class, TravelClass::Second);
+        assert_eq!(preferences.minimum_transfer_time, DurationMinutes(10));
+        let tickets: TicketPreferences = preferences.ticket_preferences;
+        assert_eq!(tickets.fare_type, FareType::Flexible);
+        assert!(tickets.consider_passes);
+        assert_eq!(tickets.assumed_purchase_date, None);
+        assert_eq!(trip.next_place_id, NonZeroU32::MIN);
+    }
+
+    /// A stored trip reads back as the trip with its choices and travellers.
+    #[test]
+    fn a_stored_trip_reads_back() {
+        let first = TripPlaceId(NonZeroU32::MIN);
+        let second = TripPlaceId(NonZeroU32::MIN.saturating_add(1));
+        let mut trip = empty_trip();
+        trip.id = TripId::new_v7();
+        trip.preferences.traveller_ids.push(TravellerId::new_v7());
+        trip.chosen_journeys.push(ChosenJourney {
+            departure_place_id: first,
+            arrival_place_id: second,
+            choice: JourneyChoice {
+                first_departure_time: UnixTimeMinutes(29_870_000),
+                trains: smallvec::SmallVec::new(),
+            },
+        });
+        trip.leg_transfer_overrides.push(LegTransferOverride {
+            departure_place_id: first,
+            arrival_place_id: second,
+            minimum_transfer_time: DurationMinutes(25),
+        });
+        let stored = StoredTrip {
+            schema_version: CURRENT_TRIP_SCHEMA_VERSION,
+            trip,
+        };
+        let json = serde_json::to_string(&stored).unwrap();
+        let read: StoredTrip = serde_json::from_str(&json).unwrap();
+        assert_eq!(read, stored);
+        assert_eq!(
+            read.trip.minimum_transfer_time_of_leg(first, second),
+            DurationMinutes(25)
+        );
+    }
+
+    /// A stored trip without choices and transfer times reads with empty lists.
+    #[test]
+    fn a_trip_without_choices_reads_with_empty_lists() {
+        let mut json = serde_json::to_value(empty_trip()).unwrap();
+        let fields = json.as_object_mut().unwrap();
+        fields.remove("chosen_journeys");
+        fields.remove("leg_transfer_overrides");
+        let read: Trip = serde_json::from_value(json).unwrap();
+        assert!(read.chosen_journeys.is_empty());
+        assert!(read.leg_transfer_overrides.is_empty());
+    }
+
+    /// A summary of a trip holds its route for the trip list.
+    #[test]
+    fn a_summary_holds_the_route_of_a_trip() {
+        let trip = empty_trip();
+        let route: Vec<TripSummaryStop> = trip.summary_route();
+        let summary = TripSummary {
+            trip_id: trip.id,
+            name: trip.name.clone(),
+            start_date: trip.start_date,
+            place_count: 0,
+            route,
+        };
+        assert_eq!(summary.trip_id, trip.id);
+        assert!(summary.route.is_empty());
+    }
 
     /// The route that the trip list draws as a small map.
     mod summary_route {

@@ -11,13 +11,6 @@ use crate::itinerary::TripPlaceId;
 use crate::plan::{LegExtras, LegPlanningResult, NearbyDaySuggestion};
 use crate::trip::Trip;
 
-/// Counts planning runs within one session. A newer run replaces the results of older ones.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Type,
-)]
-#[serde(transparent)]
-pub struct PlanningRunId(pub u32);
-
 /// Messages from a planning session to the frontend.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub enum PlanningSessionEvent {
@@ -70,6 +63,13 @@ pub enum PlanningSessionEvent {
         suggestion: NearbyDaySuggestion,
     },
 }
+
+/// Counts planning runs within one session. A newer run replaces the results of older ones.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Type,
+)]
+#[serde(transparent)]
+pub struct PlanningRunId(pub u32);
 
 #[cfg(test)]
 mod tests {

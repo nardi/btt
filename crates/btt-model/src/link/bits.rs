@@ -3,7 +3,7 @@
 //! Bits fill each byte from the lowest to the highest, and a value of several bits starts with its
 //! lowest bit. The web viewer reads the same layout.
 
-use super::SnapshotLinkError;
+use super::error::SnapshotLinkError;
 
 /// Most 7-bit groups a number may have, which holds values up to 2^49. The viewer reads numbers
 /// as floating point values, which are exact up to 2^53.
@@ -178,8 +178,14 @@ impl<'a> BitReader<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    //! The tests write values as bits and read them back, then read bits that are not valid.
 
+    use crate::link::bits::{BitReader, BitWriter};
+
+    /// The reader returns the values in the order in which the writer wrote them.
+    ///
+    /// The values include both ends of a group of 7 bits, a signed number of each sign and a
+    /// text outside ASCII.
     #[test]
     fn numbers_and_texts_round_trip() {
         let mut writer = BitWriter::default();
@@ -207,25 +213,36 @@ mod tests {
         assert_eq!(reader.text().unwrap(), "Zürich HB");
     }
 
-    #[test]
-    fn reading_past_the_end_fails() {
-        let mut reader = BitReader::new(&[0xff]);
-        assert!(reader.bits(8).is_ok());
-        assert_eq!(reader.bit(), Err(SnapshotLinkError::Truncated));
-    }
+    /// The reader refuses bits that no writer produces.
+    mod invalid_bits {
+        use crate::link::bits::{BitReader, BitWriter};
+        use crate::link::error::SnapshotLinkError;
 
-    #[test]
-    fn a_count_larger_than_the_data_fails() {
-        let mut writer = BitWriter::default();
-        writer.number(1_000);
-        let bytes = writer.finish();
-        assert!(BitReader::new(&bytes).count().is_err());
-    }
+        /// A read past the last byte is an error.
+        #[test]
+        fn reading_past_the_end_fails() {
+            let mut reader = BitReader::new(&[0xff]);
+            assert!(reader.bits(8).is_ok());
+            assert_eq!(reader.bit(), Err(SnapshotLinkError::Truncated));
+        }
 
-    #[test]
-    fn a_number_of_too_many_groups_fails() {
-        // Eight groups that all say another one follows.
-        let bytes = [0xff; 8];
-        assert!(BitReader::new(&bytes).number().is_err());
+        /// A count of more items than the data can hold is an error.
+        ///
+        /// A damaged link cannot then reserve memory for items that are not there.
+        #[test]
+        fn a_count_larger_than_the_data_fails() {
+            let mut writer = BitWriter::default();
+            writer.number(1_000);
+            let bytes = writer.finish();
+            assert!(BitReader::new(&bytes).count().is_err());
+        }
+
+        /// A number of more groups than the writer uses is an error.
+        #[test]
+        fn a_number_of_too_many_groups_fails() {
+            // Eight groups that all say another one follows.
+            let bytes = [0xff; 8];
+            assert!(BitReader::new(&bytes).number().is_err());
+        }
     }
 }
