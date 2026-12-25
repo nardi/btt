@@ -115,7 +115,10 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 npm run check
 npm test
+for directory in crates/*/ src-tauri/; do (cd "$directory" && presmod check); done
 ```
+
+`presmod` checks that each crate follows the [PresMod convention](https://github.com/nardi/presmod#the-presmod-convention). The convention gives rules for module documentation and for tests that show how to use each item. Install it with `pipx install presmod==0.2.1`.
 
 The builder compiles DuckDB from source, which takes about 15 minutes on a cold build. CI links the prebuilt library instead. To do the same locally, add `--no-default-features` and set `DUCKDB_DOWNLOAD_LIB=1`, for example `DUCKDB_DOWNLOAD_LIB=1 cargo test -p btt-builder --no-default-features`.
 

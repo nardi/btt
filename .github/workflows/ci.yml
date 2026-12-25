@@ -59,6 +59,25 @@ jobs:
       - run: cargo clippy -p btt-builder --no-default-features --all-targets -- -D warnings
       - run: cargo test -p btt-builder --no-default-features
 
+  presmod:
+    name: PresMod checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: pipx install presmod==0.2.1
+      # `presmod` checks one package at a time, so this runs it in the directory of each crate. A
+      # warning does not change its exit status, so the step also requires a report without
+      # findings.
+      - run: |
+          status=0
+          for directory in crates/*/ src-tauri/; do
+            echo "$directory"
+            report=$(cd "$directory" && presmod check) || status=1
+            echo "$report"
+            [[ "$report" == *"All checks passed"* ]] || status=1
+          done
+          exit "$status"
+
   frontend:
     name: Frontend checks
     runs-on: ubuntu-latest
@@ -85,7 +104,7 @@ jobs:
 
   build:
     name: Build on ${{ matrix.os }}
-    needs: [rust, builder, frontend]
+    needs: [rust, builder, presmod, frontend]
     strategy:
       fail-fast: false
       matrix:
