@@ -1264,6 +1264,11 @@ export type RideDescription = {
 	 *  kept it.
 	 */
 	train?: string,
+	/**
+	 *  The NUTS code of the region of the boarding station, in the countries where regions set
+	 *  the fares of regional trains. Empty in other countries and when not known.
+	 */
+	from_region?: string,
 };
 
 /**

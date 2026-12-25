@@ -90,6 +90,8 @@ enum Feature {
     TariffKnot(SmolStr, usize),
     /// The change of the length tariff of an operator from the year before to this year.
     TariffYear(SmolStr, i32),
+    /// The offset of a kind of train in a region, by the NUTS code of the region.
+    RegionKind(SmolStr, TrainKind),
 }
 
 /// The prior of the log price of a run. The learned terms correct it with live prices.
@@ -136,6 +138,9 @@ struct RunSummary<'a> {
     year: i32,
     /// The route of the run, when the rides name its end stations.
     route: Option<RouteKey>,
+    /// The NUTS code of the region of the boarding station of the longest ride, for a run
+    /// inside a country of `region_countries`. Empty otherwise.
+    region: SmolStr,
 }
 
 /// A route by its operator and its two end stations, in either direction.
@@ -254,6 +259,8 @@ struct StoredRide {
     offers_berths: bool,
     /// The train as category and number. Empty when not known.
     train: SmolStr,
+    /// The NUTS code of the region of the boarding station. Empty when not known.
+    from_region: SmolStr,
 }
 
 impl StoredRide {
@@ -271,6 +278,7 @@ impl StoredRide {
             date: None,
             from_station: "",
             to_station: "",
+            from_region: &self.from_region,
         }
     }
 }
@@ -467,6 +475,12 @@ impl PriceModel {
             rides.first()?.from_station,
             rides.last()?.to_station,
         );
+        let region = match &country {
+            Some(code) if !crosses_border && self.config.region_countries.contains(code) => {
+                SmolStr::from(longest.from_region)
+            }
+            _ => SmolStr::default(),
+        };
         Some(RunSummary {
             operator: longest.operator,
             category: longest.category.to_uppercase().into(),
@@ -478,6 +492,7 @@ impl PriceModel {
             prior,
             year: self.current_year(),
             route,
+            region,
         })
     }
 
@@ -540,6 +555,7 @@ impl PriceModel {
             Feature::TariffLevel(_) => (0.0, corrections.level),
             Feature::TariffKnot(..) => (0.0, corrections.knot),
             Feature::TariffYear(..) => (0.0, corrections.year),
+            Feature::RegionKind(..) => (0.0, spread.region_kind),
         }
     }
 
@@ -617,6 +633,12 @@ impl PriceModel {
             for year in self.config.price_year + 1..=summary.year {
                 features.push((Feature::OperatorYear(summary.operator.into(), year), 1.0));
             }
+        }
+        if !summary.region.is_empty() {
+            features.push((
+                Feature::RegionKind(summary.region.clone(), summary.kind),
+                1.0,
+            ));
         }
         if summary.crosses_border {
             features.push((Feature::Border, 1.0));
@@ -1078,6 +1100,7 @@ impl PriceModel {
                 track_length: ride.track_length,
                 offers_berths: ride.offers_berths,
                 train: ride.train.clone(),
+                from_region: ride.from_region.clone(),
             })
             .collect();
         if rides.iter().all(|ride| ride.train.is_empty()) {
