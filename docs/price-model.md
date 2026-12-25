@@ -136,7 +136,7 @@ In Italy and France, each region sets the fares of its regional trains. In Spain
 
 The region of a run is the region of the boarding station of its longest ride, as a NUTS code. `data/fares/regions.geojson` contains the boundaries, from the NUTS 2021 file of GISCO at a scale of 1:20 million. The file has the French régions and the German states, which are NUTS 1 regions, and the Italian regioni and the Spanish comunidades autónomas, which are NUTS 2 regions. At this scale, a station on a coast or at a border can be outside every region. Its runs then have no regional offset.
 
-The GISCO terms do not permit commercial use of the boundaries, and they require an acknowledgement of the source. The notice is "© EuroGeographics for the administrative boundaries", and the About page of the app shows it.
+The GISCO terms do not permit commercial use of the boundaries, and they require an acknowledgement of the source. The notice is "© EuroGeographics for the administrative boundaries", and the About pages of the app and of the viewer show it.
 
 Germany is not in `region_countries`, because the offsets give no clear gain there. "Accuracy of the regional levels" gives the numbers. A stored live price whose rides have no `from_region` only updates the other terms.
 

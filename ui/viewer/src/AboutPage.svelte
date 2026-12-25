@@ -62,6 +62,15 @@
     <a href="https://openfreemap.org" rel="noopener noreferrer" target="_blank">OpenFreeMap</a>.
   </p>
 
+  <h2>Regions</h2>
+  <p>
+    The price estimates use the NUTS regions of <a
+      href="https://ec.europa.eu/eurostat/web/gisco/geodata/statistical-units/territorial-units-statistics"
+      rel="noopener noreferrer"
+      target="_blank">Eurostat GISCO</a
+    >. © EuroGeographics for the administrative boundaries.
+  </p>
+
   <h2>City names</h2>
   <p>
     The names of the cities that a link can refer to by number come from
