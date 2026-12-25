@@ -30,7 +30,7 @@ use crate::search::{MINUTES_PER_DAY, RaptorLegQuery};
 pub(crate) struct LatestArrivals {
     /// The latest moment a traveller who arrived by train can be at each station, which is
     /// before the latest departure by the minimum transfer time. `None` when the arrival place
-    /// can't be reached from the station by the deadline.
+    /// cannot be reached from the station by the deadline.
     by_train: Vec<Option<u32>>,
     /// The latest moment a traveller can be at each station and still board, which also holds
     /// for one who arrived on foot and so needs no transfer time.
@@ -85,7 +85,7 @@ impl LatestArrivals {
         self.queue_slot_by_route
             .resize(bundle.route_count(), u32::MAX);
         self.earliest = query.departure_window.start.0;
-        // A station the departure place can't reach before the deadline is of no use, which
+        // A station the departure place cannot reach before the deadline is of no use, which
         // keeps the search near the stations between the two places.
         index.lower_bounds.compute_bounds_from(
             query.departure_candidates,
@@ -290,193 +290,185 @@ fn latest_trip_arriving_by(
 
 #[cfg(test)]
 mod tests {
-    use std::num::NonZeroU8;
+    //! Demonstrations for `LatestArrivals`, which the search by cost uses to drop labels that
+    //! arrive too late.
 
-    use btt_model::GeoCoordinates;
-    use btt_timetable::{
-        BundleBuilder, ServiceDayBitset, StationInput, TrainLabelInput, TripInput, TripStopInput,
-    };
-    use chrono::NaiveDate;
-    use proptest::prelude::*;
+    use btt_timetable::BundleStationIndex;
 
-    use super::*;
-    use crate::search::{
-        AllowEveryRide, CandidateStation, MinutesSinceBundleStart, RaptorSearchBuffers,
-        search_leg_journeys,
-    };
+    use crate::bundle_testing::{candidate, leg_query, test_bundle};
+    use crate::index::SearchIndex;
+    use crate::latest_arrival::LatestArrivals;
 
-    const STATION_COUNT: u32 = 5;
-    const MINIMUM_TRANSFER_MINUTES: u16 = 5;
-    const MAXIMUM_TRAIN_RIDES: u8 = 4;
-
-    /// A trip as its stations, its first departure and the minutes between its stops.
-    type RandomTrip = (Vec<u32>, u16, Vec<u16>);
-
-    fn random_trip() -> impl Strategy<Value = RandomTrip> {
-        (2..=4usize).prop_flat_map(|stop_count| {
-            (
-                Just((0..STATION_COUNT).collect::<Vec<_>>())
-                    .prop_shuffle()
-                    .prop_map(move |stations| stations[..stop_count].to_vec()),
-                0..300u16,
-                proptest::collection::vec(5..60u16, stop_count - 1),
-            )
-        })
+    /// Returns the latest moments at the stations 0, 1 and 2 of a line with a change at station 1.
+    fn moments_on_a_line(deadline: u32) -> [Option<u32>; 3] {
+        let bundle = test_bundle(
+            3,
+            &[(vec![0, 1], 100, vec![30]), (vec![1, 2], 140, vec![30])],
+            &[],
+        );
+        let from = [candidate(0, 0)];
+        let to = [candidate(2, 10)];
+        let mut latest = LatestArrivals::default();
+        latest.compute(
+            &bundle,
+            &SearchIndex::new(&bundle),
+            &leg_query(&from, &to, 0..200),
+            deadline,
+        );
+        [0, 1, 2].map(|station| latest.latest(BundleStationIndex(station)))
     }
 
-    fn random_footpath() -> impl Strategy<Value = (u32, u32, u16)> {
-        (0..STATION_COUNT, 0..STATION_COUNT, 1..20u16)
-            .prop_filter("distinct ends", |(from, to, _)| from != to)
+    /// Each station has the latest moment from which the arrival place is reached in time.
+    ///
+    /// The arrival place is 10 minutes from station 2, and each station before it has the
+    /// departure of its last useful train.
+    #[test]
+    fn a_station_has_the_departure_of_its_last_useful_train() {
+        assert_eq!(moments_on_a_line(200), [Some(100), Some(140), Some(190)]);
     }
 
-    /// Builds a bundle of the trips on its first day and the footpaths.
-    fn bundle(trips: &[RandomTrip], footpaths: &[(u32, u32, u16)]) -> LoadedTimetableBundle {
-        let mut builder =
-            BundleBuilder::new(NaiveDate::from_ymd_opt(2026, 10, 1).unwrap(), 2, 1).unwrap();
-        for index in 0..STATION_COUNT {
-            builder
-                .add_station(StationInput {
-                    name: format!("S{index}"),
-                    coordinates: GeoCoordinates::from_degrees(50.0, 8.0).unwrap(),
-                    time_zone: "UTC".to_owned(),
-                    trainline_station_id: None,
-                })
-                .unwrap();
-        }
-        for &(from, to, minutes) in footpaths {
-            builder.add_footpath(BundleStationIndex(from), BundleStationIndex(to), minutes);
-        }
-        let mut first_day = ServiceDayBitset::default();
-        first_day.insert(0);
-        for (stations, first_departure, segments) in trips {
-            let mut time = *first_departure;
-            let mut stops = vec![TripStopInput {
-                station: BundleStationIndex(stations[0]),
-                arrival: time,
-                departure: time,
-                boarding_allowed: true,
-                alighting_allowed: true,
-            }];
-            for (station, minutes) in stations[1..].iter().zip(segments) {
-                time += minutes;
-                stops.push(TripStopInput {
-                    station: BundleStationIndex(*station),
-                    arrival: time,
-                    departure: time,
-                    boarding_allowed: true,
-                    alighting_allowed: true,
-                });
-            }
-            builder.add_trip(TripInput {
-                stops,
-                service_days: first_day,
-                train_label: TrainLabelInput {
-                    category: String::new(),
-                    number: String::new(),
-                    agency: String::new(),
-                    offers_berths: false,
-                },
-            });
-        }
-        LoadedTimetableBundle::from_bundle(&builder.build().unwrap()).unwrap()
+    /// A station has no moment when no train from it arrives in time.
+    #[test]
+    fn a_station_without_a_train_in_time_has_no_moment() {
+        assert_eq!(moments_on_a_line(150), [None, None, Some(140)]);
     }
 
-    /// Returns the latest moment a traveller can leave from the departure candidates and still
-    /// reach the arrival place by the deadline. The forward router finds it, and another test
-    /// checks that router against a connection scan.
-    fn latest_by_forward_search(
-        bundle: &LoadedTimetableBundle,
-        index: &SearchIndex,
-        departure_candidates: &[CandidateStation],
-        arrival_candidates: &[CandidateStation],
-        deadline: u32,
-    ) -> Option<u32> {
-        let query = RaptorLegQuery {
-            departure_candidates,
-            arrival_candidates,
-            departure_window: MinutesSinceBundleStart(0)..MinutesSinceBundleStart(deadline + 1),
-            minimum_transfer_minutes: MINIMUM_TRANSFER_MINUTES,
-            maximum_train_rides: NonZeroU8::new(MAXIMUM_TRAIN_RIDES).unwrap(),
+    /// On random networks, no label that can still arrive in time is dropped.
+    mod random_networks {
+        use std::num::NonZeroU8;
+
+        use btt_timetable::{BundleStationIndex, LoadedTimetableBundle};
+        use proptest::prelude::{Just, ProptestConfig, Strategy};
+        use proptest::{prop_assert, proptest};
+
+        use crate::bundle_testing::{TestTrip, test_bundle};
+        use crate::index::SearchIndex;
+        use crate::latest_arrival::LatestArrivals;
+        use crate::search::{
+            AllowEveryRide, CandidateStation, MinutesSinceBundleStart, RaptorLegQuery,
+            RaptorSearchBuffers, search_leg_journeys,
         };
-        search_leg_journeys(
-            bundle,
-            index,
-            &query,
-            &AllowEveryRide,
-            &mut RaptorSearchBuffers::new(),
-            || false,
-        )
-        .journeys
-        .iter()
-        .filter(|journey| journey.arrival.0 <= deadline)
-        .map(|journey| journey.departure.0)
-        .max()
-    }
 
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(512))]
+        const STATION_COUNT: u32 = 5;
+        const MINIMUM_TRANSFER_MINUTES: u16 = 5;
+        const MAXIMUM_TRAIN_RIDES: u8 = 4;
 
-        #[test]
-        fn no_station_is_given_up_while_the_deadline_can_be_met(
-            trips in proptest::collection::vec(random_trip(), 1..10),
-            footpaths in proptest::collection::vec(random_footpath(), 0..4),
-            time_to_place in 0..10u16,
-            deadline in 50..500u32,
-        ) {
-            // A traveller who can still reach the arrival place by the deadline from a station
-            // must never arrive there later than the latest moment says, or the forward search
-            // would drop a journey it needs. That holds for a traveller who is ready at the
-            // station, and for one who arrives on a train and needs the transfer time or a walk.
-            let bundle = bundle(&trips, &footpaths);
-            let index = SearchIndex::new(&bundle);
-            let target = BundleStationIndex(STATION_COUNT - 1);
-            let arrival_candidates =
-                [CandidateStation { station: target, time_to_place_minutes: time_to_place }];
-            // Every station is a departure candidate, so none is out of reach of the departure
-            // place.
-            let every_station: Vec<CandidateStation> = (0..STATION_COUNT)
-                .map(|station| CandidateStation {
-                    station: BundleStationIndex(station),
-                    time_to_place_minutes: 0,
-                })
-                .collect();
+        fn random_trip() -> impl Strategy<Value = TestTrip> {
+            (2..=4usize).prop_flat_map(|stop_count| {
+                (
+                    Just((0..STATION_COUNT).collect::<Vec<_>>())
+                        .prop_shuffle()
+                        .prop_map(move |stations| stations[..stop_count].to_vec()),
+                    0..300u16,
+                    proptest::collection::vec(5..60u16, stop_count - 1),
+                )
+            })
+        }
+
+        fn random_footpath() -> impl Strategy<Value = (u32, u32, u16)> {
+            (0..STATION_COUNT, 0..STATION_COUNT, 1..20u16)
+                .prop_filter("distinct ends", |(from, to, _)| from != to)
+        }
+
+        /// Returns the latest moment a traveller can leave from the departure candidates and still
+        /// reach the arrival place by the deadline. The forward router finds it, and another test
+        /// checks that router against a connection scan.
+        fn latest_by_forward_search(
+            bundle: &LoadedTimetableBundle,
+            index: &SearchIndex,
+            departure_candidates: &[CandidateStation],
+            arrival_candidates: &[CandidateStation],
+            deadline: u32,
+        ) -> Option<u32> {
             let query = RaptorLegQuery {
-                departure_candidates: &every_station,
-                arrival_candidates: &arrival_candidates,
-                departure_window: MinutesSinceBundleStart(0)..MinutesSinceBundleStart(1),
+                departure_candidates,
+                arrival_candidates,
+                departure_window: MinutesSinceBundleStart(0)..MinutesSinceBundleStart(deadline + 1),
                 minimum_transfer_minutes: MINIMUM_TRANSFER_MINUTES,
                 maximum_train_rides: NonZeroU8::new(MAXIMUM_TRAIN_RIDES).unwrap(),
             };
-            let mut latest = LatestArrivals::default();
-            latest.compute(&bundle, &index, &query, deadline);
-            if let Some(moment) = deadline.checked_sub(u32::from(time_to_place)) {
-                prop_assert!(latest.latest(target).is_some_and(|known| known >= moment));
-            }
-            for station in (0..STATION_COUNT - 1).map(BundleStationIndex) {
-                let ready = [CandidateStation { station, time_to_place_minutes: 0 }];
-                let by_train: Vec<CandidateStation> = std::iter::once(CandidateStation {
-                    station,
-                    time_to_place_minutes: MINIMUM_TRANSFER_MINUTES,
-                })
-                .chain(bundle.footpaths_from(station).map(|footpath| CandidateStation {
-                    station: footpath.to_station,
-                    time_to_place_minutes: footpath.duration_minutes,
-                }))
-                .collect();
-                for candidates in [&ready[..], &by_train[..]] {
-                    if let Some(needed) = latest_by_forward_search(
-                        &bundle,
-                        &index,
-                        candidates,
-                        &arrival_candidates,
-                        deadline,
-                    ) {
-                        prop_assert!(
-                            latest.latest(station).is_some_and(|known| known >= needed),
-                            "station {} must allow {needed}, has {:?}",
-                            station.0,
-                            latest.latest(station)
-                        );
+            search_leg_journeys(
+                bundle,
+                index,
+                &query,
+                &AllowEveryRide,
+                &mut RaptorSearchBuffers::new(),
+                || false,
+            )
+            .journeys
+            .iter()
+            .filter(|journey| journey.arrival.0 <= deadline)
+            .map(|journey| journey.departure.0)
+            .max()
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig::with_cases(512))]
+
+            /// The latest moment of a station is never before a moment that still works.
+            #[test]
+            fn no_station_is_given_up_while_the_deadline_can_be_met(
+                trips in proptest::collection::vec(random_trip(), 1..10),
+                footpaths in proptest::collection::vec(random_footpath(), 0..4),
+                time_to_place in 0..10u16,
+                deadline in 50..500u32,
+            ) {
+                // A traveller who can still reach the arrival place by the deadline from a station
+                // must never arrive there later than the latest moment says, or the forward search
+                // would drop a journey it needs. That holds for a traveller who is ready at the
+                // station, and for one who arrives on a train and needs the transfer time or a
+                // walk.
+                let bundle = test_bundle(STATION_COUNT, &trips, &footpaths);
+                let index = SearchIndex::new(&bundle);
+                let target = BundleStationIndex(STATION_COUNT - 1);
+                let arrival_candidates =
+                    [CandidateStation { station: target, time_to_place_minutes: time_to_place }];
+                // Every station is a departure candidate, so none is out of reach of the departure
+                // place.
+                let every_station: Vec<CandidateStation> = (0..STATION_COUNT)
+                    .map(|station| CandidateStation {
+                        station: BundleStationIndex(station),
+                        time_to_place_minutes: 0,
+                    })
+                    .collect();
+                let query = RaptorLegQuery {
+                    departure_candidates: &every_station,
+                    arrival_candidates: &arrival_candidates,
+                    departure_window: MinutesSinceBundleStart(0)..MinutesSinceBundleStart(1),
+                    minimum_transfer_minutes: MINIMUM_TRANSFER_MINUTES,
+                    maximum_train_rides: NonZeroU8::new(MAXIMUM_TRAIN_RIDES).unwrap(),
+                };
+                let mut latest = LatestArrivals::default();
+                latest.compute(&bundle, &index, &query, deadline);
+                if let Some(moment) = deadline.checked_sub(u32::from(time_to_place)) {
+                    prop_assert!(latest.latest(target).is_some_and(|known| known >= moment));
+                }
+                for station in (0..STATION_COUNT - 1).map(BundleStationIndex) {
+                    let ready = [CandidateStation { station, time_to_place_minutes: 0 }];
+                    let by_train: Vec<CandidateStation> = std::iter::once(CandidateStation {
+                        station,
+                        time_to_place_minutes: MINIMUM_TRANSFER_MINUTES,
+                    })
+                    .chain(bundle.footpaths_from(station).map(|footpath| CandidateStation {
+                        station: footpath.to_station,
+                        time_to_place_minutes: footpath.duration_minutes,
+                    }))
+                    .collect();
+                    for candidates in [&ready[..], &by_train[..]] {
+                        if let Some(needed) = latest_by_forward_search(
+                            &bundle,
+                            &index,
+                            candidates,
+                            &arrival_candidates,
+                            deadline,
+                        ) {
+                            prop_assert!(
+                                latest.latest(station).is_some_and(|known| known >= needed),
+                                "station {} must allow {needed}, has {:?}",
+                                station.0,
+                                latest.latest(station)
+                            );
+                        }
                     }
                 }
             }

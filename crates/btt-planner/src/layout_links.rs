@@ -22,7 +22,7 @@ const QUERY_VALUE: &AsciiSet = &NON_ALPHANUMERIC
 /// Returns the timetable year a day belongs to. The timetable year starts on the second Sunday
 /// of December and is named after the calendar year it mostly lies in, so 13 December 2026 is
 /// the first day of 2027.
-pub(crate) fn timetable_year(date: NaiveDate) -> i32 {
+fn timetable_year(date: NaiveDate) -> i32 {
     let december_first = NaiveDate::from_ymd_opt(date.year(), 12, 1)
         .expect("the first of December exists in every year");
     // The first Sunday is at most six days after the first, and the second is a week later.
@@ -100,8 +100,15 @@ pub(crate) fn layout_links(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    //! Demonstrations for the vagonWEB links of a ride.
 
+    use btt_model::{LayoutLinkKind, UnixTimeMinutes};
+    use btt_timetable::{LayoutPage, LayoutPageKind};
+    use chrono::NaiveDate;
+
+    use crate::layout_links::layout_links;
+
+    /// Returns a page of train 71 in the timetable year 2026.
     fn page(
         kind: LayoutPageKind,
         operator: &'static str,
@@ -116,37 +123,23 @@ mod tests {
         }
     }
 
-    fn day(year: i32, month: u32, day: u32) -> NaiveDate {
+    /// Returns a date from a year, a month and a day.
+    fn date(year: i32, month: u32, day: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(year, month, day).unwrap()
     }
 
-    /// Minutes since the epoch at noon UTC of a day.
+    /// Returns the minutes since the epoch at noon UTC on a date.
     fn noon(date: NaiveDate) -> UnixTimeMinutes {
         let seconds = date.and_hms_opt(12, 0, 0).unwrap().and_utc().timestamp();
         UnixTimeMinutes(u32::try_from(seconds / 60).unwrap())
     }
 
-    #[test]
-    fn timetable_year_changes_on_the_second_sunday_of_december() {
-        assert_eq!(timetable_year(day(2026, 12, 12)), 2026);
-        assert_eq!(timetable_year(day(2026, 12, 13)), 2027);
-        assert_eq!(timetable_year(day(2025, 12, 13)), 2025);
-        assert_eq!(timetable_year(day(2025, 12, 14)), 2026);
-        assert_eq!(timetable_year(day(2026, 1, 1)), 2026);
-    }
-
-    #[test]
-    fn timetable_year_handles_a_december_that_starts_on_a_sunday() {
-        // 1 December 2024 is a Sunday, so the second Sunday is the 8th.
-        assert_eq!(timetable_year(day(2024, 12, 7)), 2024);
-        assert_eq!(timetable_year(day(2024, 12, 8)), 2025);
-    }
-
+    /// The link to the page of a train names the operator, category, number and year.
     #[test]
     fn train_link_names_all_parts_of_the_train() {
         let links = layout_links(
             Some(page(LayoutPageKind::Train, "DB", "ICE")),
-            noon(day(2026, 10, 20)),
+            noon(date(2026, 10, 20)),
         );
         assert_eq!(links.len(), 1);
         assert_eq!(links[0].kind, LayoutLinkKind::Train);
@@ -156,20 +149,12 @@ mod tests {
         );
     }
 
-    #[test]
-    fn operator_codes_with_accents_are_percent_encoded() {
-        let links = layout_links(
-            Some(page(LayoutPageKind::Train, "ÖBB", "RJX")),
-            noon(day(2026, 10, 20)),
-        );
-        assert!(links[0].url.contains("zeme=%C3%96BB&"), "{}", links[0].url);
-    }
-
+    /// The link to a list of trains leaves out the number and, for an operator, the category.
     #[test]
     fn list_links_leave_out_the_train_parts() {
         let category = layout_links(
             Some(page(LayoutPageKind::CategoryList, "ČD", "R")),
-            noon(day(2026, 10, 20)),
+            noon(date(2026, 10, 20)),
         );
         assert_eq!(
             category[0].url,
@@ -177,7 +162,7 @@ mod tests {
         );
         let operator = layout_links(
             Some(page(LayoutPageKind::OperatorList, "DB", "")),
-            noon(day(2026, 10, 20)),
+            noon(date(2026, 10, 20)),
         );
         assert_eq!(operator[0].kind, LayoutLinkKind::OperatorList);
         assert_eq!(
@@ -186,18 +171,66 @@ mod tests {
         );
     }
 
+    /// Operator codes with accents are percent-encoded in the address.
     #[test]
-    fn no_link_for_a_ride_in_another_timetable_year() {
-        let train = || Some(page(LayoutPageKind::Train, "DB", "ICE"));
-        // The page is for the timetable year 2026, which runs from 14 December 2025 to 12 December 2026.
-        assert_eq!(layout_links(train(), noon(day(2025, 12, 13))).len(), 0);
-        assert_eq!(layout_links(train(), noon(day(2025, 12, 14))).len(), 1);
-        assert_eq!(layout_links(train(), noon(day(2026, 12, 12))).len(), 1);
-        assert_eq!(layout_links(train(), noon(day(2026, 12, 13))).len(), 0);
+    fn operator_codes_with_accents_are_percent_encoded() {
+        let links = layout_links(
+            Some(page(LayoutPageKind::Train, "ÖBB", "RJX")),
+            noon(date(2026, 10, 20)),
+        );
+        assert!(links[0].url.contains("zeme=%C3%96BB&"), "{}", links[0].url);
     }
 
-    #[test]
-    fn no_link_without_a_page() {
-        assert_eq!(layout_links(None, noon(day(2026, 10, 20))).len(), 0);
+    /// The timetable year, which decides whether a page applies to a ride.
+    mod timetable_years {
+        use crate::layout_links::timetable_year;
+
+        use super::date;
+
+        /// The timetable year changes on the second Sunday of December.
+        #[test]
+        fn timetable_year_changes_on_the_second_sunday_of_december() {
+            assert_eq!(timetable_year(date(2026, 12, 12)), 2026);
+            assert_eq!(timetable_year(date(2026, 12, 13)), 2027);
+            assert_eq!(timetable_year(date(2025, 12, 13)), 2025);
+            assert_eq!(timetable_year(date(2025, 12, 14)), 2026);
+            assert_eq!(timetable_year(date(2026, 1, 1)), 2026);
+        }
+
+        /// A December that starts on a Sunday changes the year on the 8th.
+        #[test]
+        fn timetable_year_handles_a_december_that_starts_on_a_sunday() {
+            // 1 December 2024 is a Sunday, so the second Sunday is the 8th.
+            assert_eq!(timetable_year(date(2024, 12, 7)), 2024);
+            assert_eq!(timetable_year(date(2024, 12, 8)), 2025);
+        }
+    }
+
+    /// Rides without a link.
+    mod missing_links {
+        use btt_timetable::LayoutPageKind;
+
+        use crate::layout_links::layout_links;
+
+        use super::{date, noon, page};
+
+        /// A ride in another timetable year than the page gets no link.
+        ///
+        /// The train can run differently by then. The page is for the timetable year 2026,
+        /// which runs from 14 December 2025 to 12 December 2026.
+        #[test]
+        fn no_link_for_a_ride_in_another_timetable_year() {
+            let train = || Some(page(LayoutPageKind::Train, "DB", "ICE"));
+            assert_eq!(layout_links(train(), noon(date(2025, 12, 13))).len(), 0);
+            assert_eq!(layout_links(train(), noon(date(2025, 12, 14))).len(), 1);
+            assert_eq!(layout_links(train(), noon(date(2026, 12, 12))).len(), 1);
+            assert_eq!(layout_links(train(), noon(date(2026, 12, 13))).len(), 0);
+        }
+
+        /// A train without a page gets no link.
+        #[test]
+        fn no_link_without_a_page() {
+            assert_eq!(layout_links(None, noon(date(2026, 10, 20))).len(), 0);
+        }
     }
 }

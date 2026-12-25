@@ -298,3 +298,120 @@ fn write_file(path: &Path, contents: &[u8]) -> Result<(), DownloadError> {
         source,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    //! Demonstrations for downloading into the cache, against a server on the local machine.
+
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use crate::download::{
+        CachedReuse, DownloadError, Downloader, TRAINLINE_STATIONS_URL, TRANSITOUS_FEED_CONFIG_URL,
+        TRANSITOUS_MIRROR_URL,
+    };
+    use crate::feed_testing::create_temporary_directory;
+
+    /// Starts a server that answers each request for one file with the same `ETag`. Returns the
+    /// URL of the file and the number of downloads so far.
+    fn serve_file(contents: &'static str) -> (String, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/feed.zip", listener.local_addr().unwrap());
+        let downloads = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&downloads);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut request = BufReader::new(stream.try_clone().unwrap());
+                let mut request_line = String::new();
+                request.read_line(&mut request_line).unwrap();
+                // The headers end at the first empty line.
+                let mut header = String::new();
+                while header != "\r\n" {
+                    header.clear();
+                    if request.read_line(&mut header).unwrap() == 0 {
+                        break;
+                    }
+                }
+                // A `HEAD` request gets the headers without the file.
+                let body = if request_line.starts_with("GET") {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    contents
+                } else {
+                    ""
+                };
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nETag: \"1\"\r\nContent-Length: {}\r\n\
+                     Connection: close\r\n\r\n{body}",
+                    contents.len()
+                )
+                .unwrap();
+            }
+        });
+        (url, downloads)
+    }
+
+    /// Returns the URL of a file on a local port that no server listens on.
+    fn unreachable_url() -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        format!("http://{}/feed.zip", listener.local_addr().unwrap())
+    }
+
+    /// A file is downloaded once, and the cached copy is used while the server reports the same
+    /// version.
+    #[test]
+    fn a_file_is_downloaded_once_while_its_version_stays() {
+        let (url, downloads) = serve_file("feed contents");
+        let downloader = Downloader::new(create_temporary_directory("download")).unwrap();
+        let first = downloader.fetch(&url, "feed.zip").unwrap();
+        let second = downloader.fetch(&url, "feed.zip").unwrap();
+        assert_eq!(first, second);
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), "feed contents");
+        assert_eq!(downloads.load(Ordering::SeqCst), 1);
+        assert!(downloader.cached_reuses().is_empty());
+    }
+
+    /// A cached copy is used when the server does not answer, and the report can list it.
+    #[test]
+    fn an_unreachable_server_leaves_the_cached_copy_in_use() {
+        let url = unreachable_url();
+        let directory = create_temporary_directory("cached-download");
+        std::fs::write(directory.join("feed.zip"), "old contents").unwrap();
+        let downloader = Downloader::new(directory).unwrap();
+        let path = downloader.fetch(&url, "feed.zip").unwrap();
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "old contents");
+        let reuses: Vec<CachedReuse> = downloader.cached_reuses();
+        assert_eq!(reuses.len(), 1);
+        assert_eq!(reuses[0].url, url);
+        assert!(
+            reuses[0]
+                .reason
+                .starts_with("the check for a newer version failed: ")
+        );
+    }
+
+    /// The feed sources are HTTPS addresses that a file name can follow.
+    #[test]
+    fn the_feed_sources_are_https_addresses() {
+        for base in [TRANSITOUS_MIRROR_URL, TRANSITOUS_FEED_CONFIG_URL] {
+            assert!(base.starts_with("https://") && !base.ends_with('/'));
+        }
+        assert!(TRAINLINE_STATIONS_URL.starts_with("https://"));
+        assert!(TRAINLINE_STATIONS_URL.ends_with("/stations.csv"));
+    }
+
+    /// A file without a cached copy needs the server.
+    #[test]
+    fn a_first_download_fails_without_a_server() {
+        let url = unreachable_url();
+        let downloader = Downloader::new(create_temporary_directory("failed-download")).unwrap();
+        let result = downloader.fetch(&url, "feed.zip");
+        assert!(matches!(
+            result,
+            Err(DownloadError::Request { url: failed, .. }) if failed == url
+        ));
+    }
+}

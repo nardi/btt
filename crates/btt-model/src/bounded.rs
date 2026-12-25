@@ -1,4 +1,7 @@
 //! Integer newtypes whose constructor checks a range.
+//!
+//! The macro `bounded_integer!` defines such a type. Its constructor and its deserialization
+//! return a `ValueOutOfRangeError` for a value outside the range.
 
 use thiserror::Error;
 
@@ -95,3 +98,55 @@ macro_rules! bounded_integer {
 }
 
 pub(crate) use bounded_integer;
+
+#[cfg(test)]
+mod tests {
+    //! The tests define a count of coaches with the macro and then construct values of it.
+
+    use crate::bounded::ValueOutOfRangeError;
+
+    bounded_integer! {
+        /// Number of coaches of a train, from 1 to 20.
+        CoachCount { coaches: u8 } in 1, 20
+    }
+
+    /// A value in the range reads back from the new type.
+    #[test]
+    fn a_value_in_the_range_is_stored() {
+        let count = CoachCount::new(8).unwrap();
+        assert_eq!(count.coaches(), 8);
+        assert_eq!(u8::from(count), 8);
+        assert_eq!(serde_json::to_string(&count).unwrap(), "8");
+    }
+
+    /// A value outside the range gives an error that names the type and the range.
+    #[test]
+    fn a_value_outside_the_range_is_refused() {
+        let error = CoachCount::try_from(21).unwrap_err();
+        assert_eq!(
+            error,
+            ValueOutOfRangeError {
+                type_name: "CoachCount",
+                value: 21,
+                minimum: 1,
+                maximum: 20,
+            }
+        );
+        assert_eq!(
+            error.to_string(),
+            "CoachCount must be between 1 and 20, got 21"
+        );
+    }
+
+    /// Deserialization checks the range too.
+    ///
+    /// A stored document cannot then create a value that the constructor refuses.
+    #[test]
+    fn deserialization_refuses_a_value_outside_the_range() {
+        assert!(serde_json::from_str::<CoachCount>("0").is_err());
+        assert_eq!(
+            serde_json::from_str::<CoachCount>("20").unwrap(),
+            CoachCount::new(20).unwrap()
+        );
+    }
+}

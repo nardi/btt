@@ -1,4 +1,7 @@
 //! A bundle loaded from a file or from memory, validated once and read without copying.
+//!
+//! The accessors of `LoadedTimetableBundle` return native values, so the code that reads a bundle
+//! does not depend on the archived types.
 
 use std::fs::File;
 use std::path::Path;
@@ -19,58 +22,10 @@ use crate::format::{
     TimetableBundle,
 };
 
-/// A page that shows the layout of a train, read from a bundle.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LayoutPage<'bundle> {
-    /// What the page is about.
-    pub kind: LayoutPageKind,
-    /// Code of the operator or country on the site, such as "DB".
-    pub operator: &'bundle str,
-    /// Category on the site, such as "ICE". Empty for the list of an operator.
-    pub category: &'bundle str,
-    /// Train number on the site. Empty for lists.
-    pub number: &'bundle str,
-    /// Timetable year of the page, such as 2026.
-    pub year: u16,
-}
-
-/// Errors from loading a bundle.
-#[derive(Debug, Error)]
-pub enum BundleLoadError {
-    /// The file could not be opened, mapped or written.
-    #[error("could not access the bundle file: {0}")]
-    Io(#[from] std::io::Error),
-    /// The bytes are not a valid archived bundle.
-    #[error("the bundle is corrupt: {0}")]
-    Corrupt(rancor::Error),
-    /// The bundle is not a BTT bundle or has a layout this build does not read.
-    #[error("the bundle has format version {found}, but this build reads version {expected}")]
-    UnsupportedFormat {
-        /// Version in the bundle, or 0 when the magic number is wrong.
-        found: u32,
-        /// Version this build reads.
-        expected: u32,
-    },
-}
-
-/// Where the bundle bytes live. Tests keep them in memory, the app maps a file.
-enum BundleBytes {
-    /// A memory-mapped bundle file.
-    Mapped(Mmap),
-    /// Bytes in memory, aligned for `rkyv`.
-    Owned(AlignedVec),
-}
-
-impl BundleBytes {
-    fn as_slice(&self) -> &[u8] {
-        match self {
-            Self::Mapped(map) => map,
-            Self::Owned(bytes) => bytes,
-        }
-    }
-}
-
 /// A validated bundle. Accessors read the archived data in place and return native values.
+///
+/// An accessor panics when it receives the index of a station, route or trip that the bundle does
+/// not have. `route_stops_at` and `footpaths_from` return nothing for such a station.
 pub struct LoadedTimetableBundle {
     /// The archived bundle.
     bytes: BundleBytes,
@@ -104,7 +59,7 @@ impl LoadedTimetableBundle {
         Self::validated(BundleBytes::Owned(aligned))
     }
 
-    /// Archives a bundle in memory and validates the result, for tests and for writing files.
+    /// Archives a bundle in memory and validates the result, so it can be read without a file.
     ///
     /// # Errors
     ///
@@ -432,6 +387,57 @@ impl LoadedTimetableBundle {
     }
 }
 
+/// Errors from loading a bundle.
+#[derive(Debug, Error)]
+pub enum BundleLoadError {
+    /// The file could not be opened, mapped or written.
+    #[error("could not access the bundle file: {0}")]
+    Io(#[from] std::io::Error),
+    /// The bytes are not a valid archived bundle.
+    #[error("the bundle is corrupt: {0}")]
+    Corrupt(rancor::Error),
+    /// The bundle is not a BTT bundle or has a layout this build does not read.
+    #[error("the bundle has format version {found}, but this build reads version {expected}")]
+    UnsupportedFormat {
+        /// Version in the bundle, or 0 when the magic number is wrong.
+        found: u32,
+        /// Version this build reads.
+        expected: u32,
+    },
+}
+
+/// A page that shows the layout of a train, read from a bundle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LayoutPage<'bundle> {
+    /// What the page is about.
+    pub kind: LayoutPageKind,
+    /// Code of the operator or country on the site, such as "DB".
+    pub operator: &'bundle str,
+    /// Category on the site, such as "ICE". Empty for the list of an operator.
+    pub category: &'bundle str,
+    /// Train number on the site. Empty for lists.
+    pub number: &'bundle str,
+    /// Timetable year of the page, such as 2026.
+    pub year: u16,
+}
+
+/// The bytes of a bundle, either in a mapped file or in memory.
+enum BundleBytes {
+    /// A memory-mapped bundle file.
+    Mapped(Mmap),
+    /// Bytes in memory, aligned for `rkyv`.
+    Owned(AlignedVec),
+}
+
+impl BundleBytes {
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            Self::Mapped(map) => map,
+            Self::Owned(bytes) => bytes,
+        }
+    }
+}
+
 /// Returns row `station` of compressed sparse rows, or an empty slice for an unknown station.
 #[inline]
 fn row_of<'a, T>(
@@ -445,5 +451,185 @@ fn row_of<'a, T>(
             .get(start.to_native() as usize..end.to_native() as usize)
             .unwrap_or_default(),
         _ => &[],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! The tests load the bundle of a small line and read it through the accessors.
+
+    use btt_model::GeoCoordinates;
+    use chrono::NaiveDate;
+
+    use crate::bundle_testing::{RhineLine, rhine_line};
+    use crate::format::{
+        BUNDLE_FORMAT_VERSION, BundleLayoutPage, BundleStationIndex, BundleTripIndex, Footpath,
+        LayoutPageIndex, LayoutPageKind, RaptorRouteIndex, TimetableBundle,
+    };
+    use crate::loaded::{BundleLoadError, LayoutPage, LoadedTimetableBundle};
+
+    /// Returns the tables of the line, so that a test can change them before the load.
+    fn line_tables() -> TimetableBundle {
+        rhine_line().builder.build().unwrap()
+    }
+
+    /// The accessors return the stations of a loaded bundle as native values.
+    #[test]
+    fn a_loaded_bundle_describes_its_stations() {
+        let RhineLine {
+            builder,
+            cologne,
+            frankfurt,
+            munich,
+        } = rhine_line();
+        let bundle = LoadedTimetableBundle::from_bundle(&builder.build().unwrap()).unwrap();
+        assert_eq!(bundle.station_count(), 3);
+        assert_eq!(bundle.station_name(munich), "München Hbf");
+        assert_eq!(bundle.station_time_zone(munich), "Europe/Berlin");
+        assert_eq!(bundle.station_trainline_id(munich), None);
+        assert_eq!(
+            bundle.station_coordinates(cologne),
+            GeoCoordinates::from_degrees(50.9430, 6.9589).unwrap()
+        );
+        assert!(bundle.station_service_days(cologne).runs_on(9));
+        assert_eq!(
+            bundle.footpaths_from(frankfurt).collect::<Vec<_>>(),
+            [Footpath {
+                to_station: cologne,
+                duration_minutes: 5,
+            }]
+        );
+        assert_eq!(
+            bundle.validity_start(),
+            NaiveDate::from_ymd_opt(2026, 10, 1).unwrap()
+        );
+        assert_eq!(bundle.validity_days(), 30);
+        assert_eq!(bundle.bundle_version(), 2_026_100_100);
+    }
+
+    /// A route gives the stops and times of its trips, and each trip gives its train.
+    #[test]
+    fn a_loaded_bundle_describes_its_trips() {
+        let RhineLine {
+            builder, frankfurt, ..
+        } = rhine_line();
+        let bundle = LoadedTimetableBundle::from_bundle(&builder.build().unwrap()).unwrap();
+        assert_eq!((bundle.route_count(), bundle.trip_count()), (1, 1));
+        let position = bundle.route_stops_at(frankfurt).next().unwrap();
+        assert_eq!(position.stop_position, 1);
+        let route = bundle.route(position.raptor_route);
+        assert_eq!(bundle.route(RaptorRouteIndex(0)), route);
+        assert_eq!(bundle.pattern_stop(&route, 1).station(), frankfurt);
+        assert_eq!(bundle.stop_event(&route, 0, 1).departure.0, 428);
+        let trip = BundleTripIndex(route.first_trip_index);
+        assert_eq!(bundle.trip_train_label(trip), ("ICE", "1", "DB"));
+        assert!(!bundle.trip_offers_berths(trip));
+        assert!(bundle.trip_service_days(trip).runs_on(0));
+        assert_eq!(bundle.train_labels().count(), 1);
+        assert_eq!(bundle.last_departure_day_by_train_label(), [Some(9)]);
+        assert_eq!(bundle.feed_attributions().count(), 0);
+    }
+
+    /// A written file opens through a memory map, and its bytes can also be loaded from memory.
+    #[test]
+    fn a_bundle_file_can_be_loaded_in_two_ways() {
+        let path = std::env::temp_dir().join(format!("btt-loaded-{}.bin", std::process::id()));
+        LoadedTimetableBundle::write_bundle(&line_tables(), &path).unwrap();
+        let mapped = LoadedTimetableBundle::open(&path).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let copied = LoadedTimetableBundle::from_bytes(&bytes).unwrap();
+        assert_eq!(mapped.byte_size(), bytes.len());
+        assert_eq!(copied.byte_size(), bytes.len());
+        drop(mapped);
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// A train label can refer to a page that shows the layout of the train.
+    #[test]
+    fn a_trip_can_have_a_layout_page() {
+        let mut tables = line_tables();
+        // The builder adds no pages, so the test adds one to the tables.
+        let name = tables.stations[0].name;
+        for kind in [
+            LayoutPageKind::Train,
+            LayoutPageKind::ApproximateTrain,
+            LayoutPageKind::CategoryList,
+            LayoutPageKind::OperatorList,
+        ] {
+            tables.layout_pages = vec![BundleLayoutPage {
+                kind,
+                operator: name,
+                category: name,
+                number: name,
+                year: 2026,
+            }];
+            tables.train_labels[0].layout_page = Some(LayoutPageIndex(0));
+            let bundle = LoadedTimetableBundle::from_bundle(&tables).unwrap();
+            let page = bundle.trip_layout_page(BundleTripIndex(0));
+            assert_eq!(
+                page,
+                Some(LayoutPage {
+                    kind,
+                    operator: "Köln Hbf",
+                    category: "Köln Hbf",
+                    number: "Köln Hbf",
+                    year: 2026,
+                })
+            );
+        }
+    }
+
+    /// A trip without a page, or with an index past the list of pages, has no layout page.
+    #[test]
+    fn a_missing_layout_page_is_not_an_error() {
+        let mut tables = line_tables();
+        let bundle = LoadedTimetableBundle::from_bundle(&tables).unwrap();
+        assert_eq!(bundle.trip_layout_page(BundleTripIndex(0)), None);
+        tables.train_labels[0].layout_page = Some(LayoutPageIndex(3));
+        let damaged = LoadedTimetableBundle::from_bundle(&tables).unwrap();
+        assert_eq!(damaged.trip_layout_page(BundleTripIndex(0)), None);
+    }
+
+    /// A bundle with another format version or without the magic bytes is not read.
+    #[test]
+    fn another_format_is_rejected() {
+        let mut newer = line_tables();
+        newer.header.format_version = BUNDLE_FORMAT_VERSION + 1;
+        let mut foreign = line_tables();
+        foreign.header.magic = [0; 8];
+        for (tables, expected_found) in [(newer, BUNDLE_FORMAT_VERSION + 1), (foreign, 0)] {
+            let error = LoadedTimetableBundle::from_bundle(&tables).err();
+            assert!(matches!(
+                error,
+                Some(BundleLoadError::UnsupportedFormat { found, .. }) if found == expected_found
+            ));
+        }
+    }
+
+    /// Bytes that are not an archive and files that do not exist give different errors.
+    #[test]
+    fn damaged_and_missing_files_are_rejected() {
+        let error = LoadedTimetableBundle::from_bytes(&[0; 64]).err();
+        assert!(matches!(error, Some(BundleLoadError::Corrupt(_))));
+        let missing = std::env::temp_dir().join("btt-bundle-that-does-not-exist.bin");
+        let error = LoadedTimetableBundle::open(&missing).err();
+        assert!(matches!(error, Some(BundleLoadError::Io(_))));
+    }
+
+    /// An unknown station has no routes and no footpaths.
+    #[test]
+    fn an_unknown_station_has_no_routes_or_footpaths() {
+        let bundle = LoadedTimetableBundle::from_bundle(&line_tables()).unwrap();
+        let unknown = BundleStationIndex(100);
+        assert_eq!(bundle.route_stops_at(unknown).len(), 0);
+        assert_eq!(bundle.footpaths_from(unknown).len(), 0);
+    }
+
+    /// The other accessors panic for an unknown index.
+    #[test]
+    #[should_panic(expected = "index out of bounds")]
+    fn the_name_of_an_unknown_station_panics() {
+        let bundle = LoadedTimetableBundle::from_bundle(&line_tables()).unwrap();
+        bundle.station_name(BundleStationIndex(100));
     }
 }

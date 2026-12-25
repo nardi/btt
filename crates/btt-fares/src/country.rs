@@ -42,12 +42,20 @@ pub fn country_of_time_zone(time_zone: &str) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    //! Demonstrations for `country_of_time_zone`.
 
+    use crate::country::country_of_time_zone;
+
+    /// The time zone of a station names its country.
     #[test]
     fn zones_name_their_countries() {
         assert_eq!(country_of_time_zone("Europe/Vienna"), Some("AT"));
         assert_eq!(country_of_time_zone("Europe/London"), Some("GB"));
+    }
+
+    /// A time zone outside the table has no country.
+    #[test]
+    fn an_unknown_zone_has_no_country() {
         assert_eq!(country_of_time_zone("Asia/Tokyo"), None);
     }
 }

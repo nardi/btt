@@ -5,40 +5,11 @@ use btt_model::{EuroRange, Journey, LegPlanStation};
 use btt_timetable::RaptorRouteIndex;
 use smol_str::SmolStr;
 
-/// Which tickets a leg is searched with: single tickets, or the travel days of a pass. A pass
-/// covers a ride for nothing but what it charges on top, such as a reservation, and a ride
-/// the pass does not take costs its fare.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum PriceMode {
-    /// Every ride costs its fare.
-    Single,
-    /// Rides the pass covers cost what it charges on top, and the search counts the travel
-    /// days the journey uses.
-    Pass,
-}
-
-/// What rides of one class cost on the days of a pass.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RidePassRow {
-    /// Whether the pass covers the trains of the class.
-    pub takes: bool,
-    /// What a ride costs on the pass, in whole euro cents, such as a reservation or the pass
-    /// price of a night accommodation. Zero when the pass covers the ride for nothing.
-    pub cents: u32,
-}
-
-/// The pass prices of the classes of rides of one bundle, built once beside the fare rows.
-#[derive(Debug, Clone, Default)]
-pub struct RidePassTable {
-    /// One row per class, in the order the classes were given.
-    pub rows: Vec<RidePassRow>,
-}
-
 /// Prices the rides of a planned journey, with the same sources the ticket plan uses.
 ///
 /// The planner calls this as a generic parameter, so every call is a static dispatch. The
-/// trait lives in the planner and speaks the model's types only, so implementing it needs no
-/// fare crate and the planner stays free of `btt-fares`.
+/// trait is defined in the planner and uses only types from `btt-model`. An implementation
+/// therefore needs no fare crate, and the planner does not depend on `btt-fares`.
 pub trait JourneyPricer: Send + Sync + 'static {
     /// Returns the estimated price of the single tickets and the night accommodation of a
     /// journey, or `None` when no price is known for its trains.
@@ -126,11 +97,28 @@ pub struct RidePriceTable {
     pub reference_kilometres: f32,
 }
 
+/// What rides of one class cost on the days of a pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RidePassRow {
+    /// Whether the pass covers the trains of the class.
+    pub takes: bool,
+    /// What a ride costs on the pass, in whole euro cents, such as a reservation or the pass
+    /// price of a night accommodation. Zero when the pass covers the ride for nothing.
+    pub cents: u32,
+}
+
+/// The pass prices of the classes of rides of one bundle, built once beside the fare rows.
+#[derive(Debug, Clone, Default)]
+pub struct RidePassTable {
+    /// One row per class, in the order the classes were given.
+    pub rows: Vec<RidePassRow>,
+}
+
 /// The prices the search adds to the cost of a ride: the row of each class of ride, the class
 /// of each boarding position, the distance between the stops of each route and the operator of
 /// each route. Built once when the bundle loads, so the search reads flat arrays.
 #[derive(Debug, Clone, Default)]
-pub struct RidePrices {
+pub(crate) struct RidePrices {
     /// Where each route's boarding positions start in `row_of_boarding` and `stop_distances`.
     route_offsets: Vec<u32>,
     /// The row of each boarding position of each route, or `NO_ROW` when the ride has no
@@ -248,7 +236,7 @@ impl RidePrices {
     ///
     /// The distances are straight lines between consecutive stops, which matches how tickets
     /// are priced closely enough for a search that the ranking corrects.
-    pub fn build(
+    pub(crate) fn build(
         bundle: &btt_timetable::LoadedTimetableBundle,
         operators: &crate::operators::OperatorTable,
         routes_with_berths: &[bool],
@@ -393,7 +381,7 @@ impl RidePrices {
     }
 
     /// Returns whether the pass covers the trains of any class the planner searches over.
-    pub fn any_pass_takes(&self) -> bool {
+    pub(crate) fn any_pass_takes(&self) -> bool {
         self.pass_rows.iter().any(|row| row.takes)
     }
 
@@ -519,8 +507,23 @@ impl RidePrices {
     }
 }
 
-/// Minutes in a day.
-const MINUTES_PER_DAY: u32 = 1440;
+/// Which tickets a leg is searched with: single tickets, or the travel days of a pass. A pass
+/// covers a ride for nothing but what it charges on top, such as a reservation, and a ride
+/// the pass does not take costs its fare.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum PriceMode {
+    /// Every ride costs its fare.
+    Single,
+    /// Rides the pass covers cost what it charges on top, and the search counts the travel
+    /// days the journey uses.
+    Pass,
+}
+
+/// The number of minutes in a service day of a bundle.
+///
+/// The search counts moments in minutes since the bundle starts. The router and the fare samples
+/// use the same constant to convert a service day to such a moment.
+pub(crate) const MINUTES_PER_DAY: u32 = 1440;
 
 /// Returns the offset of local time from UTC in minutes for each time zone and each day of a
 /// bundle, flattened as `zone * validity_days + day`. The offset of a day is the one at noon
@@ -555,7 +558,22 @@ fn utc_offsets(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    //! Demonstrations for the prices that a pricer gives the rides of a bundle.
+
+    use std::sync::Mutex;
+
+    use btt_model::{EuroRange, Journey, LegPlanStation};
+    use btt_timetable::RaptorRouteIndex;
+
+    use crate::bundle_testing::berlin_hamburg_bundle;
+    use crate::operators::OperatorTable;
+    use crate::pricing::{
+        self, JourneyPricer, NoPrice, PriceMode, RidePassRow, RidePassTable, RidePriceClass,
+        RidePriceRow, RidePriceTable, RidePrices,
+    };
+
+    /// The only route of the bundles in these tests.
+    const ROUTE: RaptorRouteIndex = RaptorRouteIndex(0);
 
     /// Returns the row of a ride whose price grows with the distance, at a price of
     /// `e^constant` euro for a ride of the reference distance.
@@ -569,12 +587,85 @@ mod tests {
         }
     }
 
+    /// A pricer that charges ten euro for 100 kilometres in every class, and 7 euro on the days
+    /// of a pass.
+    #[derive(Default)]
+    struct FlatPricer {
+        /// The classes of rides that the planner asked prices for.
+        classes: Mutex<Vec<RidePriceClass>>,
+    }
+
+    impl JourneyPricer for FlatPricer {
+        fn journey_price(&self, _: &Journey, _: &[LegPlanStation]) -> Option<EuroRange> {
+            None
+        }
+
+        fn price_table(&self, classes: &[RidePriceClass]) -> Option<RidePriceTable> {
+            *self.classes.lock().unwrap() = classes.to_vec();
+            Some(RidePriceTable {
+                rows: classes.iter().map(|_| row(10_f32.ln())).collect(),
+                reference_kilometres: 100.0,
+            })
+        }
+
+        fn pass_price_table(&self, classes: &[RidePriceClass]) -> Option<RidePassTable> {
+            let row = RidePassRow {
+                takes: true,
+                cents: 700,
+            };
+            Some(RidePassTable {
+                rows: vec![row; classes.len()],
+            })
+        }
+    }
+
+    /// The prices of a bundle come from the rows that the pricer gives for its classes of rides.
+    #[test]
+    fn a_pricer_prices_the_classes_of_rides_of_a_bundle() {
+        let flat_pricer = FlatPricer::default();
+        let prices = RidePrices::build(
+            &berlin_hamburg_bundle(),
+            &OperatorTable::bundled(),
+            &[false],
+            &flat_pricer,
+        )
+        .unwrap();
+        assert_eq!(
+            *flat_pricer.classes.lock().unwrap(),
+            [RidePriceClass {
+                operator: "db-fernverkehr".into(),
+                category: "ICE".into(),
+                offers_berths: false,
+                time_zone: "Europe/Berlin".into(),
+            }]
+        );
+        // Hamburg is about 255 kilometres from Berlin, so the ride costs more than ten euro.
+        assert!(prices.ride_price_cents(ROUTE, 0, 1, None, PriceMode::Single) > 1_000);
+        assert!(prices.any_pass_takes());
+        assert_eq!(
+            prices.ride_price_cents(ROUTE, 0, 1, None, PriceMode::Pass),
+            700
+        );
+    }
+
+    /// With `NoPrice`, the planner builds no prices and searches by time alone.
+    #[test]
+    fn no_price_gives_no_prices() {
+        let prices = RidePrices::build(
+            &berlin_hamburg_bundle(),
+            &OperatorTable::bundled(),
+            &[false],
+            &NoPrice,
+        );
+        assert!(prices.is_none());
+    }
+
     /// The prices of one route of four stops, 50 kilometres apart. The first two stops are in
     /// an expensive class and the last two in a cheap one, like a route that crosses a border.
     fn border_prices() -> RidePrices {
         let rows = vec![row(3.0), row(1.0)];
         // The route is 150 kilometres long, which is 1500 units of 100 metres.
-        let (curve_start, curve_cents) = price_curves(&rows, 100.0, &[1500, 1500]);
+        let (curve_start, curve_cents) = pricing::price_curves(&rows, 100.0, &[1500, 1500]);
         RidePrices {
             route_offsets: vec![0],
             row_of_boarding: vec![0, 0, 1, 1],
@@ -600,75 +691,132 @@ mod tests {
         }
     }
 
-    const ROUTE: RaptorRouteIndex = RaptorRouteIndex(0);
+    /// The prices of a route that changes from an expensive class to a cheap one.
+    mod border_route {
+        use crate::pricing::{self, MINUTES_PER_DAY, PriceMode, RidePrices};
 
-    #[test]
-    fn the_extension_within_a_class_is_the_price_of_the_stops_between() {
-        let prices = border_prices();
-        let extension = prices.boarding_extension_cents(ROUTE, 0, 1, PriceMode::Single);
-        assert_eq!(extension, Some(prices.price_cents(0, 500)));
-        // The same holds in the cheap class.
-        assert_eq!(
-            prices.boarding_extension_cents(ROUTE, 2, 3, PriceMode::Single),
-            Some(prices.price_cents(1, 500))
-        );
-    }
+        use super::{ROUTE, border_prices};
 
-    #[test]
-    fn no_extension_is_known_across_a_change_of_class() {
-        let prices = border_prices();
-        assert_eq!(
-            prices.boarding_extension_cents(ROUTE, 1, 2, PriceMode::Single),
-            None
-        );
-        assert_eq!(
-            prices.boarding_extension_cents(ROUTE, 0, 3, PriceMode::Single),
-            None
-        );
-        // The price of the stops in between would not bound the extra here. Riding from the
-        // second stop to the last in the expensive class costs more over the extra 50
-        // kilometres than the 50 kilometres between the second and third stop cost alone.
-        let from_earlier = prices.price_cents(0, 1000);
-        let from_later = prices.price_cents(1, 500);
-        let between = prices.price_cents(0, 500);
-        assert!(from_earlier - from_later > between);
-    }
+        /// Within one class, an earlier boarding costs at most the price of the stops between.
+        #[test]
+        fn the_extension_within_a_class_is_the_price_of_the_stops_between() {
+            let prices = border_prices();
+            let extension = prices.boarding_extension_cents(ROUTE, 0, 1, PriceMode::Single);
+            assert_eq!(extension, Some(prices.price_cents(0, 500)));
+            // The same holds in the cheap class.
+            assert_eq!(
+                prices.boarding_extension_cents(ROUTE, 2, 3, PriceMode::Single),
+                Some(prices.price_cents(1, 500))
+            );
+        }
 
-    #[test]
-    fn on_pass_days_a_covered_ride_costs_the_same_from_any_stop() {
-        let prices = border_prices();
-        // The earlier class charges 7 euro and the later 9 euro, so boarding earlier costs
-        // nothing on top.
-        assert_eq!(
-            prices.boarding_extension_cents(ROUTE, 1, 2, PriceMode::Pass),
-            Some(0)
-        );
-    }
+        /// No bound on the extra cost is known across a change of class.
+        ///
+        /// The price of the stops between is not such a bound. Riding from the second stop to
+        /// the last in the expensive class costs more over the extra 50 kilometres than the 50
+        /// kilometres between the second and third stop cost alone.
+        #[test]
+        fn no_extension_is_known_across_a_change_of_class() {
+            let prices = border_prices();
+            assert_eq!(
+                prices.boarding_extension_cents(ROUTE, 1, 2, PriceMode::Single),
+                None
+            );
+            assert_eq!(
+                prices.boarding_extension_cents(ROUTE, 0, 3, PriceMode::Single),
+                None
+            );
+            let from_earlier = prices.price_cents(0, 1000);
+            let from_later = prices.price_cents(1, 500);
+            let between = prices.price_cents(0, 500);
+            assert!(from_earlier - from_later > between);
+        }
 
-    #[test]
-    fn the_curve_agrees_with_the_formula_to_a_cent() {
-        let prices = border_prices();
-        for row_index in 0..2 {
-            for units in (50..=3000).step_by(7) {
-                let row = prices.rows[row_index];
-                let exact = exact_cents(row, 100.0, f64::from(units) / 10.0);
-                let looked_up = prices.price_cents(row_index, units);
-                assert!(
-                    looked_up.abs_diff(exact) <= 1,
-                    "row {row_index} at {units} units: {looked_up} against {exact}"
-                );
+        /// On the days of a pass, a covered ride costs the same from any stop.
+        ///
+        /// The earlier class charges 7 euro and the later one 9 euro, so an earlier boarding
+        /// costs nothing on top.
+        #[test]
+        fn on_pass_days_a_covered_ride_costs_the_same_from_any_stop() {
+            let prices = border_prices();
+            assert_eq!(
+                prices.boarding_extension_cents(ROUTE, 1, 2, PriceMode::Pass),
+                Some(0)
+            );
+        }
+
+        /// A ride counts on the local date of its departure and not on the date in UTC.
+        ///
+        /// At two hours ahead of UTC, the travel day changes two hours before the service day
+        /// does.
+        #[test]
+        fn a_ride_before_midnight_utc_counts_on_the_next_travel_day() {
+            let prices = RidePrices {
+                utc_offset_minutes: vec![120, 120],
+                validity_days: 2,
+                ..border_prices()
+            };
+            let local_midnight = MINUTES_PER_DAY - 120;
+            assert_eq!(
+                prices.pass_travel_day(ROUTE, 0, local_midnight - 1),
+                Some(0)
+            );
+            assert_eq!(prices.pass_travel_day(ROUTE, 0, local_midnight), Some(1));
+            assert_eq!(prices.pass_travel_day(ROUTE, 0, MINUTES_PER_DAY), Some(1));
+        }
+
+        /// The price that the curve of a row gives is within a cent of the formula.
+        #[test]
+        fn the_curve_agrees_with_the_formula_to_a_cent() {
+            let prices = border_prices();
+            for row_index in 0..2 {
+                for units in (50..=3000).step_by(7) {
+                    let row = prices.rows[row_index];
+                    let exact = pricing::exact_cents(row, 100.0, f64::from(units) / 10.0);
+                    let looked_up = prices.price_cents(row_index, units);
+                    assert!(
+                        looked_up.abs_diff(exact) <= 1,
+                        "row {row_index} at {units} units: {looked_up} against {exact}"
+                    );
+                }
             }
+        }
+
+        /// A distance beyond the end of the curve takes the price of the formula.
+        #[test]
+        fn a_distance_past_the_curve_takes_the_formula() {
+            let prices = border_prices();
+            // The curve reaches twice the longest route, which is 300 kilometres.
+            let units = 5000;
+            assert_eq!(
+                prices.price_cents(0, units),
+                pricing::exact_cents(prices.rows[0], 100.0, 500.0)
+            );
         }
     }
 
-    #[test]
-    fn a_distance_past_the_curve_takes_the_formula() {
-        let prices = border_prices();
-        // The curve reaches twice the longest route, which is 300 kilometres.
-        let units = 5000;
-        assert_eq!(
-            prices.price_cents(0, units),
-            exact_cents(prices.rows[0], 100.0, 500.0)
-        );
+    /// Pricers that leave prices out.
+    mod missing_prices {
+        use crate::pricing::{self, NoPrice, RidePassRow, RidePriceClass};
+
+        /// A pricer without pass prices gives rows that no pass takes.
+        ///
+        /// The search then prices every ride as a single ticket.
+        #[test]
+        fn a_pricer_without_pass_prices_takes_no_ride_on_a_pass() {
+            let class = RidePriceClass {
+                operator: "db-fernverkehr".into(),
+                category: "ICE".into(),
+                offers_berths: false,
+                time_zone: "Europe/Berlin".into(),
+            };
+            assert_eq!(
+                pricing::pass_rows_of(&NoPrice, &[class]),
+                [RidePassRow {
+                    takes: false,
+                    cents: 0
+                }]
+            );
+        }
     }
 }

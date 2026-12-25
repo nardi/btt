@@ -9,7 +9,7 @@ use btt_backend::sharing::{
     LinkOptions, SharedTrip, share_snapshot, trip_file_json, trip_file_name, trip_of_file_json,
 };
 use btt_model::{CommandError, SnapshotLeg, Trip, TripId, TripSnapshot};
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Runtime, State};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::commands::today_utc;
@@ -88,8 +88,8 @@ pub fn share_trip(
 /// Returns an error when the trip is not open or the file cannot be written.
 #[tauri::command]
 #[specta::specta]
-pub async fn export_trip_file(
-    app: AppHandle,
+pub async fn export_trip_file<R: Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
     trip_id: TripId,
     legs: Vec<SnapshotLeg>,
@@ -136,4 +136,65 @@ pub fn import_trip_file(
     let trip = trip_of_file_json(&contents)?;
     state.storage.save_trip(&trip)?;
     Ok(trip)
+}
+
+#[cfg(test)]
+mod tests {
+    //! Demonstrations of sharing a trip as a link or as a file.
+    //!
+    //! `export_trip_file` asks the traveller for a path with a dialog of the platform, so the
+    //! tests only cover the case that fails before the dialog.
+
+    use btt_model::{CommandError, LegPlanningResult, SnapshotLeg, TripId};
+
+    use crate::app_testing::{MockDesktopApp, PlannedTrip, plan_trip};
+    use crate::sharing::{export_trip_file, import_trip_file, share_trip};
+
+    /// The link of a planned trip has the trip after the `#`.
+    #[tokio::test]
+    async fn a_planned_trip_is_shared_as_a_link() {
+        let app = MockDesktopApp::new("sharing-link");
+        let PlannedTrip {
+            trip,
+            arrival_place_id,
+            plan,
+        } = plan_trip(&app).await;
+        let legs = vec![SnapshotLeg {
+            arrival_place_id,
+            result: LegPlanningResult::Found(plan),
+        }];
+
+        let shared = share_trip(app.state(), trip.id, legs, false, true, false, false).unwrap();
+
+        assert!(shared.url.contains('#'));
+    }
+
+    /// The text of a trip file is stored as a new trip.
+    #[test]
+    fn an_imported_trip_file_is_stored_as_a_new_trip() {
+        let app = MockDesktopApp::without_timetable("sharing-import");
+        let start_date = crate::commands::today_utc();
+        let original = btt_model::Trip::new("Poland".into(), start_date);
+        let snapshot = btt_model::TripSnapshot::new(&original, &[], start_date, 0);
+        let contents = btt_backend::sharing::trip_file_json(snapshot, &original).unwrap();
+
+        let imported = import_trip_file(app.state(), contents).unwrap();
+
+        assert_eq!(imported.name, "Poland");
+        assert_ne!(imported.id, original.id);
+        assert_eq!(app.state().storage.list_trips().unwrap().len(), 1);
+    }
+
+    /// Only an open trip can be shared or exported.
+    #[tokio::test]
+    async fn a_closed_trip_is_not_exported() {
+        let app = MockDesktopApp::without_timetable("sharing-closed");
+        let trip_id = TripId::new_v7();
+
+        let shared = share_trip(app.state(), trip_id, Vec::new(), false, true, false, false);
+        let exported = export_trip_file(app.handle(), app.state(), trip_id, Vec::new()).await;
+
+        assert!(matches!(shared, Err(CommandError::TripNotOpen(id)) if id == trip_id));
+        assert!(matches!(exported, Err(CommandError::TripNotOpen(id)) if id == trip_id));
+    }
 }

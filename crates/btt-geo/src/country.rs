@@ -64,8 +64,12 @@ pub fn country_of_time_zone(time_zone: chrono_tz::Tz) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::country_of_time_zone;
+    //! Demonstrations for `country_of_time_zone`, which the place search uses to show the
+    //! country of a city or a station.
 
+    use crate::country::country_of_time_zone;
+
+    /// The time zone of Vienna belongs to Austria.
     #[test]
     fn vienna_is_in_austria() {
         assert_eq!(
@@ -74,6 +78,10 @@ mod tests {
         );
     }
 
+    /// An exclave has the country it belongs to.
+    ///
+    /// Büsingen is a German town that Switzerland surrounds. It has its own time zone, because
+    /// its clocks once differed from the clocks in the rest of Germany.
     #[test]
     fn busingen_is_in_germany() {
         assert_eq!(
@@ -82,6 +90,9 @@ mod tests {
         );
     }
 
+    /// A time zone without a country in the table has no name.
+    ///
+    /// `TimeZoneFinder` returns UTC for a position at sea.
     #[test]
     fn utc_is_in_no_country() {
         assert_eq!(country_of_time_zone(chrono_tz::Tz::UTC), None);

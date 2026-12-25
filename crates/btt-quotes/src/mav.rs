@@ -7,7 +7,7 @@
 use reqwest::Client;
 use serde_json::{Value, json};
 
-use crate::QuoteError;
+use crate::error::QuoteError;
 use crate::site::{
     ConnectionSearch, ConnectionSource, SiteConnection, check_status, local_time, lowest,
 };
@@ -23,7 +23,7 @@ const ADULT: &str = "HU_44_025-065";
 pub struct Mav;
 
 /// Builds the search that the site's page sends, for routes from the planned departure on.
-pub fn request(search: &ConnectionSearch) -> Value {
+pub(crate) fn request(search: &ConnectionSearch) -> Value {
     // The site takes the local time with its offset from UTC.
     let offset_minutes = (search.departure - search.departure_moment.naive_utc()).num_minutes();
     let offset = format!(
@@ -68,7 +68,7 @@ pub fn request(search: &ConnectionSearch) -> Value {
 /// # Errors
 ///
 /// Returns an error when the answer has no list of routes.
-pub fn parse_connections(response: &Value) -> Result<Vec<SiteConnection>, QuoteError> {
+pub(crate) fn parse_connections(response: &Value) -> Result<Vec<SiteConnection>, QuoteError> {
     let routes = response
         .get("route")
         .and_then(Value::as_array)
@@ -149,10 +149,17 @@ impl ConnectionSource for Mav {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    //! Demonstrations for `Mav`, on answers in the shape that the site sends.
 
-    #[test]
-    fn routes_leave_out_parts_without_a_train() {
+    use serde_json::json;
+
+    use crate::mav::{Mav, parse_connections, request};
+    use crate::site::local_time;
+    use crate::site_testing::{answer_from_store, planned_search};
+
+    /// A route leaves at its first train, and parts without a train are left out.
+    #[tokio::test]
+    async fn routes_leave_out_parts_without_a_train() {
         let response = json!({ "route": [{
             "orderDisabled": false,
             "details": { "routes": [
@@ -173,5 +180,24 @@ mod tests {
         );
         assert_eq!(connections[0].second_class_price, Some(4600.0));
         assert_eq!(connections[0].first_class_price, None);
+        // A service for MÁV answers the same search from its store.
+        let search = planned_search("005510017", "005510009", "2026-11-20T13:35", 2);
+        let kept = answer_from_store(Mav, &search, &connections).await;
+        assert_eq!(kept, connections);
+    }
+
+    /// The search gives the times at the station with their offset from UTC.
+    #[test]
+    fn the_search_names_the_offset_of_the_station() {
+        let mut search = planned_search("005510017", "005510009", "2026-11-20T13:35", 2);
+        let sent = request(&search);
+        assert_eq!(sent["startStationCode"], "005510017");
+        assert_eq!(sent["travelStartDate"], "2026-11-20T13:35:00+01:00");
+        // A station west of UTC has a negative offset.
+        search.departure_moment = search.departure.and_utc() + chrono::Duration::hours(5);
+        assert_eq!(
+            request(&search)["travelStartDate"],
+            "2026-11-20T13:35:00-05:00"
+        );
     }
 }

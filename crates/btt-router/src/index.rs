@@ -106,3 +106,51 @@ impl SearchIndex {
         &self.incoming_footpaths[start..end]
     }
 }
+
+#[cfg(test)]
+mod tests {
+    //! Demonstrations for `SearchIndex`, which a caller builds once for each bundle.
+
+    use btt_timetable::BundleStationIndex;
+
+    use crate::bundle_testing::test_bundle;
+    use crate::index::SearchIndex;
+
+    /// The index has the footpaths that start at a station, shortest first.
+    ///
+    /// A walk from a station can then stop at the first footpath that is too long.
+    #[test]
+    fn footpaths_from_a_station_are_in_order_of_length() {
+        let bundle = test_bundle(3, &[], &[(0, 1, 9), (0, 2, 4)]);
+        let index = SearchIndex::new(&bundle);
+        let minutes: Vec<u16> = index
+            .footpaths_shortest_first(BundleStationIndex(0))
+            .iter()
+            .map(|footpath| footpath.duration_minutes)
+            .collect();
+        assert_eq!(minutes, [4, 9]);
+    }
+
+    /// The index has the footpaths that end at a station.
+    ///
+    /// The search backwards from the arrival place walks them from their end.
+    #[test]
+    fn footpaths_to_a_station_name_their_start() {
+        let bundle = test_bundle(3, &[], &[(0, 2, 4), (1, 2, 6)]);
+        let index = SearchIndex::new(&bundle);
+        assert_eq!(
+            index.incoming_footpaths(BundleStationIndex(2)),
+            [(BundleStationIndex(0), 4), (BundleStationIndex(1), 6)]
+        );
+        assert!(index.incoming_footpaths(BundleStationIndex(0)).is_empty());
+    }
+
+    /// The index has the days on which a train of each route runs.
+    #[test]
+    fn a_route_has_its_service_days() {
+        let bundle = test_bundle(2, &[(vec![0, 1], 100, vec![30])], &[]);
+        let index = SearchIndex::new(&bundle);
+        assert!(index.service_days_by_route[0].runs_on(0));
+        assert!(!index.service_days_by_route[0].runs_on(1));
+    }
+}

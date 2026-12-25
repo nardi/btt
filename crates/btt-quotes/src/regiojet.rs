@@ -8,7 +8,7 @@
 use reqwest::Client;
 use serde_json::Value;
 
-use crate::QuoteError;
+use crate::error::QuoteError;
 use crate::site::{ConnectionSearch, ConnectionSource, SiteConnection, check_status, local_time};
 
 /// The address of the connection search.
@@ -24,7 +24,7 @@ pub struct Regiojet;
 /// # Errors
 ///
 /// Returns an error when the answer has no list of connections.
-pub fn parse_connections(response: &Value) -> Result<Vec<SiteConnection>, QuoteError> {
+pub(crate) fn parse_connections(response: &Value) -> Result<Vec<SiteConnection>, QuoteError> {
     let routes = response
         .get("routes")
         .and_then(Value::as_array)
@@ -88,12 +88,16 @@ impl ConnectionSource for Regiojet {
 
 #[cfg(test)]
 mod tests {
+    //! Demonstrations for `Regiojet`, on answers in the shape that its API sends.
+
     use serde_json::json;
 
-    use super::*;
+    use crate::regiojet::{Regiojet, parse_connections};
+    use crate::site_testing::{answer_from_store, planned_search};
 
-    #[test]
-    fn connections_count_their_trains_from_their_changes() {
+    /// A connection counts its trains from its number of changes.
+    #[tokio::test]
+    async fn connections_count_their_trains_from_their_changes() {
         let response = json!({ "routes": [
             { "departureTime": "2026-11-20T06:05:00.000+01:00", "transfersCount": 0,
               "priceFrom": 8.4, "priceTo": 14.7, "bookable": true, "freeSeatsCount": 120 },
@@ -106,5 +110,9 @@ mod tests {
         assert!(!connections[0].not_for_sale);
         assert_eq!(connections[1].trains.len(), 2);
         assert!(connections[1].not_for_sale);
+        // A service for RegioJet answers the same search from its store.
+        let search = planned_search("10202000", "10202003", "2026-11-20T06:05", 1);
+        let kept = answer_from_store(Regiojet, &search, &connections).await;
+        assert_eq!(kept, connections);
     }
 }

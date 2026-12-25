@@ -2,7 +2,7 @@
 //! number of trains.
 //!
 //! The plain search drops a journey when another leaves no earlier, arrives no later and uses no
-//! more trains. When part of the cost doesn't follow the travel time, such as sleep on a night
+//! more trains. When part of the cost does not follow the travel time, such as sleep on a night
 //! train or the weight of the ways to and from stations, that can drop the cheapest journey. This
 //! search keeps a bag of labels per station and round instead of one label, as McRAPTOR does, and
 //! a label only drops another that it beats on arrival and on cost.
@@ -25,37 +25,95 @@ use crate::search::{
     raptor_ride,
 };
 
-/// Marks a route that is not queued for scanning in the current round.
-const NOT_QUEUED: u16 = u16::MAX;
-
-/// Marks a station and round without a bag, or a label without a parent.
-const NONE: u32 = u32::MAX;
-
-/// Marks a journey that uses no travel day yet. A real day stays far below this, since a
-/// bundle runs for a few months.
-const NO_DAY: u16 = u16::MAX;
-
-/// The most travel days a journey may use when the model counts them. The search drops a
-/// journey that would use more.
-pub const MAXIMUM_TRAVEL_DAYS: u8 = 3;
-
-/// Number of travel day counts the search keeps arrivals and cost limits apart for, from zero
-/// to `MAXIMUM_TRAVEL_DAYS`.
-const TRAVEL_DAY_COUNTS: usize = MAXIMUM_TRAVEL_DAYS as usize + 1;
-
-/// Marks a station from which no ride that lowers the cost can be reached.
-const NO_CREDIT: i32 = i32::MIN;
-
-/// The ride before the one whose cost the model returns, which lets the model charge a ride
-/// that continues a ticket run of the same operator as the extra over the ride before it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PreviousRide {
-    /// Route of the previous ride.
-    pub raptor_route: RaptorRouteIndex,
-    /// Position where the traveller boarded it.
-    pub boarding_position: u16,
-    /// Position where the traveller left it.
-    pub alighting_position: u16,
+/// Searches journeys for one leg and returns the Pareto set over departure, arrival, number of
+/// trains and cost under `model`.
+///
+/// `index` must be built from the same bundle. `should_stop` is checked between departure
+/// times, and the search returns what it has when it returns `true`.
+pub fn search_leg_journeys_by_cost<M: JourneyCostModel>(
+    bundle: &LoadedTimetableBundle,
+    index: &SearchIndex,
+    query: &RaptorLegQuery<'_>,
+    model: &M,
+    buffers: &mut CostSearchBuffers,
+    should_stop: impl Fn() -> bool,
+) -> CostParetoJourneySet {
+    let rounds = usize::from(query.maximum_train_rides.get()) + 1;
+    let station_count = bundle.station_count();
+    buffers.reset(station_count, bundle.route_count(), rounds);
+    buffers.cost_limit_by_days = [model.initial_cost_limit(); TRAVEL_DAY_COUNTS];
+    // A known cost or a longest duration bounds the arrival. The search backwards from the
+    // arrival place then says how late a label may be at each station.
+    let latest_departure = query.departure_window.end;
+    let deadline = [
+        model
+            .arrival_deadline(latest_departure)
+            .map(|deadline| deadline.0),
+        model
+            .maximum_duration_minutes()
+            .map(|minutes| latest_departure.0.saturating_add(minutes)),
+    ]
+    .into_iter()
+    .flatten()
+    .min();
+    buffers.deadline = deadline;
+    if let Some(deadline) = deadline {
+        buffers
+            .latest_arrivals
+            .compute(bundle, index, query, deadline);
+    }
+    index.lower_bounds.compute_bounds(
+        query.arrival_candidates,
+        &mut buffers.lower_bound_by_station,
+        &mut buffers.lower_bound_queue,
+    );
+    buffers.credit_reach.compute(bundle, index, model);
+    for (candidate_index, candidate) in (0_u16..).zip(query.arrival_candidates) {
+        let Some(slot) = buffers
+            .arrival_candidate_by_station
+            .get_mut(candidate.station.as_usize())
+        else {
+            continue;
+        };
+        // A station listed twice keeps the candidate with the shorter way to the place.
+        let is_closer = query
+            .arrival_candidates
+            .get(usize::from(*slot))
+            .is_none_or(|current| candidate.time_to_place_minutes < current.time_to_place_minutes);
+        if is_closer {
+            if *slot == u16::MAX {
+                buffers.arrival_stations.push(candidate.station);
+            }
+            *slot = candidate_index;
+        }
+    }
+    let window_departures = collect_departures(bundle, query);
+    let mut search = CostSearch {
+        bundle,
+        index,
+        query,
+        model,
+        buffers,
+        station_count,
+        departure: 0,
+        run: 0,
+    };
+    let mut found = CostParetoJourneySet::default();
+    for departures in window_departures.chunk_by(|left, right| left.time == right.time) {
+        if should_stop() {
+            break;
+        }
+        search.departure = departures[0].time;
+        let departing_candidates: SmallVec<[u16; 4]> = departures
+            .iter()
+            .map(|departure| departure.candidate)
+            .collect();
+        search.run_rounds(&departing_candidates, departures);
+        search.collect_journeys(&mut found.journeys);
+        search.run += 1;
+    }
+    found.keep_pareto_optimal();
+    found
 }
 
 /// Costs that a search adds up along a journey, in a unit the model chooses.
@@ -124,7 +182,7 @@ pub trait JourneyCostModel {
     ) -> i32;
 
     /// Returns a lower bound on the elapsed cost plus every added cost still to come, for a
-    /// traveller who left at `departure`, is at a station at `moment` and can't reach the
+    /// traveller who left at `departure`, is at a station at `moment` and cannot reach the
     /// arrival place before `earliest_arrival`. `credit_minutes_cap` is the most credit minutes
     /// that rides from this station at `moment` can still give, and is only given when
     /// `credit_window` is.
@@ -137,14 +195,14 @@ pub trait JourneyCostModel {
     ) -> i32;
 
     /// Returns the longest door-to-door time in minutes that a journey may take, or `None` for
-    /// no limit. The search drops a label that can't reach the arrival place within it, which
+    /// no limit. The search drops a label that cannot reach the arrival place within it, which
     /// skips the slow journeys when the caller wants none of them. The default has no limit.
     fn maximum_duration_minutes(&self) -> Option<u32> {
         None
     }
 
     /// Returns the highest cost worth searching for before the search has found a journey,
-    /// when the caller knows one that costs that much. The search drops a label that can't
+    /// when the caller knows one that costs that much. The search drops a label that cannot
     /// lead to a journey that costs less. The default knows none.
     fn initial_cost_limit(&self) -> i32 {
         i32::MAX
@@ -204,7 +262,7 @@ pub trait JourneyCostModel {
     }
 
     /// Returns whether the cost of a ride on a route can depend on the trip's times. When it
-    /// can't, the search lets an earlier trip of the route stand for the later ones. The
+    /// cannot, the search lets an earlier trip of the route stand for the later ones. The
     /// default assumes it can.
     fn ride_cost_depends_on_time(&self, raptor_route: RaptorRouteIndex) -> bool {
         let _ = raptor_route;
@@ -234,34 +292,16 @@ pub trait JourneyCostModel {
     }
 }
 
-/// A journey with its cost under the model that found it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CostedJourney {
-    /// The journey.
-    pub journey: RaptorJourney,
-    /// The elapsed cost plus every added cost, in the model's unit.
-    pub cost: i32,
-    /// How many travel days the journey uses. Zero when the model counts none.
-    pub days: u8,
-}
-
-impl CostedJourney {
-    /// Returns whether this journey is at least as good as another in departure, arrival,
-    /// rides, travel days and cost, and better in at least one.
-    fn dominates(&self, other: &Self) -> bool {
-        let (own, theirs) = (&self.journey, &other.journey);
-        let at_least_as_good = own.departure >= theirs.departure
-            && own.arrival <= theirs.arrival
-            && own.ride_count() <= theirs.ride_count()
-            && self.days <= other.days
-            && self.cost <= other.cost;
-        let better = own.departure > theirs.departure
-            || own.arrival < theirs.arrival
-            || own.ride_count() < theirs.ride_count()
-            || self.days < other.days
-            || self.cost < other.cost;
-        at_least_as_good && better
-    }
+/// The ride before the one whose cost the model returns, which lets the model charge a ride
+/// that continues a ticket run of the same operator as the extra over the ride before it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PreviousRide {
+    /// Route of the previous ride.
+    pub raptor_route: RaptorRouteIndex,
+    /// Position where the traveller boarded it.
+    pub boarding_position: u16,
+    /// Position where the traveller left it.
+    pub alighting_position: u16,
 }
 
 /// Journeys none of which is better than another in departure, arrival, number of trains and
@@ -305,6 +345,173 @@ impl CostParetoJourneySet {
         });
     }
 }
+
+/// A journey with its cost under the model that found it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CostedJourney {
+    /// The journey.
+    pub journey: RaptorJourney,
+    /// The elapsed cost plus every added cost, in the model's unit.
+    pub cost: i32,
+    /// How many travel days the journey uses. Zero when the model counts none.
+    pub days: u8,
+}
+
+impl CostedJourney {
+    /// Returns whether this journey is at least as good as another in departure, arrival,
+    /// rides, travel days and cost, and better in at least one.
+    fn dominates(&self, other: &Self) -> bool {
+        let (own, theirs) = (&self.journey, &other.journey);
+        let at_least_as_good = own.departure >= theirs.departure
+            && own.arrival <= theirs.arrival
+            && own.ride_count() <= theirs.ride_count()
+            && self.days <= other.days
+            && self.cost <= other.cost;
+        let better = own.departure > theirs.departure
+            || own.arrival < theirs.arrival
+            || own.ride_count() < theirs.ride_count()
+            || self.days < other.days
+            || self.cost < other.cost;
+        at_least_as_good && better
+    }
+}
+
+/// Working memory of a cost-aware search. Reusing it across queries avoids most allocation
+/// after the first query on a thread.
+#[derive(Debug, Default)]
+pub struct CostSearchBuffers {
+    /// Every label of the query. Bags refer to labels by their position here.
+    labels: Vec<CostLabel>,
+    /// Bag per round and station, flattened as `round * station_count + station`, or `NONE`.
+    bag_by_slot: Vec<u32>,
+    /// Slots with a bag, so the next reset only clears those.
+    used_slots: Vec<u32>,
+    /// Label positions per bag. Only the first `bag_count` are in use.
+    bags: Vec<SmallVec<[u32; 4]>>,
+    bag_count: usize,
+    /// Arrivals at the arrival place found per round and travel day count, flattened as
+    /// `round * TRAVEL_DAY_COUNTS + count`. Labels that cannot beat them are pruned. An arrival
+    /// prunes only labels with at least its travel days.
+    targets_by_round: Vec<ArrivalStaircase>,
+    /// Highest cost worth searching for per travel day count, from the model and the cheapest
+    /// arrival with that many days found so far.
+    cost_limit_by_days: [i32; TRAVEL_DAY_COUNTS],
+    /// Stations with labels the current round created, and a mark per station against
+    /// repeats.
+    stations_created: Vec<BundleStationIndex>,
+    created_marks: FixedBitSet,
+    /// Stations whose bag the current round changed, by creating or copying labels.
+    stations_changed: Vec<BundleStationIndex>,
+    changed_marks: FixedBitSet,
+    /// The two lists above for the previous round.
+    stations_created_before: Vec<BundleStationIndex>,
+    stations_changed_before: Vec<BundleStationIndex>,
+    /// Earliest stop position to scan per route, or `NOT_QUEUED`.
+    scan_start_by_route: Vec<u16>,
+    /// Routes to scan in the current round.
+    queued_routes: Vec<RaptorRouteIndex>,
+    /// Stations with labels from the previous round, which are the only ones that can board.
+    boardable_stations: FixedBitSet,
+    /// How each trip was boarded in earlier runs and rounds, by trip number and service day.
+    boarded_before: std::collections::HashMap<
+        u64,
+        SmallVec<[BoardedBefore; 2]>,
+        std::hash::BuildHasherDefault<TripKeyHasher>,
+    >,
+    /// Trips the current route scan rides.
+    route_labels: Vec<RouteLabel>,
+    /// Train arrivals of the current round at stations with footpaths.
+    ride_arrivals: Vec<RideArrival>,
+    /// Position in `RaptorLegQuery::arrival_candidates` per station, or `u16::MAX`.
+    arrival_candidate_by_station: Vec<u16>,
+    /// Stations of the last query with an arrival candidate, so the next reset only clears
+    /// those.
+    arrival_stations: Vec<BundleStationIndex>,
+    /// Fewest minutes from each station to the arrival place, or `UNREACHABLE`.
+    lower_bound_by_station: Vec<u32>,
+    /// Priority queue of the lower bound search.
+    lower_bound_queue: BinaryHeap<Reverse<(u32, u32)>>,
+    /// For each tier of cost-lowering rides, from where it can still be reached.
+    credit_reach: CreditReach,
+    /// The latest moments at every station from which the arrival place can still be reached
+    /// by `deadline`.
+    latest_arrivals: LatestArrivals,
+    /// The latest arrival at the arrival place that a journey worth finding can have, or `None`
+    /// when the search has no such bound.
+    deadline: Option<u32>,
+}
+
+impl CostSearchBuffers {
+    /// Creates empty buffers. The first search sizes them to its bundle.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Clears the buffers for a search over a bundle.
+    fn reset(&mut self, station_count: usize, route_count: usize, rounds: usize) {
+        self.labels.clear();
+        for slot in self.used_slots.drain(..) {
+            if let Some(bag) = self.bag_by_slot.get_mut(slot as usize) {
+                *bag = NONE;
+            }
+        }
+        self.bag_by_slot.resize(station_count * rounds, NONE);
+        self.bag_count = 0;
+        self.targets_by_round
+            .resize_with(rounds * TRAVEL_DAY_COUNTS, ArrivalStaircase::default);
+        self.cost_limit_by_days = [i32::MAX; TRAVEL_DAY_COUNTS];
+        for targets in &mut self.targets_by_round {
+            targets.entries.clear();
+        }
+        self.stations_created.clear();
+        self.stations_changed.clear();
+        self.stations_created_before.clear();
+        self.stations_changed_before.clear();
+        self.created_marks.clear();
+        self.created_marks.grow(station_count);
+        self.changed_marks.clear();
+        self.changed_marks.grow(station_count);
+        self.scan_start_by_route.clear();
+        self.scan_start_by_route.resize(route_count, NOT_QUEUED);
+        self.queued_routes.clear();
+        self.boardable_stations.clear();
+        self.boardable_stations.grow(station_count);
+        self.route_labels.clear();
+        self.boarded_before.clear();
+        self.ride_arrivals.clear();
+        self.arrival_candidate_by_station
+            .resize(station_count, u16::MAX);
+        for station in self.arrival_stations.drain(..) {
+            if let Some(slot) = self
+                .arrival_candidate_by_station
+                .get_mut(station.as_usize())
+            {
+                *slot = u16::MAX;
+            }
+        }
+    }
+}
+
+/// The most travel days a journey may use when the model counts them. The search drops a
+/// journey that would use more.
+pub const MAXIMUM_TRAVEL_DAYS: u8 = 3;
+
+/// Marks a route that is not queued for scanning in the current round.
+const NOT_QUEUED: u16 = u16::MAX;
+
+/// Marks a station and round without a bag, or a label without a parent.
+const NONE: u32 = u32::MAX;
+
+/// Marks a journey that uses no travel day yet. A real day stays far below this, since a
+/// bundle runs for a few months.
+const NO_DAY: u16 = u16::MAX;
+
+/// Number of travel day counts the search keeps arrivals and cost limits apart for, from zero
+/// to `MAXIMUM_TRAVEL_DAYS`.
+const TRAVEL_DAY_COUNTS: usize = MAXIMUM_TRAVEL_DAYS as usize + 1;
+
+/// Marks a station from which no ride that lowers the cost can be reached.
+const NO_CREDIT: i32 = i32::MIN;
 
 /// The travel days a journey uses so far, for models that count them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -447,7 +654,7 @@ impl RouteLabel {
     /// On the same trip, boarding earlier is when the cost before the ride plus the price of
     /// the stops between the boardings reaches no more than the other's cost before the ride,
     /// because the earlier boarding pays for the extra distance. On another trip, only when
-    /// the ride cost doesn't depend on the trip's times, and the trip runs earlier on the same
+    /// the ride cost does not depend on the trip's times, and the trip runs earlier on the same
     /// service day, so it reaches every later stop no later. `extension` gives the price of the
     /// stops between this boarding and the other's. It is never negative, and the model prices
     /// it with a logarithm and an exponential, so it is only called once every cheaper
@@ -478,7 +685,7 @@ impl RouteLabel {
     }
 }
 
-/// Arrivals at the arrival place, as the arrival and a cost that the journey's cost doesn't
+/// Arrivals at the arrival place, as the arrival and a cost that the journey's cost does not
 /// exceed, keeping only those no other arrival beats on both. Sorted by arrival, the costs
 /// fall, so the cheapest arrival by a moment is the last one before it.
 #[derive(Debug, Default)]
@@ -589,122 +796,6 @@ struct RideArrival {
     days: TravelDays,
 }
 
-/// Working memory of a cost-aware search. Reusing it across queries avoids most allocation
-/// after the first query on a thread.
-#[derive(Debug, Default)]
-pub struct CostSearchBuffers {
-    /// Every label of the query. Bags refer to labels by their position here.
-    labels: Vec<CostLabel>,
-    /// Bag per round and station, flattened as `round * station_count + station`, or `NONE`.
-    bag_by_slot: Vec<u32>,
-    /// Slots with a bag, so the next reset only clears those.
-    used_slots: Vec<u32>,
-    /// Label positions per bag. Only the first `bag_count` are in use.
-    bags: Vec<SmallVec<[u32; 4]>>,
-    bag_count: usize,
-    /// Arrivals at the arrival place found per round and travel day count, flattened as
-    /// `round * TRAVEL_DAY_COUNTS + count`. Labels that can't beat them are pruned. An arrival
-    /// prunes only labels with at least its travel days.
-    targets_by_round: Vec<ArrivalStaircase>,
-    /// Highest cost worth searching for per travel day count, from the model and the cheapest
-    /// arrival with that many days found so far.
-    cost_limit_by_days: [i32; TRAVEL_DAY_COUNTS],
-    /// Stations with labels the current round created, and a mark per station against
-    /// repeats.
-    stations_created: Vec<BundleStationIndex>,
-    created_marks: FixedBitSet,
-    /// Stations whose bag the current round changed, by creating or copying labels.
-    stations_changed: Vec<BundleStationIndex>,
-    changed_marks: FixedBitSet,
-    /// The two lists above for the previous round.
-    stations_created_before: Vec<BundleStationIndex>,
-    stations_changed_before: Vec<BundleStationIndex>,
-    /// Earliest stop position to scan per route, or `NOT_QUEUED`.
-    scan_start_by_route: Vec<u16>,
-    /// Routes to scan in the current round.
-    queued_routes: Vec<RaptorRouteIndex>,
-    /// Stations with labels from the previous round, which are the only ones that can board.
-    boardable_stations: FixedBitSet,
-    /// How each trip was boarded in earlier runs and rounds, by trip number and service day.
-    boarded_before: std::collections::HashMap<
-        u64,
-        SmallVec<[BoardedBefore; 2]>,
-        std::hash::BuildHasherDefault<TripKeyHasher>,
-    >,
-    /// Trips the current route scan rides.
-    route_labels: Vec<RouteLabel>,
-    /// Train arrivals of the current round at stations with footpaths.
-    ride_arrivals: Vec<RideArrival>,
-    /// Position in `RaptorLegQuery::arrival_candidates` per station, or `u16::MAX`.
-    arrival_candidate_by_station: Vec<u16>,
-    /// Stations of the last query with an arrival candidate, so the next reset only clears
-    /// those.
-    arrival_stations: Vec<BundleStationIndex>,
-    /// Fewest minutes from each station to the arrival place, or `UNREACHABLE`.
-    lower_bound_by_station: Vec<u32>,
-    /// Priority queue of the lower bound search.
-    lower_bound_queue: BinaryHeap<Reverse<(u32, u32)>>,
-    /// For each tier of cost-lowering rides, from where it can still be reached.
-    credit_reach: CreditReach,
-    /// The latest moments at every station from which the arrival place can still be reached
-    /// by `deadline`.
-    latest_arrivals: LatestArrivals,
-    /// The latest arrival at the arrival place that a journey worth finding can have, or `None`
-    /// when the search has no such bound.
-    deadline: Option<u32>,
-}
-
-impl CostSearchBuffers {
-    /// Creates empty buffers. The first search sizes them to its bundle.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Clears the buffers for a search over a bundle.
-    fn reset(&mut self, station_count: usize, route_count: usize, rounds: usize) {
-        self.labels.clear();
-        for slot in self.used_slots.drain(..) {
-            if let Some(bag) = self.bag_by_slot.get_mut(slot as usize) {
-                *bag = NONE;
-            }
-        }
-        self.bag_by_slot.resize(station_count * rounds, NONE);
-        self.bag_count = 0;
-        self.targets_by_round
-            .resize_with(rounds * TRAVEL_DAY_COUNTS, ArrivalStaircase::default);
-        self.cost_limit_by_days = [i32::MAX; TRAVEL_DAY_COUNTS];
-        for targets in &mut self.targets_by_round {
-            targets.entries.clear();
-        }
-        self.stations_created.clear();
-        self.stations_changed.clear();
-        self.stations_created_before.clear();
-        self.stations_changed_before.clear();
-        self.created_marks.clear();
-        self.created_marks.grow(station_count);
-        self.changed_marks.clear();
-        self.changed_marks.grow(station_count);
-        self.scan_start_by_route.clear();
-        self.scan_start_by_route.resize(route_count, NOT_QUEUED);
-        self.queued_routes.clear();
-        self.boardable_stations.clear();
-        self.boardable_stations.grow(station_count);
-        self.route_labels.clear();
-        self.boarded_before.clear();
-        self.ride_arrivals.clear();
-        self.arrival_candidate_by_station
-            .resize(station_count, u16::MAX);
-        for station in self.arrival_stations.drain(..) {
-            if let Some(slot) = self
-                .arrival_candidate_by_station
-                .get_mut(station.as_usize())
-            {
-                *slot = u16::MAX;
-            }
-        }
-    }
-}
-
 /// One cost-aware search, with the query, the bundle, the model and the working memory.
 struct CostSearch<'a, M: JourneyCostModel> {
     bundle: &'a LoadedTimetableBundle,
@@ -740,7 +831,7 @@ struct CreditReach {
 
 impl CreditReach {
     /// Returns an upper bound on the credit minutes that a traveller at a station at a moment
-    /// can still earn. A tier that can't be reached means the credit stays below its threshold.
+    /// can still earn. A tier that cannot be reached means the credit stays below its threshold.
     fn credit_cap(&self, station: BundleStationIndex, moment: u32) -> Option<u32> {
         if !self.enabled {
             return None;
@@ -860,97 +951,6 @@ impl CreditReach {
     }
 }
 
-/// Searches journeys for one leg and returns the Pareto set over departure, arrival, number of
-/// trains and cost under `model`.
-///
-/// `index` must be built from the same bundle. `should_stop` is checked between departure
-/// times, and the search returns what it has when it returns `true`.
-pub fn search_leg_journeys_by_cost<M: JourneyCostModel>(
-    bundle: &LoadedTimetableBundle,
-    index: &SearchIndex,
-    query: &RaptorLegQuery<'_>,
-    model: &M,
-    buffers: &mut CostSearchBuffers,
-    should_stop: impl Fn() -> bool,
-) -> CostParetoJourneySet {
-    let rounds = usize::from(query.maximum_train_rides.get()) + 1;
-    let station_count = bundle.station_count();
-    buffers.reset(station_count, bundle.route_count(), rounds);
-    buffers.cost_limit_by_days = [model.initial_cost_limit(); TRAVEL_DAY_COUNTS];
-    // A known cost or a longest duration bounds the arrival. The search backwards from the
-    // arrival place then says how late a label may be at each station.
-    let latest_departure = query.departure_window.end;
-    let deadline = [
-        model
-            .arrival_deadline(latest_departure)
-            .map(|deadline| deadline.0),
-        model
-            .maximum_duration_minutes()
-            .map(|minutes| latest_departure.0.saturating_add(minutes)),
-    ]
-    .into_iter()
-    .flatten()
-    .min();
-    buffers.deadline = deadline;
-    if let Some(deadline) = deadline {
-        buffers
-            .latest_arrivals
-            .compute(bundle, index, query, deadline);
-    }
-    index.lower_bounds.compute_bounds(
-        query.arrival_candidates,
-        &mut buffers.lower_bound_by_station,
-        &mut buffers.lower_bound_queue,
-    );
-    buffers.credit_reach.compute(bundle, index, model);
-    for (candidate_index, candidate) in (0_u16..).zip(query.arrival_candidates) {
-        let Some(slot) = buffers
-            .arrival_candidate_by_station
-            .get_mut(candidate.station.as_usize())
-        else {
-            continue;
-        };
-        // A station listed twice keeps the candidate with the shorter way to the place.
-        let is_closer = query
-            .arrival_candidates
-            .get(usize::from(*slot))
-            .is_none_or(|current| candidate.time_to_place_minutes < current.time_to_place_minutes);
-        if is_closer {
-            if *slot == u16::MAX {
-                buffers.arrival_stations.push(candidate.station);
-            }
-            *slot = candidate_index;
-        }
-    }
-    let window_departures = collect_departures(bundle, query);
-    let mut search = CostSearch {
-        bundle,
-        index,
-        query,
-        model,
-        buffers,
-        station_count,
-        departure: 0,
-        run: 0,
-    };
-    let mut found = CostParetoJourneySet::default();
-    for departures in window_departures.chunk_by(|left, right| left.time == right.time) {
-        if should_stop() {
-            break;
-        }
-        search.departure = departures[0].time;
-        let departing_candidates: SmallVec<[u16; 4]> = departures
-            .iter()
-            .map(|departure| departure.candidate)
-            .collect();
-        search.run_rounds(&departing_candidates, departures);
-        search.collect_journeys(&mut found.journeys);
-        search.run += 1;
-    }
-    found.keep_pareto_optimal();
-    found
-}
-
 impl<M: JourneyCostModel> CostSearch<'_, M> {
     /// Returns the arrival candidate at a station, if it is one.
     #[inline]
@@ -1041,7 +1041,7 @@ impl<M: JourneyCostModel> CostSearch<'_, M> {
         })
     }
 
-    /// Returns whether a walk that arrives at a moment, with a cost so far and travel days, can't
+    /// Returns whether a walk that arrives at a moment, with a cost so far and travel days, cannot
     /// beat the journeys found so far at any station. This is the test of `may_beat_targets`
     /// without the lower bound of the station the walk ends at, so it holds for every longer
     /// walk too. This is the early pruning of Rohovyi, Abuaisha and Walsh, "Early Pruning for
@@ -1123,7 +1123,7 @@ impl<M: JourneyCostModel> CostSearch<'_, M> {
     ) -> InsertOutcome {
         let slot = round * self.station_count + label.station.as_usize();
         // A walk from the departure place at a station that is also an arrival station is not a
-        // journey to it, so it can't keep a ride from arriving there.
+        // journey to it, so it cannot keep a ride from arriving there.
         let is_ride_to_arrival_station =
             !label.origin.is_walk() && self.arrival_candidate(label.station).is_some();
         let labels = &self.buffers.labels;
@@ -1299,7 +1299,7 @@ impl<M: JourneyCostModel> CostSearch<'_, M> {
     }
 
     /// Returns whether a boarding repeats one from an earlier run or round, and remembers it
-    /// when it doesn't. Labels of the earlier boarding are in the bags already, so riding on
+    /// when it does not. Labels of the earlier boarding are in the bags already, so riding on
     /// from the later one can only produce labels they cover.
     fn repeats_boarding(
         &mut self,
@@ -1492,7 +1492,7 @@ impl<M: JourneyCostModel> CostSearch<'_, M> {
                     }
                     // Footpaths start from every train arrival that no other train arrival
                     // covers, because a label that arrived on foot can cover this one here but
-                    // can't walk on. A train arrival that covers this one has walked on, or
+                    // cannot walk on. A train arrival that covers this one has walked on, or
                     // will, and its walks cover the ones from here.
                     let outcome = self.insert_checked(round, label, None);
                     if !matches!(outcome, InsertOutcome::Covered { by_ride: true })
@@ -1782,104 +1782,358 @@ impl<M: JourneyCostModel> CostSearch<'_, M> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    //! Demonstrations for `search_leg_journeys_by_cost`, with a cost model that adds fares to the
+    //! travel time.
+    //!
+    //! Each test train has two stations, so its departure time names it. Times are minutes since
+    //! the bundle starts, and one minute costs one unit.
 
-    /// A boarding of a trip that leaves at 480 and was reached for 100 cost units.
-    fn route_label(boarding_position: u16, cost_before_ride: i32) -> RouteLabel {
-        RouteLabel {
-            trip_offset: 0,
-            service_day: 0,
-            boarding_position,
-            departure: 480,
-            parent: 0,
-            cost_before_ride,
-            is_first_ride: true,
-            days: TravelDays::NONE,
+    use btt_timetable::{BundleTripIndex, LoadedTimetableBundle, RaptorRouteIndex};
+
+    use crate::bundle_testing::{candidate, leg_query, test_bundle};
+    use crate::cost_search::{
+        CostParetoJourneySet, CostSearchBuffers, CostedJourney, JourneyCostModel, PreviousRide,
+        search_leg_journeys_by_cost,
+    };
+    use crate::index::SearchIndex;
+    use crate::search::{CandidateStation, MinutesSinceBundleStart, RaptorLegQuery};
+
+    /// The cost of a journey is its fares and the minutes it takes.
+    struct Fares {
+        /// The fare of the train that departs at each minute. Other trains are free.
+        by_departure: &'static [(u32, i32)],
+        /// The fare of a ride after another one, when the first ticket covers more rides.
+        follow_on: Option<i32>,
+        /// The highest cost to search for.
+        limit: i32,
+        /// Whether each train counts as a travel day of its own.
+        counts_travel_days: bool,
+    }
+
+    impl Default for Fares {
+        fn default() -> Self {
+            Self {
+                by_departure: &[],
+                follow_on: None,
+                limit: i32::MAX,
+                counts_travel_days: false,
+            }
         }
     }
 
-    #[test]
-    fn an_earlier_boarding_covers_only_what_its_price_pays_for() {
-        let earlier = route_label(0, 100);
-        let later = route_label(2, 100);
-        // Boarding two stops earlier costs the price of the two stops on top, so with the same
-        // cost before the ride the earlier boarding no longer covers the later one.
-        assert!(!earlier.covers(&later, false, || 40));
-        // A cheaper boarding covers when its saving pays for the stops in between.
-        let cheaper = route_label(0, 60);
-        assert!(cheaper.covers(&later, false, || 40));
-        // Without prices the old rule holds.
-        assert!(earlier.covers(&later, false, || 0));
+    impl JourneyCostModel for Fares {
+        fn access_cost(&self, candidate: &CandidateStation) -> i32 {
+            i32::from(candidate.time_to_place_minutes)
+        }
+
+        fn ride_cost(
+            &self,
+            _: RaptorRouteIndex,
+            _: BundleTripIndex,
+            _: u16,
+            _: u16,
+            departure: MinutesSinceBundleStart,
+            _: MinutesSinceBundleStart,
+            previous: Option<PreviousRide>,
+        ) -> i32 {
+            if let (Some(_), Some(extra)) = (previous, self.follow_on) {
+                return extra;
+            }
+            self.by_departure
+                .iter()
+                .find(|&&(minute, _)| minute == departure.0)
+                .map_or(0, |&(_, fare)| fare)
+        }
+
+        fn travel_day_of(
+            &self,
+            _: RaptorRouteIndex,
+            trip: BundleTripIndex,
+            _: u16,
+            _: MinutesSinceBundleStart,
+        ) -> Option<u16> {
+            self.counts_travel_days
+                .then(|| u16::try_from(trip.0).unwrap())
+        }
+
+        fn egress_cost(&self, candidate: &CandidateStation, _: Option<u16>) -> i32 {
+            i32::from(candidate.time_to_place_minutes)
+        }
+
+        fn elapsed_cost(
+            &self,
+            departure: MinutesSinceBundleStart,
+            arrival: MinutesSinceBundleStart,
+        ) -> i32 {
+            i32::try_from(arrival.0 - departure.0).unwrap()
+        }
+
+        fn remaining_cost_lower_bound(
+            &self,
+            departure: MinutesSinceBundleStart,
+            _: MinutesSinceBundleStart,
+            earliest_arrival: MinutesSinceBundleStart,
+            _: Option<u32>,
+        ) -> i32 {
+            self.elapsed_cost(departure, earliest_arrival)
+        }
+
+        fn initial_cost_limit(&self) -> i32 {
+            self.limit
+        }
     }
 
-    #[test]
-    fn a_boarding_remembered_from_earlier_covers_only_with_its_price() {
-        let earlier = BoardedBefore {
-            position: 1,
-            cost: 100,
-            is_first_ride: true,
-            round: 2,
-            days: TravelDays::NONE,
-        };
-        let later = BoardedBefore {
-            position: 3,
-            cost: 100,
-            is_first_ride: true,
-            round: 2,
-            days: TravelDays::NONE,
-        };
-        // Boarding the same trip two stops earlier costs the price of the stops in between.
-        assert!(!earlier.covers(later, || 40));
-        assert!(earlier.covers(later, || 0));
-        let cheaper = BoardedBefore {
-            position: 1,
-            cost: 60,
-            is_first_ride: true,
-            round: 2,
-            days: TravelDays::NONE,
-        };
-        assert!(cheaper.covers(later, || 40));
+    /// The fares of a fast train for 100 and of a slow train for 10.
+    const FAST_AND_SLOW: &[(u32, i32)] = &[(100, 100), (90, 10)];
+
+    /// A fast train and a slow train from station 0 to station 1.
+    fn two_speeds() -> LoadedTimetableBundle {
+        test_bundle(
+            2,
+            &[(vec![0, 1], 100, vec![30]), (vec![0, 1], 90, vec![100])],
+            &[],
+        )
     }
 
-    #[test]
-    fn fewer_travel_days_or_the_same_last_day_cover() {
-        let first_day = TravelDays::NONE.after_ride(Some(4));
-        let second_day = TravelDays::NONE.after_ride(Some(5));
-        // A ride on the day already used adds no day, and a ride that counts none neither.
-        assert_eq!(first_day.after_ride(Some(4)), first_day);
-        assert_eq!(first_day.after_ride(None), first_day);
-        assert_eq!(first_day.after_ride(Some(5)).count, 2);
-        // One day each, but a ride on day 5 next would add a day to the first only.
-        assert!(!first_day.covers(second_day));
-        assert!(!second_day.covers(first_day));
-        assert!(first_day.covers(first_day));
-        // No day at all covers any day.
-        assert!(TravelDays::NONE.covers(second_day));
-        assert!(!second_day.covers(TravelDays::NONE));
+    /// Searches the journeys of a query.
+    fn journeys(
+        bundle: &LoadedTimetableBundle,
+        query: &RaptorLegQuery<'_>,
+        model: &Fares,
+    ) -> CostParetoJourneySet {
+        search_leg_journeys_by_cost(
+            bundle,
+            &SearchIndex::new(bundle),
+            query,
+            model,
+            &mut CostSearchBuffers::new(),
+            || false,
+        )
     }
 
+    /// Returns the arrival and the cost of each journey.
+    fn arrivals_and_costs(found: &CostParetoJourneySet) -> Vec<(u32, i32)> {
+        found
+            .journeys
+            .iter()
+            .map(|costed: &CostedJourney| (costed.journey.arrival.0, costed.cost))
+            .collect()
+    }
+
+    /// The search keeps a slow train that costs less than a fast train.
+    ///
+    /// The fast train leaves later and arrives earlier, so a search without costs drops the slow
+    /// train.
     #[test]
-    fn a_boarding_on_more_travel_days_covers_nothing() {
-        let mut fewer_days = route_label(0, 100);
-        let mut more_days = route_label(0, 100);
-        fewer_days.days = TravelDays::NONE.after_ride(Some(1));
-        more_days.days = fewer_days.days.after_ride(Some(2));
-        // The same trip from the same stop at the same cost, but one journey already used
-        // another travel day.
-        assert!(fewer_days.covers(&more_days, false, || 0));
-        assert!(!more_days.covers(&fewer_days, false, || 0));
-        let earlier = BoardedBefore {
-            position: 0,
-            cost: 100,
-            is_first_ride: true,
-            round: 1,
-            days: more_days.days,
+    fn a_cheaper_slower_journey_is_kept() {
+        let model = Fares {
+            by_departure: FAST_AND_SLOW,
+            ..Fares::default()
         };
-        let later = BoardedBefore {
-            days: fewer_days.days,
-            ..earlier
+        let from = [candidate(0, 0)];
+        let to = [candidate(1, 0)];
+        let found = journeys(&two_speeds(), &leg_query(&from, &to, 0..200), &model);
+        assert_eq!(arrivals_and_costs(&found), [(130, 130), (190, 110)]);
+    }
+
+    /// The model gets the ride before each ride, so it can price a second ride on one ticket.
+    #[test]
+    fn a_ride_can_cost_less_after_another_ride() {
+        let bundle = test_bundle(
+            3,
+            &[(vec![0, 1], 100, vec![30]), (vec![1, 2], 140, vec![30])],
+            &[],
+        );
+        let model = Fares {
+            by_departure: &[(100, 50), (140, 50)],
+            follow_on: Some(10),
+            ..Fares::default()
         };
-        assert!(!earlier.covers(later, || 0));
-        assert!(later.covers(earlier, || 0));
+        let from = [candidate(0, 0)];
+        let to = [candidate(2, 0)];
+        let found = journeys(&bundle, &leg_query(&from, &to, 0..200), &model);
+        assert_eq!(arrivals_and_costs(&found), [(170, 130)]);
+    }
+
+    /// The results for parts of one window merge into the result for the whole window.
+    #[test]
+    fn merged_parts_keep_the_journeys_that_no_part_beats() {
+        let bundle = two_speeds();
+        let model = Fares {
+            by_departure: FAST_AND_SLOW,
+            ..Fares::default()
+        };
+        let from = [candidate(0, 0)];
+        let to = [candidate(1, 0)];
+        let early = journeys(&bundle, &leg_query(&from, &to, 0..95), &model);
+        let late = journeys(&bundle, &leg_query(&from, &to, 95..200), &model);
+        let merged = CostParetoJourneySet::merge([early, late]);
+        assert_eq!(arrivals_and_costs(&merged), [(130, 130), (190, 110)]);
+    }
+
+    mod limits {
+        //! A known cost and the travel days limit the journeys that the search returns.
+
+        use crate::bundle_testing::{candidate, leg_query, test_bundle};
+        use crate::cost_search::{JourneyCostModel, MAXIMUM_TRAVEL_DAYS};
+        use crate::search::MinutesSinceBundleStart;
+
+        use super::{FAST_AND_SLOW, Fares, arrivals_and_costs, journeys, two_speeds};
+
+        /// A cost that the caller already knows removes the journeys that cost more.
+        ///
+        /// The cost also bounds the arrival, which lets the search drop labels early.
+        #[test]
+        fn a_known_cost_bounds_the_search() {
+            let model = Fares {
+                by_departure: FAST_AND_SLOW,
+                limit: 120,
+                ..Fares::default()
+            };
+            assert_eq!(
+                model.arrival_deadline(MinutesSinceBundleStart(100)),
+                Some(MinutesSinceBundleStart(220))
+            );
+            let from = [candidate(0, 0)];
+            let to = [candidate(1, 0)];
+            let found = journeys(&two_speeds(), &leg_query(&from, &to, 0..200), &model);
+            assert_eq!(arrivals_and_costs(&found), [(190, 110)]);
+        }
+
+        /// A journey uses at most `MAXIMUM_TRAVEL_DAYS` travel days.
+        #[test]
+        fn a_journey_uses_a_limited_number_of_travel_days() {
+            let bundle = test_bundle(
+                5,
+                &[
+                    (vec![0, 1], 100, vec![30]),
+                    (vec![1, 2], 140, vec![30]),
+                    (vec![2, 3], 180, vec![30]),
+                    (vec![3, 4], 220, vec![30]),
+                ],
+                &[],
+            );
+            let model = Fares {
+                counts_travel_days: true,
+                ..Fares::default()
+            };
+            let from = [candidate(0, 0)];
+            let three_trains = [candidate(3, 0)];
+            let found = journeys(&bundle, &leg_query(&from, &three_trains, 0..200), &model);
+            assert_eq!(found.journeys[0].days, MAXIMUM_TRAVEL_DAYS);
+            let four_trains = [candidate(4, 0)];
+            let found = journeys(&bundle, &leg_query(&from, &four_trains, 0..200), &model);
+            assert!(found.journeys.is_empty());
+        }
+    }
+
+    mod covering {
+        //! A boarding or a number of travel days covers another only when it is at least as good
+        //! for every later ride.
+
+        use crate::cost_search;
+
+        /// A boarding of a trip that leaves at 480 and was reached for 100 cost units.
+        fn route_label(boarding_position: u16, cost_before_ride: i32) -> cost_search::RouteLabel {
+            cost_search::RouteLabel {
+                trip_offset: 0,
+                service_day: 0,
+                boarding_position,
+                departure: 480,
+                parent: 0,
+                cost_before_ride,
+                is_first_ride: true,
+                days: cost_search::TravelDays::NONE,
+            }
+        }
+
+        /// An earlier boarding covers a later one only when it pays for the stops between them.
+        #[test]
+        fn an_earlier_boarding_covers_only_what_its_price_pays_for() {
+            let earlier = route_label(0, 100);
+            let later = route_label(2, 100);
+            // Boarding two stops earlier costs the price of the two stops on top, so with the same
+            // cost before the ride the earlier boarding no longer covers the later one.
+            assert!(!earlier.covers(&later, false, || 40));
+            // A cheaper boarding covers when its saving pays for the stops in between.
+            let cheaper = route_label(0, 60);
+            assert!(cheaper.covers(&later, false, || 40));
+            // Without prices the old rule holds.
+            assert!(earlier.covers(&later, false, || 0));
+        }
+
+        /// A boarding from an earlier run follows the same rule.
+        #[test]
+        fn a_boarding_remembered_from_earlier_covers_only_with_its_price() {
+            let earlier = cost_search::BoardedBefore {
+                position: 1,
+                cost: 100,
+                is_first_ride: true,
+                round: 2,
+                days: cost_search::TravelDays::NONE,
+            };
+            let later = cost_search::BoardedBefore {
+                position: 3,
+                cost: 100,
+                is_first_ride: true,
+                round: 2,
+                days: cost_search::TravelDays::NONE,
+            };
+            // Boarding the same trip two stops earlier costs the price of the stops in between.
+            assert!(!earlier.covers(later, || 40));
+            assert!(earlier.covers(later, || 0));
+            let cheaper = cost_search::BoardedBefore {
+                position: 1,
+                cost: 60,
+                is_first_ride: true,
+                round: 2,
+                days: cost_search::TravelDays::NONE,
+            };
+            assert!(cheaper.covers(later, || 40));
+        }
+
+        /// Travel days cover others when they are fewer or end on the same day.
+        #[test]
+        fn fewer_travel_days_or_the_same_last_day_cover() {
+            let first_day = cost_search::TravelDays::NONE.after_ride(Some(4));
+            let second_day = cost_search::TravelDays::NONE.after_ride(Some(5));
+            // A ride on the day already used adds no day, and a ride that counts none neither.
+            assert_eq!(first_day.after_ride(Some(4)), first_day);
+            assert_eq!(first_day.after_ride(None), first_day);
+            assert_eq!(first_day.after_ride(Some(5)).count, 2);
+            // One day each, but a ride on day 5 next would add a day to the first only.
+            assert!(!first_day.covers(second_day));
+            assert!(!second_day.covers(first_day));
+            assert!(first_day.covers(first_day));
+            // No day at all covers any day.
+            assert!(cost_search::TravelDays::NONE.covers(second_day));
+            assert!(!second_day.covers(cost_search::TravelDays::NONE));
+        }
+
+        /// A boarding with more travel days covers no boarding with fewer.
+        #[test]
+        fn a_boarding_on_more_travel_days_covers_nothing() {
+            let mut fewer_days = route_label(0, 100);
+            let mut more_days = route_label(0, 100);
+            fewer_days.days = cost_search::TravelDays::NONE.after_ride(Some(1));
+            more_days.days = fewer_days.days.after_ride(Some(2));
+            // The same trip from the same stop at the same cost, but one journey already used
+            // another travel day.
+            assert!(fewer_days.covers(&more_days, false, || 0));
+            assert!(!more_days.covers(&fewer_days, false, || 0));
+            let earlier = cost_search::BoardedBefore {
+                position: 0,
+                cost: 100,
+                is_first_ride: true,
+                round: 1,
+                days: more_days.days,
+            };
+            let later = cost_search::BoardedBefore {
+                days: fewer_days.days,
+                ..earlier
+            };
+            assert!(!earlier.covers(later, || 0));
+            assert!(later.covers(earlier, || 0));
+        }
     }
 }

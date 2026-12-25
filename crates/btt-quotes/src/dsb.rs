@@ -7,7 +7,7 @@
 use reqwest::Client;
 use serde_json::{Value, json};
 
-use crate::QuoteError;
+use crate::error::QuoteError;
 use crate::site::{
     ConnectionSearch, ConnectionSource, SiteConnection, check_status, local_time, lowest,
 };
@@ -23,7 +23,7 @@ const ORIGIN: &str = "https://www.dsb.dk";
 pub struct Dsb;
 
 /// Builds the search that the site's page sends, for trips from the planned departure on.
-pub fn request(search: &ConnectionSearch) -> Value {
+pub(crate) fn request(search: &ConnectionSearch) -> Value {
     let location = |code: &str| {
         let number: u64 = code.parse().unwrap_or_default();
         json!({
@@ -77,7 +77,7 @@ pub fn request(search: &ConnectionSearch) -> Value {
 /// # Errors
 ///
 /// Returns an error when the answer has no list of trips.
-pub fn parse_connections(response: &Value) -> Result<Vec<SiteConnection>, QuoteError> {
+pub(crate) fn parse_connections(response: &Value) -> Result<Vec<SiteConnection>, QuoteError> {
     let trips = response
         .pointer("/value/tripOffers")
         .and_then(Value::as_array)
@@ -164,5 +164,89 @@ impl ConnectionSource for Dsb {
             .send()
             .await?;
         parse_connections(&check_status(response, SEARCH_URL)?.json().await?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Demonstrations for `Dsb`, on answers in the shape that the site sends.
+
+    use serde_json::{Value, json};
+
+    use crate::dsb::{Dsb, parse_connections, request};
+    use crate::site::find_connection;
+    use crate::site_testing::{answer_from_store, planned_search};
+
+    /// Returns a trimmed answer of the search with one trip and the given offers.
+    fn answer(offers: &Value) -> Value {
+        let leg = |kind: &str, time: &str, name: &str| {
+            json!({
+                "type": kind,
+                "stops": [{ "plannedTimeAndTrackInfo": { "departureTime": time } }],
+                "transports": [{ "name": name }],
+            })
+        };
+        json!({ "value": { "tripOffers": [{
+            "trip": { "tripLegs": [
+                leg("WALK", "2026-11-20T09:20:00+01:00", "Walk"),
+                leg("PUBLIC_TRANSPORT", "2026-11-20T09:32:00+01:00", "IC 835"),
+            ] },
+            "offers": offers,
+        }] } })
+    }
+
+    /// Returns an offer in a class, with its price in hundredths of a krone.
+    fn offer(class: &str, status: &str, amount: u32) -> Value {
+        json!({
+            "status": { "category": status },
+            "offerSummary": {
+                "overallServiceClass": { "type": class },
+                "minimalPrice": { "amount": amount, "scale": 2 },
+            },
+        })
+    }
+
+    /// An answer gives the cheapest sellable price of each class for the planned train.
+    #[tokio::test]
+    async fn an_answer_gives_the_cheapest_price_of_each_class() {
+        let offers = json!([
+            offer("STANDARD", "SELLABLE", 14_900),
+            offer("STANDARD", "SELLABLE", 8_800),
+            offer("STANDARD", "UNSELLABLE", 100),
+            offer("FIRST", "SELLABLE", 22_000),
+        ]);
+        let connections = parse_connections(&answer(&offers)).unwrap();
+        let search = planned_search("8600626", "8600512", "2026-11-20T09:32", 1);
+        // A service for DSB answers the same search from its store.
+        let kept = answer_from_store(Dsb, &search, &connections).await;
+        let found = find_connection(&kept, &search).unwrap();
+        assert_eq!(found.trains, ["IC 835"]);
+        assert_eq!(found.second_class_price, Some(88.0));
+        assert_eq!(found.first_class_price, Some(220.0));
+        assert_eq!(found.currency, "DKK");
+    }
+
+    /// The search names the stations by their UIC numbers and the departure in UTC.
+    #[test]
+    fn the_search_names_the_stations_and_the_departure() {
+        let sent = request(&planned_search("8600626", "8600512", "2026-11-20T09:32", 1));
+        let strategy = &sent["tripSearch"]["strategy"];
+        assert_eq!(strategy["departureLocation"]["stopId"], 8_600_626);
+        assert_eq!(strategy["arrivalLocation"]["stopId"], 8_600_512);
+        assert_eq!(strategy["departureTime"], "2026-11-20T08:32:00.000Z");
+    }
+
+    /// A trip without a sellable offer is listed as not for sale.
+    #[test]
+    fn a_trip_without_offers_is_not_for_sale() {
+        let connections = parse_connections(&answer(&json!([]))).unwrap();
+        assert!(connections[0].not_for_sale);
+        assert_eq!(connections[0].second_class_price, None);
+    }
+
+    /// An answer without a list of trips is an error.
+    #[test]
+    fn an_answer_without_trips_is_an_error() {
+        assert!(parse_connections(&json!({})).is_err());
     }
 }

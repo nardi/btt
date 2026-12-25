@@ -12,26 +12,10 @@ use chrono::{Datelike, NaiveDate, Weekday};
 use quick_xml::events::{BytesStart, Event};
 use rustc_hash::FxHashMap;
 
-use crate::BuildError;
 use crate::config::{FeedConfig, FeedStationCodeScheme};
-use crate::load::ValidityWindow;
-
-/// Errors from reading a NeTEx file.
-#[derive(Debug, thiserror::Error)]
-pub enum NetexError {
-    /// The ZIP holds no XML file.
-    #[error("the NeTEx archive {0} holds no XML file")]
-    NoXmlFile(String),
-    /// The ZIP could not be read.
-    #[error("NeTEx archive: {0}")]
-    Archive(#[from] zip::result::ZipError),
-    /// The XML is not well-formed.
-    #[error("NeTEx XML: {0}")]
-    Xml(#[from] quick_xml::Error),
-    /// An attribute could not be read.
-    #[error("NeTEx attribute: {0}")]
-    Attribute(#[from] quick_xml::events::attributes::AttrError),
-}
+use crate::database::WorkDatabase;
+use crate::error::{BuildError, NetexError};
+use crate::load::{ValidityWindow, station_code_scheme_name};
 
 /// A stop place with its first coordinates.
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -110,7 +94,7 @@ struct NetexOperatingPeriod {
 
 /// Everything the reader keeps from a NeTEx file.
 #[derive(Debug, Default)]
-struct NetexDocument {
+pub(crate) struct NetexDocument {
     time_zone: Option<String>,
     operators: Vec<(String, String)>,
     stop_places: Vec<NetexStopPlace>,
@@ -168,7 +152,7 @@ fn read_netex_archive(zip_path: &Path) -> Result<NetexDocument, NetexError> {
 }
 
 /// Streams a NeTEx document and keeps the elements the timetable needs.
-fn parse_netex(input: impl BufRead) -> Result<NetexDocument, NetexError> {
+pub(crate) fn parse_netex(input: impl BufRead) -> Result<NetexDocument, NetexError> {
     let mut reader = quick_xml::Reader::from_reader(input);
     // Text stays untrimmed, because an entity splits it into pieces whose spaces count. The
     // whole text of an element is trimmed when it closes.
@@ -603,7 +587,7 @@ struct StopRow {
 
 /// Rows for the typed tables, one vector per table.
 #[derive(Debug, Default, PartialEq)]
-struct NetexRows {
+pub(crate) struct NetexRows {
     /// Agency ID and name.
     agencies: Vec<(String, String)>,
     routes: Vec<RouteRow>,
@@ -821,7 +805,7 @@ fn station_codes_from_stop_points(document: &NetexDocument) -> FxHashMap<String,
 /// Turns a document into table rows: rail journeys with stops in pattern order, their routes,
 /// the stop places they use and their days within the validity window. Cancelled journeys and
 /// journeys by coach or bus are left out.
-fn netex_rows(
+pub(crate) fn netex_rows(
     document: &NetexDocument,
     window: ValidityWindow,
     station_code_scheme: FeedStationCodeScheme,
@@ -922,8 +906,8 @@ fn netex_rows(
 /// # Errors
 ///
 /// Returns an error when the archive can't be read, the XML is malformed or an insert fails.
-pub fn load_netex_feed(
-    database: &crate::database::WorkDatabase,
+pub(crate) fn load_netex_feed(
+    database: &WorkDatabase,
     zip_path: &Path,
     feed: &FeedConfig,
     window: ValidityWindow,
@@ -1005,7 +989,7 @@ pub fn load_netex_feed(
     let mut appender = connection.appender("feed_config")?;
     appender.append_row(duckdb::params![
         feed_id,
-        crate::load::station_code_scheme_name(feed.station_code),
+        station_code_scheme_name(feed.station_code),
         time_zone,
         feed.station_key_namespace.as_deref()
     ])?;
@@ -1015,7 +999,17 @@ pub fn load_netex_feed(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    //! Demonstrations for reading NeTEx feeds.
+
+    use std::collections::BTreeMap;
+
+    use chrono::NaiveDate;
+
+    use crate::config::FeedStationCodeScheme;
+    use crate::error::{BuildError, NetexError};
+    use crate::feed_testing::{FixtureFeed, create_feed_database, write_zip};
+    use crate::load::ValidityWindow;
+    use crate::netex::{NetexDocument, NetexRows, load_netex_feed, netex_rows, parse_netex};
 
     /// A small file in the Italian profile: two stations, a rail line and a bus line, and one
     /// train each. The train's stop IDs sort the wrong way as text, and the passing times come
@@ -1078,16 +1072,47 @@ mod tests {
  </frames></CompositeFrame></dataObjects>
 </PublicationDelivery>"#;
 
-    #[test]
-    fn a_netex_train_becomes_table_rows() {
-        let document = parse_netex(FIXTURE.as_bytes()).unwrap();
+    /// Reads a file and returns it with its rows for a window of 30 days from 1 October 2026.
+    fn read_rows(
+        text: &str,
+        station_code: FeedStationCodeScheme,
+        brand_names: &BTreeMap<String, String>,
+    ) -> (NetexDocument, NetexRows) {
+        let document = parse_netex(text.as_bytes()).unwrap();
         let window = ValidityWindow {
             start: NaiveDate::from_ymd_opt(2026, 10, 1).unwrap(),
             days: 30,
         };
-        let rows = netex_rows(
-            &document,
-            window,
+        let rows = netex_rows(&document, window, station_code, brand_names);
+        (document, rows)
+    }
+
+    /// Loading a NeTEx ZIP fills the same tables as loading a GTFS feed.
+    #[test]
+    fn loads_a_netex_feed_into_the_tables() {
+        let fixture = FixtureFeed::write("netex");
+        let database = create_feed_database(&fixture.directory);
+        let zip_path = fixture.directory.join("netex.zip");
+        write_zip(&zip_path, &[("feed.xml", FIXTURE)]);
+        let window = ValidityWindow {
+            start: NaiveDate::from_ymd_opt(2026, 10, 1).unwrap(),
+            days: 30,
+        };
+        let trips = load_netex_feed(&database, &zip_path, fixture.feed(), window).unwrap();
+        assert_eq!(trips, 1);
+        assert_eq!(
+            database
+                .count("SELECT count(*) FROM feed_stop_times")
+                .unwrap(),
+            2
+        );
+    }
+
+    /// A train of an Italian file becomes table rows, and its bus line is left out.
+    #[test]
+    fn a_netex_train_becomes_table_rows() {
+        let (document, rows) = read_rows(
+            FIXTURE,
             FeedStationCodeScheme::UicInPrivateCode,
             &BTreeMap::new(),
         );
@@ -1172,17 +1197,12 @@ mod tests {
     </passingTimes></ServiceJourney>
 </members></GeneralFrame></dataObjects></PublicationDelivery>"#;
 
+    /// A journey of a French file takes its number, brand and station codes.
     #[test]
     fn a_french_journey_takes_its_number_brand_and_station_codes() {
-        let document = parse_netex(FRENCH_FIXTURE.as_bytes()).unwrap();
-        let window = ValidityWindow {
-            start: NaiveDate::from_ymd_opt(2026, 10, 1).unwrap(),
-            days: 30,
-        };
         let brand_names = BTreeMap::from([("OUI".to_owned(), "TGV INOUI".to_owned())]);
-        let rows = netex_rows(
-            &document,
-            window,
+        let (_, rows) = read_rows(
+            FRENCH_FIXTURE,
             FeedStationCodeScheme::Uic8InStopId,
             &brand_names,
         );
@@ -1199,5 +1219,22 @@ mod tests {
             .map(|stop| stop.station_code.as_deref())
             .collect();
         assert_eq!(codes, [Some("87686006"), Some("87723197")]);
+    }
+
+    /// A ZIP without an XML file is rejected.
+    #[test]
+    fn rejects_an_archive_without_xml() {
+        let fixture = FixtureFeed::write("netex-without-xml");
+        let database = create_feed_database(&fixture.directory);
+        let result = load_netex_feed(
+            &database,
+            &fixture.zip_path,
+            fixture.feed(),
+            fixture.window(),
+        );
+        assert!(matches!(
+            result,
+            Err(BuildError::Netex(NetexError::NoXmlFile(_)))
+        ));
     }
 }

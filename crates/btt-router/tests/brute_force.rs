@@ -1109,7 +1109,7 @@ proptest! {
         slack in 0..400i32,
     ) {
         // A caller that knows a journey of some cost needs no journey that costs more, and the
-        // search then drops what can't lead to one. It may still return a journey above the
+        // search then drops what cannot lead to one. It may still return a journey above the
         // limit, whose egress it only adds at the end, but the journeys that cost no more must
         // all stay.
         let origins = [(0, first_access), (1, second_access)];

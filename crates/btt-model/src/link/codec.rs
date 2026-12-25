@@ -20,8 +20,8 @@ use smallvec::SmallVec;
 use smol_str::SmolStr;
 use uuid::Uuid;
 
-use super::SnapshotLinkError;
 use super::bits::{BitReader, BitWriter};
+use super::error::SnapshotLinkError;
 use super::vocabulary::{self, CATEGORIES, OPERATORS, TIME_ZONES};
 use super::{cities, stations, trains};
 use crate::coordinates::{GeoCoordinates, Latitude, Longitude};
@@ -29,13 +29,13 @@ use crate::itinerary::{
     Itinerary, ItineraryRoute, LegTravelMode, OvernightLegOptions, PlaceStay, StationSearchRadius,
     TripPlace, TripPlaceId, ViaPlace,
 };
+use crate::money::{EuroCents, EuroRange};
 use crate::plan::{
     AlternativeKind, ArrivalFootpath, Journey, JourneyCostParts, LegPlan, LegPlanStation,
     LegPlanStationIndex, LegPlanningResult, NoJourneyReason, StationWay, TrainLabel, TrainRide,
     TransferAndRide, WayToStationMode,
 };
 use crate::snapshot::{SNAPSHOT_SCHEMA_VERSION, SnapshotLeg, TripSnapshot};
-use crate::tickets::{EuroCents, EuroRange};
 use crate::time::{DurationMinutes, LocalTimeOfDay, UnixTimeMinutes};
 use crate::trip::{Trip, TripId, TripPreferences};
 
@@ -1005,5 +1005,44 @@ impl SnapshotReader<'_> {
             },
             end,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! The tests write the bits of a small snapshot and read them back.
+
+    use crate::link::bits::BitWriter;
+    use crate::link::codec::{read_snapshot, write_snapshot};
+    use crate::link::error::SnapshotLinkError;
+    use crate::snapshot_testing::small_snapshot;
+
+    /// The bits of a snapshot hold the whole snapshot.
+    ///
+    /// The test of damaged bits in the parent module relies on this, because the reader would
+    /// stop early at bits that were not valid before the damage.
+    #[test]
+    fn the_small_snapshot_survives_the_bit_layout() {
+        let snapshot = small_snapshot();
+        let bits = write_snapshot(&snapshot).unwrap();
+        assert_eq!(read_snapshot(&bits), Ok(snapshot));
+    }
+
+    /// Bits that end early are an error.
+    #[test]
+    fn bits_that_end_early_are_refused() {
+        let bits = write_snapshot(&small_snapshot()).unwrap();
+        assert!(read_snapshot(&bits[..bits.len() / 2]).is_err());
+    }
+
+    /// Bits of a newer schema version are an error that names the version.
+    #[test]
+    fn a_newer_schema_version_is_refused() {
+        let mut writer = BitWriter::default();
+        writer.number(3);
+        assert_eq!(
+            read_snapshot(&writer.finish()),
+            Err(SnapshotLinkError::NewerSchema(3))
+        );
     }
 }

@@ -8,7 +8,7 @@
 use std::io::Write as _;
 use std::time::{Duration, Instant};
 
-use tauri::{AppHandle, WebviewWindow};
+use tauri::{AppHandle, Runtime, WebviewWindow};
 
 use crate::booking_page::{PageCard, PageResult, create_window, window_result};
 
@@ -45,7 +45,7 @@ fn write_out(value: &serde_json::Value) {
 
 /// Waits until the result of an earlier lookup is gone from the address of the window, so that
 /// it is not read again as the result of the next one.
-fn wait_until_cleared(window: &WebviewWindow) {
+fn wait_until_cleared<R: Runtime>(window: &WebviewWindow<R>) {
     let started = Instant::now();
     while started.elapsed() < Duration::from_secs(5) {
         if window_result(window).is_none() {
@@ -56,7 +56,7 @@ fn wait_until_cleared(window: &WebviewWindow) {
 }
 
 /// Waits until the page in the window reports a result, or the timeout passes.
-fn wait_for_result(window: &WebviewWindow) -> Option<PageResult> {
+fn wait_for_result<R: Runtime>(window: &WebviewWindow<R>) -> Option<PageResult> {
     let started = Instant::now();
     while started.elapsed() < LOOKUP_TIMEOUT {
         std::thread::sleep(POLL_INTERVAL);
@@ -68,15 +68,16 @@ fn wait_for_result(window: &WebviewWindow) -> Option<PageResult> {
 }
 
 /// Opens each link of the file `BTT_PROBE_URLS` names in one window, writes what each page
-/// shows, and exits the app. Runs on a thread of its own, so the app starts as usual.
-pub fn start(app: &AppHandle) {
+/// shows, and exits the app. Runs on a thread of its own, so the app starts as usual. Returns
+/// whether a run started.
+pub fn start<R: Runtime>(app: &AppHandle<R>) -> bool {
     let Some(path) = std::env::var_os(PROBE_URLS_VARIABLE) else {
-        return;
+        return false;
     };
     let app = app.clone();
     if std::env::var_os(PROBE_SERVICE_VARIABLE).is_some() {
         tauri::async_runtime::spawn(look_up_through_service(app, path));
-        return;
+        return true;
     }
     std::thread::spawn(move || {
         let links: Vec<String> = std::fs::read_to_string(path)
@@ -135,6 +136,7 @@ pub fn start(app: &AppHandle) {
         let _ = window.destroy();
         app.exit(0);
     });
+    true
 }
 
 /// Sends each link through the live price lookup that the Tickets screen uses, twice, so the
@@ -142,7 +144,7 @@ pub fn start(app: &AppHandle) {
 ///
 /// A line can add the departure of the first train in minutes since the Unix epoch and the
 /// number of trains, as `link|minutes|trains`. Without them the request asks for one train.
-async fn look_up_through_service(app: AppHandle, path: std::ffi::OsString) {
+async fn look_up_through_service<R: Runtime>(app: AppHandle<R>, path: std::ffi::OsString) {
     use tauri::Manager as _;
     let links = std::fs::read_to_string(path).unwrap_or_default();
     let state = app.state::<crate::state::AppState>();
@@ -179,4 +181,26 @@ async fn look_up_through_service(app: AppHandle, path: std::ffi::OsString) {
         }
     }
     app.exit(0);
+}
+
+#[cfg(test)]
+mod tests {
+    //! Demonstrations of the probe run, which a normal start does not do.
+
+    use tauri::Manager as _;
+
+    use crate::app_testing::MockDesktopApp;
+    use crate::probe::{PROBE_URLS_VARIABLE, start};
+
+    /// An app that starts without `BTT_PROBE_URLS` opens no probe window.
+    #[test]
+    fn a_normal_start_runs_no_probe() {
+        assert!(std::env::var_os(PROBE_URLS_VARIABLE).is_none());
+        let app = MockDesktopApp::without_timetable("probe-normal-start");
+
+        let started = start(&app.handle());
+
+        assert!(!started);
+        assert!(app.handle().get_webview_window("probe").is_none());
+    }
 }

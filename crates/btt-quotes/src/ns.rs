@@ -11,7 +11,9 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{QuoteError, QuoteStore, RequestLimiter};
+use crate::error::{QuoteError, with_one_retry};
+use crate::limiter::RequestLimiter;
+use crate::store::QuoteStore;
 
 /// What the client says about itself, in the generic form the booking sites accept.
 const USER_AGENT: &str = concat!(
@@ -35,39 +37,6 @@ const FAILURE_PAUSE: Duration = Duration::from_mins(15);
 
 /// How long a fare is kept. Fares change with the yearly tariff, so a week is safe.
 const FARE_LIFETIME: Duration = Duration::from_hours(7 * 24);
-
-/// The prices of a single between two stations on a day, in euro cents.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SingleFare {
-    /// Second class.
-    pub second_class_cents: Option<u32>,
-    /// First class.
-    pub first_class_cents: Option<u32>,
-}
-
-/// Reads the fare of a single from an answer of the fare service.
-///
-/// # Errors
-///
-/// Returns an error when the answer has no list of fares.
-pub fn parse_single_fare(response: &Value) -> Result<SingleFare, QuoteError> {
-    let fares = response
-        .get("fares")
-        .and_then(Value::as_array)
-        .ok_or_else(|| QuoteError::Unexpected("no fares in the answer".to_owned()))?;
-    let cents = |class: &str| {
-        fares
-            .iter()
-            .filter(|fare| fare.get("propositionId").and_then(Value::as_str) == Some("enkele-reis"))
-            .filter(|fare| fare.get("travelClass").and_then(Value::as_str) == Some(class))
-            .find_map(|fare| fare.pointer("/pricePerUnit/amountInCents")?.as_u64())
-            .and_then(|cents| u32::try_from(cents).ok())
-    };
-    Ok(SingleFare {
-        second_class_cents: cents("SECOND_CLASS"),
-        first_class_cents: cents("FIRST_CLASS"),
-    })
-}
 
 /// Fetches fares from ns.nl, keeps them for a week and spaces its requests out.
 pub struct NsService {
@@ -116,7 +85,7 @@ impl NsService {
         {
             return Ok(fare);
         }
-        let result = crate::with_one_retry(|| self.fetch(from_uic, to_uic, date)).await;
+        let result = with_one_retry(|| self.fetch(from_uic, to_uic, date)).await;
         match &result {
             Ok(fare) => {
                 if let Ok(document) = serde_json::to_string(fare) {
@@ -167,12 +136,71 @@ impl NsService {
     }
 }
 
+/// The prices of a single between two stations on a day, in euro cents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SingleFare {
+    /// Second class.
+    pub second_class_cents: Option<u32>,
+    /// First class.
+    pub first_class_cents: Option<u32>,
+}
+
+/// Reads the fare of a single from an answer of the fare service.
+///
+/// # Errors
+///
+/// Returns an error when the answer has no list of fares.
+pub(crate) fn parse_single_fare(response: &Value) -> Result<SingleFare, QuoteError> {
+    let fares = response
+        .get("fares")
+        .and_then(Value::as_array)
+        .ok_or_else(|| QuoteError::Unexpected("no fares in the answer".to_owned()))?;
+    let cents = |class: &str| {
+        fares
+            .iter()
+            .filter(|fare| fare.get("propositionId").and_then(Value::as_str) == Some("enkele-reis"))
+            .filter(|fare| fare.get("travelClass").and_then(Value::as_str) == Some(class))
+            .find_map(|fare| fare.pointer("/pricePerUnit/amountInCents")?.as_u64())
+            .and_then(|cents| u32::try_from(cents).ok())
+    };
+    Ok(SingleFare {
+        second_class_cents: cents("SECOND_CLASS"),
+        first_class_cents: cents("FIRST_CLASS"),
+    })
+}
+
 #[cfg(test)]
 mod tests {
+    //! Demonstrations for `NsService` and the `SingleFare` it returns.
+
+    use std::sync::Arc;
+
+    use chrono::NaiveDate;
     use serde_json::json;
 
-    use super::*;
+    use crate::ns::{NsService, SingleFare, parse_single_fare};
+    use crate::store::{MemoryStore, QuoteStore};
 
+    /// A fare that was fetched in the last week is answered from the store.
+    #[tokio::test]
+    async fn a_kept_fare_needs_no_request() {
+        let fare = SingleFare {
+            second_class_cents: Some(2520),
+            first_class_cents: Some(4536),
+        };
+        let store = Arc::new(MemoryStore::default());
+        store.save(
+            "ns:8400058:8400282:2026-10-20",
+            &serde_json::to_string(&fare).unwrap(),
+        );
+        let service = NsService::new(store).unwrap();
+        service.limiter.report_failure().await;
+        let date = NaiveDate::from_ymd_opt(2026, 10, 20).unwrap();
+        let found = service.single_fare("8400058", "8400282", date).await;
+        assert_eq!(found.unwrap(), fare);
+    }
+
+    /// The fare of a single is read by class, and other products are left out.
     #[test]
     fn the_single_fare_is_read_by_class() {
         let response = json!({ "fares": [

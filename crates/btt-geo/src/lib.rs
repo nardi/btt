@@ -1,4 +1,8 @@
 //! Time zone lookup and place search.
+//!
+//! The crate turns a position or a name into a place with a time zone. `photon` searches places
+//! on a Photon server. `time_zone` finds the time zone of a position and converts its local
+//! times. `country` names the country of a time zone. No module imports another one.
 
 pub mod country;
 pub mod photon;

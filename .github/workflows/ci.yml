@@ -36,7 +36,18 @@ jobs:
       # The `builder` job checks the builder, which needs DuckDB.
       - run: cargo clippy --workspace --exclude btt-builder --all-targets -- -D warnings
       # The browser build has code that the native build skips, such as the timers of the planner.
-      - run: cargo clippy --target wasm32-unknown-unknown -p btt-web -- -D warnings
+      - run: cargo clippy --target wasm32-unknown-unknown -p btt-web --all-targets -- -D warnings
+      # The tests of the browser build run in Node. Their runner is part of the command line tool
+      # of `wasm-bindgen`, which has to have the version of the crate in `Cargo.lock`.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: |
+          version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')
+          cargo install wasm-bindgen-cli --version "$version" --locked
+      - run: cargo test -p btt-web --lib --target wasm32-unknown-unknown
+        env:
+          CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
       # Includes the check that `ui/shared/src/bindings.ts` matches the Rust types.
       - run: cargo test --workspace --exclude btt-builder
 
@@ -58,6 +69,29 @@ jobs:
       - uses: ./.github/actions/prebuilt-duckdb
       - run: cargo clippy -p btt-builder --no-default-features --all-targets -- -D warnings
       - run: cargo test -p btt-builder --no-default-features
+
+  presmod:
+    name: PresMod checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: pipx install presmod==0.2.1
+      # `presmod` checks one package at a time, so this runs it in the directory of each crate.
+      # A warning does not change its exit status, so the step also requires a report without
+      # findings. `src-tauri` and `btt-web` can have warnings. `run` and `restart_app` need a
+      # real app, and `presmod` does not recognize `#[wasm_bindgen_test]`.
+      - run: |
+          status=0
+          for directory in crates/*/ src-tauri/; do
+            echo "$directory"
+            report=$(cd "$directory" && presmod check 2>&1) || status=1
+            echo "$report"
+            case "$directory" in
+              src-tauri/ | crates/btt-web/) ;;
+              *) [[ "$report" == *"All checks passed"* ]] || status=1 ;;
+            esac
+          done
+          exit "$status"
 
   frontend:
     name: Frontend checks
@@ -85,7 +119,7 @@ jobs:
 
   build:
     name: Build on ${{ matrix.os }}
-    needs: [rust, builder, frontend]
+    needs: [rust, builder, presmod, frontend]
     strategy:
       fail-fast: false
       matrix:

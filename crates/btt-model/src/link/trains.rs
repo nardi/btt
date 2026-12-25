@@ -15,15 +15,10 @@ use crate::plan::TrainLabel;
 /// The dictionary file, compiled in.
 const DICTIONARY_FILE: &str = include_str!("../../data/trains.tsv");
 
-/// A line of the dictionary.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct DictionaryTrain {
-    /// The operator as the app names it, such as `db-fernverkehr`.
-    pub operator: &'static str,
-    /// Product or category, such as "ICE".
-    pub category: &'static str,
-    /// Train number within the category.
-    pub number: &'static str,
+/// Returns the dictionary, which is parsed on first use.
+pub(super) fn dictionary() -> &'static TrainDictionary {
+    static DICTIONARY: OnceLock<TrainDictionary> = OnceLock::new();
+    DICTIONARY.get_or_init(|| TrainDictionary::parse(DICTIONARY_FILE))
 }
 
 /// The trains of the dictionary file, and a lookup by label.
@@ -31,12 +26,6 @@ pub(super) struct DictionaryTrain {
 pub(super) struct TrainDictionary {
     entries: Vec<DictionaryTrain>,
     positions_by_number: HashMap<&'static str, Vec<usize>>,
-}
-
-/// Returns the dictionary, which is parsed on first use.
-pub(super) fn dictionary() -> &'static TrainDictionary {
-    static DICTIONARY: OnceLock<TrainDictionary> = OnceLock::new();
-    DICTIONARY.get_or_init(|| TrainDictionary::parse(DICTIONARY_FILE))
 }
 
 impl TrainDictionary {
@@ -92,38 +81,61 @@ impl TrainDictionary {
     }
 }
 
+/// A line of the dictionary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct DictionaryTrain {
+    /// The operator as the app names it, such as `db-fernverkehr`.
+    pub operator: &'static str,
+    /// Product or category, such as "ICE".
+    pub category: &'static str,
+    /// Train number within the category.
+    pub number: &'static str,
+}
+
 #[cfg(test)]
 mod tests {
-    use super::*;
+    //! The tests read the dictionary file and then match train labels to its entries.
 
+    use crate::link::trains;
+    use crate::link::trains::{DictionaryTrain, TrainDictionary, dictionary};
+    use crate::plan::TrainLabel;
+
+    /// Returns the label of a train that an entry stands for, with another operator.
+    fn label_of(entry: &DictionaryTrain, operator: &str) -> TrainLabel {
+        TrainLabel {
+            category: entry.category.into(),
+            number: entry.number.into(),
+            operator: operator.into(),
+            agency: "".into(),
+        }
+    }
+
+    /// Each line of the file is a train.
+    ///
+    /// A skipped line would shift the numbers of the trains after it, and old links would name
+    /// other trains.
     #[test]
     fn every_line_of_the_file_is_a_train() {
-        let lines = DICTIONARY_FILE.lines().count();
-        assert_eq!(dictionary().len(), lines);
+        let trains: &TrainDictionary = dictionary();
+        let lines = trains::DICTIONARY_FILE.lines().count();
+        assert_eq!(trains.len(), lines);
         assert!(lines >= 1000);
     }
 
+    /// A label with the operator, category and number of an entry matches it.
     #[test]
     fn a_train_of_the_dictionary_finds_itself() {
         let entry = dictionary().get(0).unwrap();
-        let label = TrainLabel {
-            category: entry.category.into(),
-            number: entry.number.into(),
-            operator: entry.operator.into(),
-            agency: "".into(),
-        };
-        assert_eq!(dictionary().find(&label), Some(0));
+        assert_eq!(dictionary().find(&label_of(entry, entry.operator)), Some(0));
     }
 
+    /// A train of another operator does not match, even with the same number.
     #[test]
     fn a_train_with_another_operator_is_not_found() {
         let entry = dictionary().get(0).unwrap();
-        let label = TrainLabel {
-            category: entry.category.into(),
-            number: entry.number.into(),
-            operator: "no-such-operator".into(),
-            agency: "".into(),
-        };
-        assert_eq!(dictionary().find(&label), None);
+        assert_eq!(
+            dictionary().find(&label_of(entry, "no-such-operator")),
+            None
+        );
     }
 }

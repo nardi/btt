@@ -64,10 +64,17 @@ impl RequestLimiter {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    //! Demonstrations for `RequestLimiter`, on a paused clock.
 
+    use std::time::Duration;
+
+    use tokio::time::Instant;
+
+    use crate::limiter::RequestLimiter;
+
+    /// Requests leave at least the minimum interval apart.
     #[tokio::test(start_paused = true)]
-    async fn requests_leave_at_least_the_interval_apart() {
+    async fn requests_are_spaced_out() {
         let limiter = RequestLimiter::new(Duration::from_secs(2), Duration::from_mins(10));
         let start = Instant::now();
         assert!(limiter.wait_for_turn().await);
@@ -76,11 +83,14 @@ mod tests {
         assert!(start.elapsed() >= Duration::from_secs(4));
     }
 
+    /// A reported failure stops requests until the failure pause is over.
     #[tokio::test(start_paused = true)]
     async fn a_failure_stops_requests_for_the_pause() {
         let limiter = RequestLimiter::new(Duration::from_secs(1), Duration::from_mins(10));
         assert!(limiter.wait_for_turn().await);
         limiter.report_failure().await;
         assert!(!limiter.wait_for_turn().await);
+        tokio::time::advance(Duration::from_mins(10)).await;
+        assert!(limiter.wait_for_turn().await);
     }
 }

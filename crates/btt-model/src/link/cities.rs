@@ -23,53 +23,6 @@ const DICTIONARY_FILE: &str = include_str!("../../data/cities.tsv");
 /// point that `GeoNames` gives for it, even for the cities that sprawl.
 const MAXIMUM_OFFSET_MICRODEGREES: i64 = 500_000;
 
-/// A line of the dictionary.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct DictionaryCity {
-    /// Name of the city.
-    pub name: &'static str,
-    /// Latitude in microdegrees.
-    pub latitude: i32,
-    /// Longitude in microdegrees.
-    pub longitude: i32,
-}
-
-impl DictionaryCity {
-    /// Returns the latitude of the city in steps of `PLACE_STEP_MICRODEGREES`, rounded.
-    pub(super) fn latitude_steps(&self) -> i64 {
-        steps_of(i64::from(self.latitude))
-    }
-
-    /// Returns the longitude of the city in steps of `PLACE_STEP_MICRODEGREES`, rounded.
-    pub(super) fn longitude_steps(&self) -> i64 {
-        steps_of(i64::from(self.longitude))
-    }
-}
-
-/// Returns a value in microdegrees in steps of `PLACE_STEP_MICRODEGREES`, rounded to the
-/// nearest step, with a half step rounded up.
-pub(super) fn steps_of(microdegrees: i64) -> i64 {
-    (microdegrees + PLACE_STEP_MICRODEGREES / 2).div_euclid(PLACE_STEP_MICRODEGREES)
-}
-
-/// A place that matches a city of the dictionary, with how far it lies from the city.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct CityMatch {
-    /// Position of the city in the dictionary.
-    pub index: usize,
-    /// The place's latitude minus the city's, in steps.
-    pub latitude_offset: i64,
-    /// The place's longitude minus the city's, in steps.
-    pub longitude_offset: i64,
-}
-
-/// The cities of the dictionary file, and a lookup by name.
-#[derive(Debug)]
-pub(super) struct CityDictionary {
-    entries: Vec<DictionaryCity>,
-    positions_by_name: HashMap<&'static str, Vec<usize>>,
-}
-
 /// Returns whether a link writes the name of a place as a line of the dictionary, which is
 /// shorter than the name itself.
 pub(crate) fn names_a_city(place: &TripPlace) -> bool {
@@ -94,6 +47,13 @@ pub fn dictionary_cities() -> impl Iterator<Item = (&'static str, GeoCoordinates
 pub(super) fn dictionary() -> &'static CityDictionary {
     static DICTIONARY: OnceLock<CityDictionary> = OnceLock::new();
     DICTIONARY.get_or_init(|| CityDictionary::parse(DICTIONARY_FILE))
+}
+
+/// The cities of the dictionary file, and a lookup by name.
+#[derive(Debug)]
+pub(super) struct CityDictionary {
+    entries: Vec<DictionaryCity>,
+    positions_by_name: HashMap<&'static str, Vec<usize>>,
 }
 
 impl CityDictionary {
@@ -165,15 +125,64 @@ impl CityDictionary {
     }
 }
 
+/// A place that matches a city of the dictionary, with how far it lies from the city.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct CityMatch {
+    /// Position of the city in the dictionary.
+    pub index: usize,
+    /// The place's latitude minus the city's, in steps.
+    pub latitude_offset: i64,
+    /// The place's longitude minus the city's, in steps.
+    pub longitude_offset: i64,
+}
+
+/// A line of the dictionary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct DictionaryCity {
+    /// Name of the city.
+    pub name: &'static str,
+    /// Latitude in microdegrees.
+    pub latitude: i32,
+    /// Longitude in microdegrees.
+    pub longitude: i32,
+}
+
+impl DictionaryCity {
+    /// Returns the latitude of the city in steps of `PLACE_STEP_MICRODEGREES`, rounded.
+    pub(super) fn latitude_steps(&self) -> i64 {
+        steps_of(i64::from(self.latitude))
+    }
+
+    /// Returns the longitude of the city in steps of `PLACE_STEP_MICRODEGREES`, rounded.
+    pub(super) fn longitude_steps(&self) -> i64 {
+        steps_of(i64::from(self.longitude))
+    }
+}
+
+/// Returns a value in microdegrees in steps of `PLACE_STEP_MICRODEGREES`, rounded to the
+/// nearest step, with a half step rounded up.
+pub(super) fn steps_of(microdegrees: i64) -> i64 {
+    (microdegrees + PLACE_STEP_MICRODEGREES / 2).div_euclid(PLACE_STEP_MICRODEGREES)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::coordinates::GeoCoordinates;
-    use crate::itinerary::{StationSearchRadius, TripPlaceId};
+    //! The tests read the dictionary file and then match places to its cities.
 
+    use std::num::NonZeroU32;
+
+    use crate::coordinates::GeoCoordinates;
+    use crate::itinerary::{StationSearchRadius, TripPlace, TripPlaceId};
+    use crate::link::cities;
+    use crate::link::cities::{
+        CityDictionary, CityMatch, DictionaryCity, dictionary, dictionary_cities, names_a_city,
+        steps_of,
+    };
+
+    /// Returns a place with a name at a position.
     fn place_at(name: &str, latitude: f64, longitude: f64) -> TripPlace {
         TripPlace {
-            id: TripPlaceId(std::num::NonZeroU32::MIN),
+            id: TripPlaceId(NonZeroU32::MIN),
             name: name.into(),
             coordinates: GeoCoordinates::from_degrees(latitude, longitude).unwrap(),
             station_search_radius: StationSearchRadius::DEFAULT,
@@ -181,35 +190,54 @@ mod tests {
         }
     }
 
+    /// Each line of the file is a city.
+    ///
+    /// A skipped line would shift the numbers of the cities after it, and old links would name
+    /// other cities.
     #[test]
     fn every_line_of_the_file_is_a_city() {
-        let lines = DICTIONARY_FILE.lines().count();
-        assert_eq!(dictionary().len(), lines);
+        let cities: &CityDictionary = dictionary();
+        let lines = cities::DICTIONARY_FILE.lines().count();
+        assert_eq!(cities.len(), lines);
         assert!(lines >= 1000);
     }
 
+    /// The dictionary lists the biggest city first.
     #[test]
     fn the_big_cities_come_first() {
-        let first = dictionary().get(0).unwrap();
+        let first: &DictionaryCity = dictionary().get(0).unwrap();
         assert_eq!(first.name, "Istanbul");
+        let (name, _coordinates) = dictionary_cities().next().unwrap();
+        assert_eq!(name, first.name);
     }
 
+    /// A place with the name of a city near it matches that city.
     #[test]
     fn a_place_with_the_name_of_a_city_near_it_finds_the_city() {
-        let found = dictionary()
-            .find(&place_at("Vienna", 48.2084, 16.3725))
-            .unwrap();
+        let vienna = place_at("Vienna", 48.2084, 16.3725);
+        let found: CityMatch = dictionary().find(&vienna).unwrap();
         assert_eq!(dictionary().get(found.index).unwrap().name, "Vienna");
         assert!(found.latitude_offset.abs() < 100 && found.longitude_offset.abs() < 100);
+        assert!(names_a_city(&vienna));
     }
 
+    /// Offsets are counted in steps, with half a step rounded up.
+    #[test]
+    fn a_value_is_rounded_to_the_nearest_step() {
+        assert_eq!(steps_of(149), 1);
+        assert_eq!(steps_of(150), 2);
+        assert_eq!(steps_of(-150), -1);
+    }
+
+    /// A place with the name of a city that is far away does not match it.
+    ///
+    /// A name alone does not identify a city, because several places can share it.
     #[test]
     fn a_namesake_far_away_is_not_the_city() {
         // Vienna in Virginia is not the capital of Austria.
-        assert_eq!(
-            dictionary().find(&place_at("Vienna", 38.9014, -77.2652)),
-            None
-        );
+        let in_virginia = place_at("Vienna", 38.9014, -77.2652);
+        assert_eq!(dictionary().find(&in_virginia), None);
+        assert!(!names_a_city(&in_virginia));
         assert_eq!(
             dictionary().find(&place_at("Nowhere Halt", 48.2084, 16.3725)),
             None

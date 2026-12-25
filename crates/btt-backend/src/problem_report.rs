@@ -1,6 +1,8 @@
-//! Problem reports: a ZIP file with a trip and everything needed to plan it again, so an odd
-//! route or a bad ticket price can be reproduced and analysed. The desktop app and the web app
-//! fill in the parts that only they have, such as the log or the live price lookups.
+//! Problem reports, which are ZIP files with a trip and everything needed to plan it again.
+//!
+//! With a report, an odd route or a bad ticket price can be reproduced and analysed. The desktop
+//! app and the web app fill in the parts that only they have, such as the log or the live price
+//! lookups.
 
 use std::io::{Cursor, Write};
 
@@ -162,30 +164,100 @@ pub fn report_zip(files: &[(&str, String)]) -> Result<Vec<u8>, CommandError> {
 
 #[cfg(test)]
 mod tests {
+    //! Demonstrations for the files of a problem report.
+
     use std::io::{Cursor, Read};
 
-    use super::*;
+    use btt_model::{GeoCoordinates, TicketLeg, TicketPreferences};
+    use chrono::DateTime;
 
-    #[test]
-    fn zip_holds_each_file_with_its_text() {
-        let files = [
-            ("report.json", "{\"note\": \"a\"}".to_owned()),
-            ("log.txt", "line one\nline two\n".to_owned()),
-        ];
-        let bytes = report_zip(&files).expect("the archive is written");
-        let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).expect("the archive is valid");
-        assert_eq!(archive.len(), 2);
-        for (name, contents) in &files {
-            let mut text = String::new();
-            archive
-                .by_name(name)
-                .expect("the file is in the archive")
-                .read_to_string(&mut text)
-                .expect("the file is text");
-            assert_eq!(&text, contents);
-        }
+    use crate::planning_testing::{
+        FIRST_DAY, TIMETABLE_VERSION, create_trip_to_krakow, load_fare_data, plan_first_leg,
+    };
+    use crate::problem_report::{
+        BundleSummary, ProblemReportView, ReportSummary, TicketPlanRecord, TicketsReport,
+        report_file_name, report_json, report_zip,
+    };
+
+    /// Reads one file of a ZIP archive as text.
+    fn read_text(archive: &mut zip::ZipArchive<Cursor<Vec<u8>>>, name: &str) -> String {
+        let mut text = String::new();
+        archive
+            .by_name(name)
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
+        text
     }
 
+    /// The parts of a report are written as JSON files into one ZIP archive.
+    #[test]
+    fn a_report_has_the_note_the_map_and_the_tickets() {
+        let summary = ReportSummary {
+            note: "The route goes the long way.".to_owned(),
+            created_at: "2026-07-01T08:00:00Z".to_owned(),
+            app_version: "1.0.0",
+            operating_system: "linux",
+            backend: "timetable bundle",
+            timetable_version: Some(TIMETABLE_VERSION),
+            bundle: Some(BundleSummary {
+                file_name: "timetable.bundle".to_owned(),
+                sha256: "0".repeat(64),
+            }),
+        };
+        let view = ProblemReportView {
+            selected_place_id: None,
+            map_center: GeoCoordinates::from_degrees(52.23, 21.01).unwrap(),
+            map_zoom: 6.0,
+        };
+        let trip = create_trip_to_krakow();
+        let (arrival_place_id, plan) = plan_first_leg(&trip);
+        let leg = TicketLeg {
+            arrival_place_id,
+            journey: plan.chosen_journey.clone(),
+            stations: plan.station_table.to_vec(),
+        };
+        let data = load_fare_data();
+        let tickets = crate::tickets::plan_trip_tickets(
+            std::slice::from_ref(&leg),
+            &trip.preferences,
+            None,
+            FIRST_DAY,
+            &data,
+            &btt_fares::PriceBook::from_data(&data),
+        );
+        // Only the desktop app logs lookups, so this list is empty and `()` is its element type.
+        let report: TicketsReport<'_, ()> = TicketsReport {
+            plan: Some(TicketPlanRecord {
+                created_at: "2026-07-01T08:00:00Z".to_owned(),
+                legs: vec![leg],
+                traveller: None,
+                preferences: TicketPreferences::default(),
+                plan: tickets,
+            }),
+            live_quote_lookups: &[],
+            price_model_observations: 12,
+        };
+
+        let files = [
+            ("report.json", report_json(&summary).unwrap()),
+            ("view.json", report_json(&view).unwrap()),
+            ("tickets.json", report_json(&report).unwrap()),
+        ];
+        let bytes = report_zip(&files).unwrap();
+
+        let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+        assert_eq!(archive.len(), 3);
+        for (name, contents) in &files {
+            assert_eq!(&read_text(&mut archive, name), contents);
+        }
+        let tickets_text = read_text(&mut archive, "tickets.json");
+        let tickets_value: serde_json::Value = serde_json::from_str(&tickets_text).unwrap();
+        assert_eq!(tickets_value["price_model_observations"], 12);
+        assert_eq!(tickets_value["plan"]["legs"].as_array().unwrap().len(), 1);
+    }
+
+    /// The file name of a report has the time of the report.
     #[test]
     fn file_name_has_the_time_of_the_report() {
         let moment = DateTime::parse_from_rfc3339("2026-03-04T05:06:07+01:00").expect("valid time");
@@ -193,5 +265,56 @@ mod tests {
             report_file_name(moment),
             "btt-problem-report-20260304-050607.zip"
         );
+    }
+
+    /// The legs of a report, which are planned again.
+    mod legs {
+        use std::future::Future;
+        use std::pin::pin;
+        use std::task::{Context, Poll, Waker};
+
+        use btt_model::{CommandError, Trip};
+        use btt_planner::LegPlanningBackend;
+
+        use crate::planning_testing::{FIRST_DAY, build_timetable_router, create_trip_to_krakow};
+        use crate::problem_report::{ReportedLeg, reported_legs};
+
+        /// Returns the output of a future that is ready at its first poll.
+        ///
+        /// Such a future needs no async runtime.
+        fn poll_once<T>(future: impl Future<Output = T>) -> T {
+            let mut context = Context::from_waker(Waker::noop());
+            let Poll::Ready(output) = pin!(future).poll(&mut context) else {
+                panic!("The future is not ready at its first poll.");
+            };
+            output
+        }
+
+        /// A trip without legs has no legs to report.
+        #[test]
+        fn a_trip_without_places_has_no_reported_legs() {
+            let backend = LegPlanningBackend::TimetableBundle(build_timetable_router());
+            let trip = Trip::new("Empty".into(), FIRST_DAY);
+
+            let legs: Vec<ReportedLeg> =
+                poll_once(reported_legs(&backend, &trip, |_| Ok(None))).unwrap();
+
+            assert!(legs.is_empty());
+        }
+
+        /// A failure to read a stored result ends the report with that error.
+        #[test]
+        fn a_failure_of_the_stored_results_is_returned() {
+            let backend = LegPlanningBackend::TimetableBundle(build_timetable_router());
+            let trip = create_trip_to_krakow();
+
+            let result = poll_once(reported_legs(&backend, &trip, |_| {
+                Err(CommandError::Storage {
+                    message: "The cache is damaged.".to_owned(),
+                })
+            }));
+
+            assert!(matches!(result, Err(CommandError::Storage { .. })));
+        }
     }
 }

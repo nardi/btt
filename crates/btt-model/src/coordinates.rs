@@ -5,11 +5,42 @@ use specta::Type;
 
 use crate::bounded::ValueOutOfRangeError;
 
-/// Microdegrees in one degree.
-const MICRODEGREES_PER_DEGREE: f64 = 1_000_000.0;
+/// A point on the Earth's surface.
+///
+/// Fixed-point axes make this type `Hash` and `Eq`, so two coordinates that print the same also
+/// hash the same. Separate types for the two axes mean a swapped pair does not compile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
+pub struct GeoCoordinates {
+    /// North-south position.
+    pub latitude: Latitude,
+    /// East-west position.
+    pub longitude: Longitude,
+}
 
-/// Mean Earth radius used for great-circle distances.
-const EARTH_RADIUS_METERS: f64 = 6_371_008.8;
+impl GeoCoordinates {
+    /// Builds coordinates from decimal degrees.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when either value is not finite or outside its range.
+    pub fn from_degrees(latitude: f64, longitude: f64) -> Result<Self, ValueOutOfRangeError> {
+        Ok(Self {
+            latitude: Latitude::from_degrees(latitude)?,
+            longitude: Longitude::from_degrees(longitude)?,
+        })
+    }
+
+    /// Returns the great-circle distance to another point, using the haversine formula.
+    pub fn haversine_distance_meters(self, other: Self) -> f64 {
+        let latitude_a = self.latitude.degrees().to_radians();
+        let latitude_b = other.latitude.degrees().to_radians();
+        let latitude_delta = latitude_b - latitude_a;
+        let longitude_delta = (other.longitude.degrees() - self.longitude.degrees()).to_radians();
+        let half_chord = (latitude_delta / 2.0).sin().powi(2)
+            + latitude_a.cos() * latitude_b.cos() * (longitude_delta / 2.0).sin().powi(2);
+        2.0 * EARTH_RADIUS_METERS * half_chord.sqrt().asin()
+    }
+}
 
 /// Defines a coordinate axis stored in millionths of a degree.
 ///
@@ -107,47 +138,19 @@ coordinate_axis! {
     Longitude, 180
 }
 
-/// A point on the Earth's surface.
-///
-/// Fixed-point axes make this type `Hash` and `Eq`, so two coordinates that print the same also
-/// hash the same. Separate types for the two axes mean a swapped pair does not compile.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
-pub struct GeoCoordinates {
-    /// North-south position.
-    pub latitude: Latitude,
-    /// East-west position.
-    pub longitude: Longitude,
-}
+/// Microdegrees in one degree.
+const MICRODEGREES_PER_DEGREE: f64 = 1_000_000.0;
 
-impl GeoCoordinates {
-    /// Builds coordinates from decimal degrees.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when either value is not finite or outside its range.
-    pub fn from_degrees(latitude: f64, longitude: f64) -> Result<Self, ValueOutOfRangeError> {
-        Ok(Self {
-            latitude: Latitude::from_degrees(latitude)?,
-            longitude: Longitude::from_degrees(longitude)?,
-        })
-    }
-
-    /// Returns the great-circle distance to another point, using the haversine formula.
-    pub fn haversine_distance_meters(self, other: Self) -> f64 {
-        let latitude_a = self.latitude.degrees().to_radians();
-        let latitude_b = other.latitude.degrees().to_radians();
-        let latitude_delta = latitude_b - latitude_a;
-        let longitude_delta = (other.longitude.degrees() - self.longitude.degrees()).to_radians();
-        let half_chord = (latitude_delta / 2.0).sin().powi(2)
-            + latitude_a.cos() * latitude_b.cos() * (longitude_delta / 2.0).sin().powi(2);
-        2.0 * EARTH_RADIUS_METERS * half_chord.sqrt().asin()
-    }
-}
+/// Mean Earth radius used for great-circle distances.
+const EARTH_RADIUS_METERS: f64 = 6_371_008.8;
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    //! The tests convert coordinates and measure distances between them.
 
+    use crate::coordinates::{GeoCoordinates, Latitude, Longitude};
+
+    /// A coordinate is stored in microdegrees and refuses values outside its axis.
     #[test]
     fn degrees_round_trip_through_microdegrees() {
         let latitude = Latitude::from_degrees(52.378_902_4).unwrap();
@@ -157,6 +160,9 @@ mod tests {
         assert!(Longitude::from_degrees(f64::NAN).is_err());
     }
 
+    /// JSON holds coordinates in decimal degrees.
+    ///
+    /// Map libraries and JSON readers expect this unit.
     #[test]
     fn json_uses_decimal_degrees() {
         let amsterdam = GeoCoordinates::from_degrees(52.378_9, 4.900_3).unwrap();
@@ -166,6 +172,7 @@ mod tests {
         assert_eq!(parsed, amsterdam);
     }
 
+    /// The distance between Amsterdam and Berlin is about 575 kilometers.
     #[test]
     fn haversine_distance_matches_known_city_pair() {
         let amsterdam = GeoCoordinates::from_degrees(52.378_9, 4.900_3).unwrap();

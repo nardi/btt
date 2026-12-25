@@ -59,3 +59,47 @@ impl<'a> MakeWriter<'a> for RecentLogLines {
         RecentLogLinesWriter(self.clone())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    //! Demonstrations of the log lines that a problem report includes.
+
+    use std::io::Write as _;
+
+    use tracing_subscriber::fmt::MakeWriter as _;
+
+    use crate::log_buffer::{RecentLogLines, RecentLogLinesWriter};
+
+    /// A tracing subscriber that writes into the lines keeps the message of each event.
+    #[test]
+    fn a_subscriber_keeps_the_logged_messages() {
+        let lines = RecentLogLines::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(lines.clone())
+            .finish();
+
+        tracing::subscriber::with_default(subscriber, || tracing::info!("opened a trip"));
+
+        assert!(lines.text().contains("opened a trip"));
+    }
+
+    /// Only the newest lines are kept, so a long run does not fill the memory.
+    #[test]
+    fn the_oldest_lines_are_dropped_beyond_the_limit() {
+        let lines = RecentLogLines::default();
+        let mut writer: RecentLogLinesWriter = lines.make_writer();
+
+        for number in 0..=super::KEPT_LOG_LINES {
+            // The writer takes each call as whole lines, as it gets one call for each log event.
+            writer
+                .write_all(format!("line {number}\n").as_bytes())
+                .unwrap();
+        }
+        writer.flush().unwrap();
+
+        let text = lines.text();
+        assert_eq!(text.lines().count(), super::KEPT_LOG_LINES);
+        assert_eq!(text.lines().next(), Some("line 1"));
+    }
+}

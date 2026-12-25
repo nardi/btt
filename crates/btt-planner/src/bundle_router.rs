@@ -26,8 +26,10 @@ use smallvec::SmallVec;
 use smol_str::SmolStr;
 
 mod fare_samples;
+mod plan_stations;
 
 pub use fare_samples::FareSampleRide;
+use plan_stations::LegPlanStations;
 
 use crate::chain::{ChainJourney, ChainStay, chain_through_costs};
 use crate::cost_model::LegCostModel;
@@ -35,7 +37,7 @@ use crate::explanation::{CandidateExplanation, LegExplanation, RankedJourneyExpl
 use crate::input::{LegChainInput, LegEndpoint, LegPlanningInput, SameDayStop};
 use crate::operators::{OperatorEnd, OperatorTable};
 use crate::place_search::PlaceIndex;
-use crate::pricing::{JourneyPricer, NoPrice, PriceMode, RidePrices};
+use crate::pricing::{JourneyPricer, MINUTES_PER_DAY, NoPrice, PriceMode, RidePrices};
 use crate::ride_path::StationHopGraph;
 use crate::scoring::{
     JourneyCostInputs, ScoringWeights, journey_cost, journey_cost_parts, transfer_cost_minutes,
@@ -71,9 +73,6 @@ const FASTEST_SAVING_MINUTES: u32 = 30;
 
 /// A faster journey shows when its price is at most this share above the chosen one's.
 const FASTEST_EXTRA_PRICE_PERCENT: u32 = 25;
-
-/// Minutes in one day.
-const MINUTES_PER_DAY: u32 = 1440;
 
 /// Number of parts the departure window splits into, each searched on its own thread.
 const PARALLEL_WINDOW_SLICES: u32 = 4;
@@ -613,7 +612,7 @@ impl<P: JourneyPricer> TimetableBundleRouter<P> {
             None => own_window.as_ref().map_or(start, |window| window.end.0),
         };
         // A window of at least an hour leaves room for a departure when the stay range and the
-        // leg's own window don't meet, and the stay then costs by how far it's off.
+        // leg's own window do not meet, and the stay then costs by how far it is off.
         let mut window = start..end.max(start + 60);
         let bounded_by_own_window =
             stop.has_departure_window || matches!(input.travel_mode, LegTravelMode::Overnight(_));
@@ -688,7 +687,7 @@ impl<P: JourneyPricer> TimetableBundleRouter<P> {
     /// A search without prices runs first. It is several times faster than one with prices,
     /// and its journeys are the anchors: the cheapest of them at the traveller's weight is a
     /// journey the priced search needs to beat. That cost goes to the priced search as its
-    /// limit, so it drops every label that can't lead to a cheaper journey from the first train
+    /// limit, so it drops every label that cannot lead to a cheaper journey from the first train
     /// on, and turns into a deadline for the search backwards from the arrival place. The
     /// anchors then join the journeys of the priced search, so the plan never loses one of
     /// them. See Delling, Dibbelt and Pajor, "Fast and Exact Public Transit Routing with
@@ -1020,7 +1019,7 @@ impl<P: JourneyPricer> TimetableBundleRouter<P> {
         })
     }
 
-    /// Adds the traveller's pick to a search that doesn't have it. The pick can come from a
+    /// Adds the traveller's pick to a search that does not have it. The pick can come from a
     /// search at another weight, such as the cheaper journey of the extras, which the search at
     /// the traveller's weight drops when it ties with another journey or loses to it on cost.
     /// The pick is then among the journeys of the search at another weight, and costed at the
@@ -1677,41 +1676,6 @@ impl<P: JourneyPricer> TimetableBundleRouter<P> {
     }
 }
 
-/// The station table of a leg plan while it is being filled.
-#[derive(Default)]
-struct LegPlanStations {
-    /// Bundle stations in table order.
-    bundle_stations: SmallVec<[BundleStationIndex; 8]>,
-    /// The table itself.
-    table: SmallVec<[LegPlanStation; 8]>,
-}
-
-impl LegPlanStations {
-    /// Returns the table index of a bundle station, adding it on first use. Returns `None` once
-    /// the table is full.
-    fn index_of(
-        &mut self,
-        bundle: &LoadedTimetableBundle,
-        station: BundleStationIndex,
-    ) -> Option<LegPlanStationIndex> {
-        if let Some(position) = self
-            .bundle_stations
-            .iter()
-            .position(|&known| known == station)
-        {
-            return Some(LegPlanStationIndex(u8::try_from(position).ok()?));
-        }
-        let index = LegPlanStationIndex(u8::try_from(self.table.len()).ok()?);
-        self.bundle_stations.push(station);
-        self.table.push(LegPlanStation {
-            name: bundle.station_name(station).into(),
-            coordinates: bundle.station_coordinates(station),
-            time_zone: bundle.station_time_zone(station).into(),
-        });
-        Some(index)
-    }
-}
-
 /// How a search runs: with which prices, and with which limit on the time of the journeys.
 #[derive(Debug, Clone, Copy)]
 struct SearchOptions {
@@ -1765,7 +1729,7 @@ impl SearchBounds {
     /// than the chosen one. The leg plan shows such a journey only when it takes at most
     /// `CHEAPEST_EXTRA_MINUTES` longer. The chosen journey is a result of the search too, when
     /// the leg is on its own, so a journey that costs more than it does at the cheapest weight
-    /// can't be the best.
+    /// cannot be the best.
     fn for_cheaper_than(chosen: &Journey, on_its_own: bool) -> Self {
         let Some(parts) = chosen.cost_parts else {
             return Self::default();
@@ -2094,24 +2058,35 @@ fn add_price_costs(journeys: &mut [RankedJourney<'_>], weight: PriceWeight) {
 
 #[cfg(test)]
 mod tests {
+    //! Demonstrations for planning a leg on a small bundle with a fast ICE and a slow regional
+    //! train.
+
+    use std::sync::Arc;
+
     use btt_geo::TimeZoneFinder;
     use btt_model::{
         DailyTimeWindow, DurationMinutes, EuroCents, EuroRange, GeoCoordinates,
-        InterrailPassPolicy, LegTravelMode, LocalTimeOfDay, StationSearchRadius, TransferAversion,
+        InterrailPassPolicy, Journey, LegPlan, LegPlanStation, LegPlanningResult, LegTravelMode,
+        LocalTimeOfDay, PriceWeight, StationSearchRadius, TransferAversion,
     };
     use btt_timetable::{
-        BundleBuilder, BundleStationIndex, ServiceDayBitset, StationInput, TrainLabelInput,
-        TripInput, TripStopInput,
+        BundleBuilder, BundleStationIndex, LoadedTimetableBundle, ServiceDayBitset, StationInput,
+        TrainLabelInput, TripInput, TripStopInput,
     };
     use chrono::NaiveDate;
 
-    use super::*;
+    use crate::bundle_router::TimetableBundleRouter;
+    use crate::input::{LegEndpoint, LegPlanningInput};
+    use crate::pricing::{
+        JourneyPricer, NoPrice, RidePassRow, RidePassTable, RidePriceClass, RidePriceRow,
+        RidePriceTable,
+    };
 
     /// The price row of a flat price in euro cents: a constant log price.
-    fn flat_price_row(cents: EuroCents) -> crate::pricing::RidePriceRow {
+    fn flat_price_row(cents: EuroCents) -> RidePriceRow {
         #[expect(clippy::cast_possible_truncation)]
         let constant = (f64::from(cents.0) / 100.0).ln() as f32;
-        crate::pricing::RidePriceRow {
+        RidePriceRow {
             constant,
             distance: 0.0,
             curve: 0.0,
@@ -2131,16 +2106,127 @@ mod tests {
             Some(self.0)
         }
 
-        fn price_table(
-            &self,
-            classes: &[crate::pricing::RidePriceClass],
-        ) -> Option<crate::pricing::RidePriceTable> {
-            Some(crate::pricing::RidePriceTable {
+        fn price_table(&self, classes: &[RidePriceClass]) -> Option<RidePriceTable> {
+            Some(RidePriceTable {
                 rows: classes
                     .iter()
                     .map(|_| flat_price_row(self.0.median()))
                     .collect(),
                 reference_kilometres: 1.0,
+            })
+        }
+    }
+
+    /// A pricer that charges each train by its category, which tells the fast expensive train
+    /// from the slow cheap one.
+    #[derive(Clone, Copy)]
+    struct CategoryPricer {
+        /// Price of the ICE, in euro cents.
+        ice: EuroCents,
+        /// Price of the regional train, in euro cents.
+        regional: EuroCents,
+    }
+
+    impl JourneyPricer for CategoryPricer {
+        fn journey_price(&self, journey: &Journey, _: &[LegPlanStation]) -> Option<EuroRange> {
+            let cents = if journey.first_ride.train_label.category == "ICE" {
+                self.ice
+            } else {
+                self.regional
+            };
+            Some(EuroRange::new(cents, cents, cents).unwrap())
+        }
+
+        fn price_table(&self, classes: &[RidePriceClass]) -> Option<RidePriceTable> {
+            Some(RidePriceTable {
+                rows: classes
+                    .iter()
+                    .map(|class| {
+                        let cents = if class.category == "ICE" {
+                            self.ice
+                        } else {
+                            self.regional
+                        };
+                        flat_price_row(cents)
+                    })
+                    .collect(),
+                reference_kilometres: 1.0,
+            })
+        }
+    }
+
+    /// A category pricer whose pass covers the fast train for a reservation and no other, so
+    /// a pass day turns the expensive train into the cheap one.
+    #[derive(Clone, Copy)]
+    struct PassCategoryPricer {
+        /// Price of the ICE on single tickets, in euro cents.
+        ice: EuroCents,
+        /// Price of the regional train, in euro cents.
+        regional: EuroCents,
+        /// Reservation the pass charges for the ICE, in euro cents.
+        ice_reservation: EuroCents,
+    }
+
+    impl PassCategoryPricer {
+        /// Returns the cents of a journey by the category of its first train.
+        fn cents_of(&self, journey: &Journey) -> EuroCents {
+            if journey.first_ride.train_label.category == "ICE" {
+                self.ice
+            } else {
+                self.regional
+            }
+        }
+    }
+
+    impl JourneyPricer for PassCategoryPricer {
+        fn journey_price(&self, journey: &Journey, _: &[LegPlanStation]) -> Option<EuroRange> {
+            let cents = self.cents_of(journey);
+            Some(EuroRange::new(cents, cents, cents).unwrap())
+        }
+
+        fn journey_price_with_pass(
+            &self,
+            journey: &Journey,
+            _: &[LegPlanStation],
+        ) -> Option<EuroRange> {
+            let cents = if journey.first_ride.train_label.category == "ICE" {
+                self.ice_reservation
+            } else {
+                self.regional
+            };
+            Some(EuroRange::new(cents, cents, cents).unwrap())
+        }
+
+        fn price_table(&self, classes: &[RidePriceClass]) -> Option<RidePriceTable> {
+            Some(RidePriceTable {
+                rows: classes
+                    .iter()
+                    .map(|class| {
+                        let cents = if class.category == "ICE" {
+                            self.ice
+                        } else {
+                            self.regional
+                        };
+                        flat_price_row(cents)
+                    })
+                    .collect(),
+                reference_kilometres: 1.0,
+            })
+        }
+
+        fn pass_price_table(&self, classes: &[RidePriceClass]) -> Option<RidePassTable> {
+            Some(RidePassTable {
+                rows: classes
+                    .iter()
+                    .map(|class| RidePassRow {
+                        takes: class.category == "ICE",
+                        cents: if class.category == "ICE" {
+                            self.ice_reservation.0
+                        } else {
+                            0
+                        },
+                    })
+                    .collect(),
             })
         }
     }
@@ -2229,6 +2315,12 @@ mod tests {
         LoadedTimetableBundle::from_bundle(&builder.build().unwrap()).unwrap()
     }
 
+    /// A bundle where the ICE and the regional train leave and arrive together, so only their
+    /// prices tell them apart.
+    fn bundle_of_equal_times() -> LoadedTimetableBundle {
+        bundle_with_ice_arrival(530, 480)
+    }
+
     /// A bundle of five days where DB Fernverkehr runs until the second day, Eurostar runs on
     /// the last day and an agency that no rule lists runs on the first day only.
     fn bundle_with_ending_operators() -> LoadedTimetableBundle {
@@ -2273,43 +2365,11 @@ mod tests {
         LoadedTimetableBundle::from_bundle(&builder.build().unwrap()).unwrap()
     }
 
-    #[test]
-    fn operator_ends_lists_listed_operators_that_stop_before_the_bundle_does() {
-        let router = TimetableBundleRouter::from_loaded(
-            bundle_with_ending_operators(),
-            Arc::new(TimeZoneFinder::new()),
-            NoPrice,
-        );
-        let ends = router.operator_ends();
-        assert_eq!(ends.len(), 1);
-        assert_eq!(ends[0].name, "DB Fernverkehr");
-        assert_eq!(
-            ends[0].last_departure_date,
-            NaiveDate::from_ymd_opt(2026, 10, 2).unwrap()
-        );
-    }
-
-    #[test]
-    fn validity_window_is_inclusive_of_the_last_day() {
-        let router = TimetableBundleRouter::from_loaded(
-            bundle_with_ending_operators(),
-            Arc::new(TimeZoneFinder::new()),
-            NoPrice,
-        );
-        assert_eq!(
-            router.validity_window(),
-            (
-                NaiveDate::from_ymd_opt(2026, 10, 1).unwrap(),
-                NaiveDate::from_ymd_opt(2026, 10, 5).unwrap()
-            )
-        );
-    }
-
     /// The leg between the outer stations of the bundle, inside wide windows. The search
     /// radius keeps the middle station of the regional train out of the places' candidates.
     fn leg_input(price_weight: PriceWeight) -> LegPlanningInput {
         let time = |hour| LocalTimeOfDay::from_hour_and_minute(hour, 0).unwrap();
-        let endpoint = |latitude| crate::input::LegEndpoint {
+        let endpoint = |latitude| LegEndpoint {
             coordinates: GeoCoordinates::from_degrees(latitude, 8.0).unwrap(),
             station_search_radius: StationSearchRadius::new(1_000).unwrap(),
             time_window: DailyTimeWindow::from_start_and_end(time(6), time(20)),
@@ -2333,7 +2393,7 @@ mod tests {
         pricer: P,
         price_weight: PriceWeight,
         regional_departure: u16,
-    ) -> Box<btt_model::LegPlan> {
+    ) -> Box<LegPlan> {
         planned_leg_on_bundle(pricer, price_weight, bundle(regional_departure))
     }
 
@@ -2342,7 +2402,7 @@ mod tests {
         pricer: P,
         price_weight: PriceWeight,
         bundle: LoadedTimetableBundle,
-    ) -> Box<btt_model::LegPlan> {
+    ) -> Box<LegPlan> {
         let router =
             TimetableBundleRouter::from_loaded(bundle, Arc::new(TimeZoneFinder::new()), pricer);
         let LegPlanningResult::Found(plan) =
@@ -2353,35 +2413,9 @@ mod tests {
         plan
     }
 
-    #[test]
-    fn the_anchors_keep_the_journey_an_unbounded_search_ranks_first() {
-        for (ice, regional) in [(12_000, 3_500), (4_300, 3_500), (6_000, 3_500)] {
-            let pricer = CategoryPricer {
-                ice: EuroCents(ice),
-                regional: EuroCents(regional),
-            };
-            let router = TimetableBundleRouter::from_loaded(
-                bundle(480),
-                Arc::new(TimeZoneFinder::new()),
-                pricer,
-            );
-            for weight in [
-                PriceWeight::BALANCED,
-                PriceWeight::FRUGAL,
-                PriceWeight::CHEAPEST,
-            ] {
-                let input = leg_input(weight);
-                // The priced search alone, without anchors or bounds.
-                let unbounded = router.search_leg(&input, &|| false).unwrap();
-                let ranking = router.rank_journeys(&unbounded, &input);
-                let expected = ranking.journeys.first().unwrap().journey;
-                let bounded = router.search_leg_from_anchors(&input, &|| false).unwrap();
-                let ranking = router.rank_journeys(&bounded, &input);
-                assert_eq!(ranking.journeys.first().unwrap().journey, expected);
-            }
-        }
-    }
-
+    /// Applying the extras to the main plan of a leg completes the plan.
+    ///
+    /// The traveller sees the main plan before the slower searches finish.
     #[test]
     fn the_main_plan_comes_without_the_extra_searches() {
         let pricer = PassCategoryPricer {
@@ -2417,507 +2451,522 @@ mod tests {
         assert_eq!(joined.alternative_journeys, plan.alternative_journeys);
     }
 
-    /// Returns the alternative that a search at another weight found, of a kind.
-    fn alternative_of_kind(plan: &btt_model::LegPlan, kind: AlternativeKind) -> Option<&Journey> {
-        plan.alternative_journeys
-            .iter()
-            .find(|journey| journey.alternative_kind == Some(kind))
-    }
-
+    /// The validity window includes its last day.
     #[test]
-    fn the_price_reaches_the_plan_without_changing_the_ranking() {
-        let unpriced = planned_leg(NoPrice, PriceWeight::TIME_FIRST, 480);
-        let range = EuroRange::new(EuroCents(3000), EuroCents(4000), EuroCents(6000)).unwrap();
-        let priced = planned_leg(ConstantPricer(range), PriceWeight::TIME_FIRST, 480);
-        // The chosen journey is the same one, at the same cost.
-        assert_eq!(
-            unpriced.chosen_journey.first_ride.departure_time,
-            priced.chosen_journey.first_ride.departure_time
-        );
-        assert_eq!(
-            unpriced
-                .chosen_journey
-                .cost_parts
-                .as_ref()
-                .unwrap()
-                .total_cost,
-            priced
-                .chosen_journey
-                .cost_parts
-                .as_ref()
-                .unwrap()
-                .total_cost
-        );
-        assert_eq!(unpriced.chosen_journey.cost_parts.unwrap().price, None);
-        assert_eq!(priced.chosen_journey.cost_parts.unwrap().price, Some(range));
-    }
-
-    /// A pricer that charges each train by its category, which tells the fast expensive train
-    /// from the slow cheap one.
-    #[derive(Clone, Copy)]
-    struct CategoryPricer {
-        /// Price of the ICE, in euro cents.
-        ice: EuroCents,
-        /// Price of the regional train, in euro cents.
-        regional: EuroCents,
-    }
-
-    impl JourneyPricer for CategoryPricer {
-        fn journey_price(&self, journey: &Journey, _: &[LegPlanStation]) -> Option<EuroRange> {
-            let cents = if journey.first_ride.train_label.category == "ICE" {
-                self.ice
-            } else {
-                self.regional
-            };
-            Some(EuroRange::new(cents, cents, cents).unwrap())
-        }
-
-        fn price_table(
-            &self,
-            classes: &[crate::pricing::RidePriceClass],
-        ) -> Option<crate::pricing::RidePriceTable> {
-            Some(crate::pricing::RidePriceTable {
-                rows: classes
-                    .iter()
-                    .map(|class| {
-                        let cents = if class.category == "ICE" {
-                            self.ice
-                        } else {
-                            self.regional
-                        };
-                        flat_price_row(cents)
-                    })
-                    .collect(),
-                reference_kilometres: 1.0,
-            })
-        }
-    }
-
-    #[test]
-    fn a_weight_lets_a_cheap_slow_train_win() {
-        let pricer = CategoryPricer {
-            ice: EuroCents(12_000),
-            regional: EuroCents(3_500),
-        };
-        // Without a weight the fast train wins, and at three minutes per euro the cheap one
-        // saves more than the extra 35 minutes it takes.
-        let by_time = planned_leg(pricer, PriceWeight::TIME_FIRST, 480);
-        assert_eq!(
-            by_time.chosen_journey.first_ride.train_label.category,
-            "ICE"
-        );
-        let by_price = planned_leg(pricer, PriceWeight::FRUGAL, 480);
-        assert_eq!(
-            by_price.chosen_journey.first_ride.train_label.category,
-            "RE"
-        );
-        let parts = by_price.chosen_journey.cost_parts.unwrap();
-        // Three minutes per euro and 35 euro of price count 105 minutes on top of the 50 the
-        // train takes.
-        assert_eq!(parts.price_cost, 10_500);
-        assert_eq!(parts.total_cost, 155);
-    }
-
-    #[test]
-    fn prices_within_the_dead_band_decide_on_times() {
-        // The fast train is within ten percent of the cheap one, so the model cannot tell
-        // them apart and the ranking keeps the faster journey.
-        let pricer = CategoryPricer {
-            ice: EuroCents(3_700),
-            regional: EuroCents(3_500),
-        };
-        let within_band = planned_leg(pricer, PriceWeight::FRUGAL, 490);
-        assert_eq!(
-            within_band.chosen_journey.first_ride.train_label.category,
-            "ICE"
-        );
-        let parts = within_band.chosen_journey.cost_parts.unwrap();
-        // Both count as the cheapest price, 35 euro at three minutes per euro.
-        assert_eq!(parts.price_cost, 10_500);
-        assert_eq!(parts.total_cost, 130);
-    }
-
-    #[test]
-    fn the_search_drops_the_cheap_train_only_without_a_weight() {
-        let pricer = CategoryPricer {
-            ice: EuroCents(6_000),
-            regional: EuroCents(3_500),
-        };
-        // By time alone the regional train is dominated: it leaves no earlier, arrives no
-        // earlier and takes longer. At a weight its lower price keeps it in the search, and
-        // the plan shows the fast train as the alternative.
-        let ranked = |plan: &btt_model::LegPlan| {
-            plan.alternative_journeys
-                .iter()
-                .filter(|journey| journey.alternative_kind.is_none())
-                .map(|journey| journey.first_ride.train_label.category.to_string())
-                .collect::<Vec<_>>()
-        };
-        let by_time = planned_leg(pricer, PriceWeight::TIME_FIRST, 480);
-        assert_eq!(ranked(&by_time), Vec::<String>::new());
-        let by_price = planned_leg(pricer, PriceWeight::FRUGAL, 480);
-        assert_eq!(ranked(&by_price), ["ICE"]);
-    }
-
-    #[test]
-    fn the_plan_shows_a_much_cheaper_journey_at_a_low_weight() {
-        let pricer = CategoryPricer {
-            ice: EuroCents(12_000),
-            regional: EuroCents(3_500),
-        };
-        // At no weight the chosen journey is the fast expensive one, and the cheapest search
-        // finds the regional train, which saves 85 euro for 25 minutes more.
-        let plan = planned_leg(pricer, PriceWeight::TIME_FIRST, 480);
-        assert_eq!(plan.chosen_journey.first_ride.train_label.category, "ICE");
-        let cheaper = alternative_of_kind(&plan, AlternativeKind::Cheaper).unwrap();
-        assert_eq!(cheaper.first_ride.train_label.category, "RE");
-        assert!(
-            alternative_of_kind(&plan, AlternativeKind::Faster).is_none(),
-            "no weight means no faster search"
-        );
-        // The cheaper journey costs what it costs at the traveller's weight, like the others.
-        let parts = cheaper.cost_parts.unwrap();
-        assert_eq!(parts.price_cost, 0);
-    }
-
-    #[test]
-    fn no_cheaper_journey_shows_when_the_saving_is_small() {
-        let pricer = CategoryPricer {
-            ice: EuroCents(3_700),
-            regional: EuroCents(3_500),
-        };
-        // The prices lie within the noise of the model, so the cheapest search picks the same
-        // fast train and nothing cheaper shows.
-        let plan = planned_leg(pricer, PriceWeight::TIME_FIRST, 480);
-        assert!(alternative_of_kind(&plan, AlternativeKind::Cheaper).is_none());
-    }
-
-    #[test]
-    fn the_plan_shows_a_much_faster_journey_at_a_weight() {
-        let pricer = CategoryPricer {
-            ice: EuroCents(4_300),
-            regional: EuroCents(3_500),
-        };
-        // At the cheapest weight the chosen journey is the regional train, and the search
-        // without a weight finds an ICE that saves 35 minutes for 8 euro more.
-        let plan = planned_leg_on_bundle(
-            pricer,
-            PriceWeight::CHEAPEST,
-            bundle_with_ice_arrival(495, 480),
-        );
-        assert_eq!(plan.chosen_journey.first_ride.train_label.category, "RE");
-        let faster = alternative_of_kind(&plan, AlternativeKind::Faster).unwrap();
-        assert_eq!(faster.first_ride.train_label.category, "ICE");
-        assert!(
-            alternative_of_kind(&plan, AlternativeKind::Cheaper).is_none(),
-            "the cheapest weight needs no cheaper search"
-        );
-    }
-
-    #[test]
-    fn no_faster_journey_shows_when_it_costs_too_much_more() {
-        let pricer = CategoryPricer {
-            ice: EuroCents(6_000),
-            regional: EuroCents(3_500),
-        };
-        // The ICE saves the 35 minutes but costs 71 percent more than the regional train,
-        // which is more than the bound on the faster journey.
-        let plan = planned_leg_on_bundle(
-            pricer,
-            PriceWeight::CHEAPEST,
-            bundle_with_ice_arrival(495, 480),
-        );
-        assert!(alternative_of_kind(&plan, AlternativeKind::Faster).is_none());
-    }
-
-    /// A bundle where the ICE and the regional train leave and arrive together, so only their
-    /// prices tell them apart.
-    fn bundle_of_equal_times() -> LoadedTimetableBundle {
-        bundle_with_ice_arrival(530, 480)
-    }
-
-    #[test]
-    fn a_cheaper_journey_with_the_same_times_becomes_the_chosen_one() {
-        let pricer = CategoryPricer {
-            ice: EuroCents(12_000),
-            regional: EuroCents(3_500),
-        };
-        // Without a weight the two trains tie, and the search keeps one of them. The extras
-        // find the cheaper one with the same times, which then is the chosen journey, and the
-        // other is an alternative.
-        let plan = planned_leg_on_bundle(pricer, PriceWeight::TIME_FIRST, bundle_of_equal_times());
-        assert_eq!(plan.chosen_journey.first_ride.train_label.category, "RE");
-        assert!(
-            plan.alternative_journeys
-                .iter()
-                .any(|journey| journey.first_ride.train_label.category == "ICE")
-        );
-    }
-
-    #[test]
-    fn the_travellers_pick_stays_when_a_cheaper_journey_has_the_same_times() {
-        let pricer = CategoryPricer {
-            ice: EuroCents(12_000),
-            regional: EuroCents(3_500),
-        };
+    fn validity_window_is_inclusive_of_the_last_day() {
         let router = TimetableBundleRouter::from_loaded(
-            bundle_of_equal_times(),
+            bundle_with_ending_operators(),
             Arc::new(TimeZoneFinder::new()),
-            pricer,
+            NoPrice,
         );
-        let mut input = leg_input(PriceWeight::TIME_FIRST);
-        let LegPlanningResult::Found(plan) = router.plan_leg_with_extras(&input, || false) else {
-            panic!("the leg has a journey");
-        };
-        // The traveller picks the expensive train, whichever one the plan had.
-        let ice = std::iter::once(&plan.chosen_journey)
-            .chain(&plan.alternative_journeys)
-            .find(|journey| journey.first_ride.train_label.category == "ICE")
-            .unwrap();
-        input.chosen_journey = Some(JourneyChoice::of_journey(ice));
-        let LegPlanningResult::Found(picked) = router.plan_leg_with_extras(&input, || false) else {
-            panic!("the leg has a journey");
-        };
-        assert!(picked.follows_traveller_choice);
-        assert_eq!(picked.chosen_journey.first_ride.train_label.category, "ICE");
+        assert_eq!(
+            router.validity_window(),
+            (
+                NaiveDate::from_ymd_opt(2026, 10, 1).unwrap(),
+                NaiveDate::from_ymd_opt(2026, 10, 5).unwrap()
+            )
+        );
     }
 
+    /// A listed operator that stops before the bundle ends is reported with its last day.
+    ///
+    /// The second operator runs until the last day, and no rule lists the third agency.
     #[test]
-    fn a_pick_that_only_another_weight_finds_is_still_found() {
-        let pricer = CategoryPricer {
-            ice: EuroCents(12_000),
-            regional: EuroCents(3_500),
-        };
+    fn operator_ends_lists_listed_operators_that_stop_before_the_bundle_does() {
         let router = TimetableBundleRouter::from_loaded(
-            bundle_of_equal_times(),
+            bundle_with_ending_operators(),
             Arc::new(TimeZoneFinder::new()),
-            pricer,
+            NoPrice,
         );
-        let input = leg_input(PriceWeight::TIME_FIRST);
-        // One of the two tied trains is not among the journeys of the search without a weight.
-        // Picking either of them must work, so the one the search drops comes from another
-        // weight.
-        for category in ["ICE", "RE"] {
-            let LegPlanningResult::Found(plan) = router.plan_leg_with_extras(&input, || false)
-            else {
-                panic!("the leg has a journey");
-            };
-            let wanted = std::iter::once(&plan.chosen_journey)
-                .chain(&plan.alternative_journeys)
-                .find(|journey| journey.first_ride.train_label.category == category)
-                .unwrap();
-            let mut picking = input.clone();
-            picking.chosen_journey = Some(JourneyChoice::of_journey(wanted));
-            let LegPlanningResult::Found(picked) = router.plan_leg(&picking, || false) else {
-                panic!("the leg has a journey");
-            };
-            assert!(picked.follows_traveller_choice, "{category} was picked");
+        let ends = router.operator_ends();
+        assert_eq!(ends.len(), 1);
+        assert_eq!(ends[0].name, "DB Fernverkehr");
+        assert_eq!(
+            ends[0].last_departure_date,
+            NaiveDate::from_ymd_opt(2026, 10, 2).unwrap()
+        );
+    }
+
+    /// Prices in the ranking of journeys.
+    mod price_weights {
+        use btt_model::{EuroCents, EuroRange, LegPlan, PriceWeight};
+
+        use crate::pricing::NoPrice;
+
+        use super::{CategoryPricer, ConstantPricer, planned_leg};
+
+        /// At a price weight of zero, prices reach the plan and the ranking stays the same.
+        #[test]
+        fn the_price_reaches_the_plan_without_changing_the_ranking() {
+            let unpriced = planned_leg(NoPrice, PriceWeight::TIME_FIRST, 480);
+            let range = EuroRange::new(EuroCents(3000), EuroCents(4000), EuroCents(6000)).unwrap();
+            let priced = planned_leg(ConstantPricer(range), PriceWeight::TIME_FIRST, 480);
+            // The chosen journey is the same one, at the same cost.
             assert_eq!(
-                picked.chosen_journey.first_ride.train_label.category,
-                category
+                unpriced.chosen_journey.first_ride.departure_time,
+                priced.chosen_journey.first_ride.departure_time
+            );
+            assert_eq!(
+                unpriced
+                    .chosen_journey
+                    .cost_parts
+                    .as_ref()
+                    .unwrap()
+                    .total_cost,
+                priced
+                    .chosen_journey
+                    .cost_parts
+                    .as_ref()
+                    .unwrap()
+                    .total_cost
+            );
+            assert_eq!(unpriced.chosen_journey.cost_parts.unwrap().price, None);
+            assert_eq!(priced.chosen_journey.cost_parts.unwrap().price, Some(range));
+        }
+
+        /// A price weight lets a cheap slow train win.
+        #[test]
+        fn a_weight_lets_a_cheap_slow_train_win() {
+            let pricer = CategoryPricer {
+                ice: EuroCents(12_000),
+                regional: EuroCents(3_500),
+            };
+            // Without a weight the fast train wins, and at three minutes per euro the cheap one
+            // saves more than the extra 35 minutes it takes.
+            let by_time = planned_leg(pricer, PriceWeight::TIME_FIRST, 480);
+            assert_eq!(
+                by_time.chosen_journey.first_ride.train_label.category,
+                "ICE"
+            );
+            let by_price = planned_leg(pricer, PriceWeight::FRUGAL, 480);
+            assert_eq!(
+                by_price.chosen_journey.first_ride.train_label.category,
+                "RE"
+            );
+            let parts = by_price.chosen_journey.cost_parts.unwrap();
+            // Three minutes per euro and 35 euro of price count 105 minutes on top of the 50 the
+            // train takes.
+            assert_eq!(parts.price_cost, 10_500);
+            assert_eq!(parts.total_cost, 155);
+        }
+
+        /// Prices within the noise of the price model leave the ranking to the times.
+        #[test]
+        fn prices_within_the_dead_band_decide_on_times() {
+            // The fast train is within ten percent of the cheap one, so the model cannot tell
+            // them apart and the ranking keeps the faster journey.
+            let pricer = CategoryPricer {
+                ice: EuroCents(3_700),
+                regional: EuroCents(3_500),
+            };
+            let within_band = planned_leg(pricer, PriceWeight::FRUGAL, 490);
+            assert_eq!(
+                within_band.chosen_journey.first_ride.train_label.category,
+                "ICE"
+            );
+            let parts = within_band.chosen_journey.cost_parts.unwrap();
+            // Both count as the cheapest price, 35 euro at three minutes per euro.
+            assert_eq!(parts.price_cost, 10_500);
+            assert_eq!(parts.total_cost, 130);
+        }
+
+        /// A price weight keeps a slower and cheaper journey in the search.
+        ///
+        /// By time alone, the other journey dominates it.
+        #[test]
+        fn the_search_drops_the_cheap_train_only_without_a_weight() {
+            let pricer = CategoryPricer {
+                ice: EuroCents(6_000),
+                regional: EuroCents(3_500),
+            };
+            // By time alone the regional train is dominated: it leaves no earlier, arrives no
+            // earlier and takes longer. At a weight its lower price keeps it in the search, and
+            // the plan shows the fast train as the alternative.
+            let ranked = |plan: &LegPlan| {
+                plan.alternative_journeys
+                    .iter()
+                    .filter(|journey| journey.alternative_kind.is_none())
+                    .map(|journey| journey.first_ride.train_label.category.to_string())
+                    .collect::<Vec<_>>()
+            };
+            let by_time = planned_leg(pricer, PriceWeight::TIME_FIRST, 480);
+            assert_eq!(ranked(&by_time), Vec::<String>::new());
+            let by_price = planned_leg(pricer, PriceWeight::FRUGAL, 480);
+            assert_eq!(ranked(&by_price), ["ICE"]);
+        }
+    }
+
+    /// Cheaper and faster alternatives.
+    mod alternatives {
+        use btt_model::{AlternativeKind, EuroCents, Journey, LegPlan, PriceWeight};
+
+        use super::{
+            CategoryPricer, bundle_of_equal_times, bundle_with_ice_arrival, planned_leg,
+            planned_leg_on_bundle,
+        };
+
+        /// Returns the alternative of a kind in a plan.
+        fn alternative_of_kind(plan: &LegPlan, kind: AlternativeKind) -> Option<&Journey> {
+            plan.alternative_journeys
+                .iter()
+                .find(|journey| journey.alternative_kind == Some(kind))
+        }
+
+        /// At a price weight of zero, a much cheaper journey is an alternative.
+        #[test]
+        fn the_plan_shows_a_much_cheaper_journey_at_a_low_weight() {
+            let pricer = CategoryPricer {
+                ice: EuroCents(12_000),
+                regional: EuroCents(3_500),
+            };
+            // At no weight the chosen journey is the fast expensive one, and the cheapest search
+            // finds the regional train, which saves 85 euro for 25 minutes more.
+            let plan = planned_leg(pricer, PriceWeight::TIME_FIRST, 480);
+            assert_eq!(plan.chosen_journey.first_ride.train_label.category, "ICE");
+            let cheaper = alternative_of_kind(&plan, AlternativeKind::Cheaper).unwrap();
+            assert_eq!(cheaper.first_ride.train_label.category, "RE");
+            assert!(
+                alternative_of_kind(&plan, AlternativeKind::Faster).is_none(),
+                "no weight means no faster search"
+            );
+            // The cheaper journey costs what it costs at the traveller's weight, like the others.
+            let parts = cheaper.cost_parts.unwrap();
+            assert_eq!(parts.price_cost, 0);
+        }
+
+        /// A small saving gives no cheaper alternative.
+        #[test]
+        fn no_cheaper_journey_shows_when_the_saving_is_small() {
+            let pricer = CategoryPricer {
+                ice: EuroCents(3_700),
+                regional: EuroCents(3_500),
+            };
+            // The prices lie within the noise of the model, so the cheapest search picks the same
+            // fast train and nothing cheaper shows.
+            let plan = planned_leg(pricer, PriceWeight::TIME_FIRST, 480);
+            assert!(alternative_of_kind(&plan, AlternativeKind::Cheaper).is_none());
+        }
+
+        /// At the cheapest price weight, a much faster journey is an alternative.
+        #[test]
+        fn the_plan_shows_a_much_faster_journey_at_a_weight() {
+            let pricer = CategoryPricer {
+                ice: EuroCents(4_300),
+                regional: EuroCents(3_500),
+            };
+            // At the cheapest weight the chosen journey is the regional train, and the search
+            // without a weight finds an ICE that saves 35 minutes for 8 euro more.
+            let plan = planned_leg_on_bundle(
+                pricer,
+                PriceWeight::CHEAPEST,
+                bundle_with_ice_arrival(495, 480),
+            );
+            assert_eq!(plan.chosen_journey.first_ride.train_label.category, "RE");
+            let faster = alternative_of_kind(&plan, AlternativeKind::Faster).unwrap();
+            assert_eq!(faster.first_ride.train_label.category, "ICE");
+            assert!(
+                alternative_of_kind(&plan, AlternativeKind::Cheaper).is_none(),
+                "the cheapest weight needs no cheaper search"
+            );
+        }
+
+        /// A faster journey that costs much more is not an alternative.
+        #[test]
+        fn no_faster_journey_shows_when_it_costs_too_much_more() {
+            let pricer = CategoryPricer {
+                ice: EuroCents(6_000),
+                regional: EuroCents(3_500),
+            };
+            // The ICE saves the 35 minutes but costs 71 percent more than the regional train,
+            // which is more than the bound on the faster journey.
+            let plan = planned_leg_on_bundle(
+                pricer,
+                PriceWeight::CHEAPEST,
+                bundle_with_ice_arrival(495, 480),
+            );
+            assert!(alternative_of_kind(&plan, AlternativeKind::Faster).is_none());
+        }
+
+        /// Of two journeys with the same times, the cheaper one is the chosen one.
+        #[test]
+        fn a_cheaper_journey_with_the_same_times_becomes_the_chosen_one() {
+            let pricer = CategoryPricer {
+                ice: EuroCents(12_000),
+                regional: EuroCents(3_500),
+            };
+            // Without a weight the two trains tie, and the search keeps one of them. The extras
+            // find the cheaper one with the same times, which then is the chosen journey, and the
+            // other is an alternative.
+            let plan =
+                planned_leg_on_bundle(pricer, PriceWeight::TIME_FIRST, bundle_of_equal_times());
+            assert_eq!(plan.chosen_journey.first_ride.train_label.category, "RE");
+            assert!(
+                plan.alternative_journeys.iter().any(|journey| journey
+                    .first_ride
+                    .train_label
+                    .category
+                    == "ICE")
             );
         }
     }
 
-    #[test]
-    fn the_journeys_of_the_extras_index_the_station_table_of_the_plan() {
-        let pricer = PassCategoryPricer {
-            ice: EuroCents(12_000),
-            regional: EuroCents(3_500),
-            ice_reservation: EuroCents(1_000),
-        };
-        let plan = planned_leg(pricer, PriceWeight::FRUGAL, 480);
-        let journeys = std::iter::once(&plan.chosen_journey)
-            .chain(&plan.alternative_journeys)
-            .chain(plan.pass_options.iter().map(|option| &option.journey));
-        for journey in journeys {
-            for ride in journey.rides() {
-                for station in [ride.boarding_station, ride.alighting_station] {
-                    assert!(usize::from(station.0) < plan.station_table.len());
+    /// Journeys that the traveller picked.
+    mod traveller_picks {
+        use std::sync::Arc;
+
+        use btt_geo::TimeZoneFinder;
+        use btt_model::{EuroCents, JourneyChoice, LegPlanningResult, PriceWeight};
+
+        use crate::bundle_router::TimetableBundleRouter;
+
+        use super::{CategoryPricer, bundle_of_equal_times, leg_input};
+
+        /// A picked journey stays chosen when a cheaper one has the same times.
+        #[test]
+        fn the_travellers_pick_stays_when_a_cheaper_journey_has_the_same_times() {
+            let pricer = CategoryPricer {
+                ice: EuroCents(12_000),
+                regional: EuroCents(3_500),
+            };
+            let router = TimetableBundleRouter::from_loaded(
+                bundle_of_equal_times(),
+                Arc::new(TimeZoneFinder::new()),
+                pricer,
+            );
+            let mut input = leg_input(PriceWeight::TIME_FIRST);
+            let LegPlanningResult::Found(plan) = router.plan_leg_with_extras(&input, || false)
+            else {
+                panic!("the leg has a journey");
+            };
+            // The traveller picks the expensive train, whichever one the plan had.
+            let ice = std::iter::once(&plan.chosen_journey)
+                .chain(&plan.alternative_journeys)
+                .find(|journey| journey.first_ride.train_label.category == "ICE")
+                .unwrap();
+            input.chosen_journey = Some(JourneyChoice::of_journey(ice));
+            let LegPlanningResult::Found(picked) = router.plan_leg_with_extras(&input, || false)
+            else {
+                panic!("the leg has a journey");
+            };
+            assert!(picked.follows_traveller_choice);
+            assert_eq!(picked.chosen_journey.first_ride.train_label.category, "ICE");
+        }
+
+        /// A picked journey is found when only a search at another price weight finds it.
+        #[test]
+        fn a_pick_that_only_another_weight_finds_is_still_found() {
+            let pricer = CategoryPricer {
+                ice: EuroCents(12_000),
+                regional: EuroCents(3_500),
+            };
+            let router = TimetableBundleRouter::from_loaded(
+                bundle_of_equal_times(),
+                Arc::new(TimeZoneFinder::new()),
+                pricer,
+            );
+            let input = leg_input(PriceWeight::TIME_FIRST);
+            // One of the two tied trains is not among the journeys of the search without a weight.
+            // Picking either of them must work, so the one the search drops comes from another
+            // weight.
+            for category in ["ICE", "RE"] {
+                let LegPlanningResult::Found(plan) = router.plan_leg_with_extras(&input, || false)
+                else {
+                    panic!("the leg has a journey");
+                };
+                let wanted = std::iter::once(&plan.chosen_journey)
+                    .chain(&plan.alternative_journeys)
+                    .find(|journey| journey.first_ride.train_label.category == category)
+                    .unwrap();
+                let mut picking = input.clone();
+                picking.chosen_journey = Some(JourneyChoice::of_journey(wanted));
+                let LegPlanningResult::Found(picked) = router.plan_leg(&picking, || false) else {
+                    panic!("the leg has a journey");
+                };
+                assert!(picked.follows_traveller_choice, "{category} was picked");
+                assert_eq!(
+                    picked.chosen_journey.first_ride.train_label.category,
+                    category
+                );
+            }
+        }
+    }
+
+    /// Journeys on the days of a pass.
+    mod pass_days {
+        use btt_model::{EuroCents, Journey, PassDays, PriceWeight};
+        use chrono::NaiveDate;
+
+        use super::{CategoryPricer, PassCategoryPricer, planned_leg};
+
+        /// With a price weight, the plan offers the fast train as a journey on a pass day.
+        #[test]
+        fn the_plan_offers_the_fast_train_as_a_pass_day() {
+            let pricer = PassCategoryPricer {
+                ice: EuroCents(12_000),
+                regional: EuroCents(3_500),
+                ice_reservation: EuroCents(1_000),
+            };
+            // On single tickets the cheap regional train wins the ranking, but the pass takes the
+            // ICE for its reservation, so the plan holds a pass option with the fast train.
+            let by_price = planned_leg(pricer, PriceWeight::FRUGAL, 480);
+            assert_eq!(
+                by_price.chosen_journey.first_ride.train_label.category,
+                "RE"
+            );
+            let [option] = &by_price.pass_options[..] else {
+                panic!("the leg has one pass option per number of days");
+            };
+            assert_eq!(option.journey.first_ride.train_label.category, "ICE");
+            assert_eq!(option.days, PassDays::new(1).unwrap());
+            assert_eq!(option.price_cents, EuroCents(1_000));
+            assert_eq!(
+                option.first_date,
+                NaiveDate::from_ymd_opt(2026, 10, 1).unwrap()
+            );
+            // The option costs the fast train's 25 minutes, not the fare.
+            assert_eq!(option.cost_minutes, 25);
+            // Its journey shows the reservation as its price, weighted at three minutes per euro.
+            let parts = option.journey.cost_parts.as_ref().unwrap();
+            assert_eq!(parts.price.unwrap().median(), EuroCents(1_000));
+            assert_eq!(parts.total_cost, 25 + 30);
+        }
+
+        /// Every journey of a plan indexes the station table of the plan.
+        ///
+        /// This includes the journeys that the extra searches add.
+        #[test]
+        fn the_journeys_of_the_extras_index_the_station_table_of_the_plan() {
+            let pricer = PassCategoryPricer {
+                ice: EuroCents(12_000),
+                regional: EuroCents(3_500),
+                ice_reservation: EuroCents(1_000),
+            };
+            let plan = planned_leg(pricer, PriceWeight::FRUGAL, 480);
+            let journeys = std::iter::once(&plan.chosen_journey)
+                .chain(&plan.alternative_journeys)
+                .chain(plan.pass_options.iter().map(|option| &option.journey));
+            for journey in journeys {
+                for ride in journey.rides() {
+                    for station in [ride.boarding_station, ride.alighting_station] {
+                        assert!(usize::from(station.0) < plan.station_table.len());
+                    }
+                }
+            }
+            // The pass journey boards where the chosen journey does, and the table names it so.
+            let option = &plan.pass_options[0];
+            let name = |journey: &Journey| {
+                plan.station_table[usize::from(journey.first_ride.boarding_station.0)]
+                    .name
+                    .clone()
+            };
+            assert_eq!(name(&option.journey), name(&plan.chosen_journey));
+        }
+
+        /// Without a price weight, a plan has no pass option.
+        #[test]
+        fn without_a_weight_no_leg_is_searched_on_pass_days() {
+            let pricer = PassCategoryPricer {
+                ice: EuroCents(12_000),
+                regional: EuroCents(3_500),
+                ice_reservation: EuroCents(1_000),
+            };
+            // Without a weight a pass saves nothing that counts, so the planner searches no pass
+            // days and offers no pass option.
+            let by_time = planned_leg(pricer, PriceWeight::TIME_FIRST, 480);
+            assert!(by_time.pass_options.is_empty());
+        }
+
+        /// A pricer without pass prices gives no pass option.
+        #[test]
+        fn no_pass_option_without_a_pass_that_takes_a_train() {
+            let pricer = CategoryPricer {
+                ice: EuroCents(12_000),
+                regional: EuroCents(3_500),
+            };
+            // The pricer offers no pass table, which means no pass covers a train of the leg.
+            let plan = planned_leg(pricer, PriceWeight::FRUGAL, 480);
+            assert!(plan.pass_options.is_empty());
+        }
+    }
+
+    /// Bounds that limit the search.
+    mod search_bounds {
+        use std::sync::Arc;
+
+        use btt_geo::TimeZoneFinder;
+        use btt_model::{EuroCents, LegPlanningResult, PriceWeight};
+
+        use crate::bundle_router::{self, TimetableBundleRouter};
+
+        use super::{CategoryPricer, bundle, leg_input};
+
+        /// The search with anchors ranks the same journey first as a search without bounds.
+        ///
+        /// The bounds from the anchors only make the search faster.
+        #[test]
+        fn the_anchors_keep_the_journey_an_unbounded_search_ranks_first() {
+            for (ice, regional) in [(12_000, 3_500), (4_300, 3_500), (6_000, 3_500)] {
+                let pricer = CategoryPricer {
+                    ice: EuroCents(ice),
+                    regional: EuroCents(regional),
+                };
+                let router = TimetableBundleRouter::from_loaded(
+                    bundle(480),
+                    Arc::new(TimeZoneFinder::new()),
+                    pricer,
+                );
+                for weight in [
+                    PriceWeight::BALANCED,
+                    PriceWeight::FRUGAL,
+                    PriceWeight::CHEAPEST,
+                ] {
+                    let input = leg_input(weight);
+                    // The priced search alone, without anchors or bounds.
+                    let unbounded = router.search_leg(&input, &|| false).unwrap();
+                    let ranking = router.rank_journeys(&unbounded, &input);
+                    let expected = ranking.journeys.first().unwrap().journey;
+                    let bounded = router.search_leg_from_anchors(&input, &|| false).unwrap();
+                    let ranking = router.rank_journeys(&bounded, &input);
+                    assert_eq!(ranking.journeys.first().unwrap().journey, expected);
                 }
             }
         }
-        // The pass journey boards where the chosen journey does, and the table names it so.
-        let option = &plan.pass_options[0];
-        let name = |journey: &Journey| {
-            plan.station_table[usize::from(journey.first_ride.boarding_station.0)]
-                .name
-                .clone()
-        };
-        assert_eq!(name(&option.journey), name(&plan.chosen_journey));
-    }
 
-    #[test]
-    fn a_duration_limit_leaves_out_the_slower_journeys() {
-        let pricer = CategoryPricer {
-            ice: EuroCents(12_000),
-            regional: EuroCents(3_500),
-        };
-        let router = TimetableBundleRouter::from_loaded(
-            bundle(480),
-            Arc::new(TimeZoneFinder::new()),
-            pricer,
-        );
-        let input = leg_input(PriceWeight::TIME_FIRST);
-        let LegPlanningResult::Found(plan) = router.plan_leg(&input, || false) else {
-            panic!("the leg has a journey");
-        };
-        let fast_minutes = plan.chosen_journey.cost_parts.unwrap().door_to_door_minutes;
-        // The regional train takes 25 minutes longer than the ICE and is much cheaper, so the
-        // search at the cheapest weight finds it unless a limit leaves it out.
-        let category = |limit| {
-            router
-                .best_journey_at(
-                    &input,
-                    PriceWeight::CHEAPEST,
-                    SearchBounds {
-                        minutes: limit,
-                        cost: None,
-                    },
-                    &|| false,
-                )
-                .map(|found| found.journey.first_ride.train_label.category)
-        };
-        assert_eq!(category(None).as_deref(), Some("RE"));
-        assert_eq!(category(Some(fast_minutes + 60)).as_deref(), Some("RE"));
-        assert_eq!(category(Some(fast_minutes + 10)).as_deref(), Some("ICE"));
-    }
-
-    /// A category pricer whose pass covers the fast train for a reservation and no other, so
-    /// a pass day turns the expensive train into the cheap one.
-    #[derive(Clone, Copy)]
-    struct PassCategoryPricer {
-        /// Price of the ICE on single tickets, in euro cents.
-        ice: EuroCents,
-        /// Price of the regional train, in euro cents.
-        regional: EuroCents,
-        /// Reservation the pass charges for the ICE, in euro cents.
-        ice_reservation: EuroCents,
-    }
-
-    impl PassCategoryPricer {
-        /// Returns the cents of a journey by the category of its first train.
-        fn cents_of(&self, journey: &Journey) -> EuroCents {
-            if journey.first_ride.train_label.category == "ICE" {
-                self.ice
-            } else {
-                self.regional
-            }
-        }
-    }
-
-    impl JourneyPricer for PassCategoryPricer {
-        fn journey_price(&self, journey: &Journey, _: &[LegPlanStation]) -> Option<EuroRange> {
-            let cents = self.cents_of(journey);
-            Some(EuroRange::new(cents, cents, cents).unwrap())
-        }
-
-        fn journey_price_with_pass(
-            &self,
-            journey: &Journey,
-            _: &[LegPlanStation],
-        ) -> Option<EuroRange> {
-            let cents = if journey.first_ride.train_label.category == "ICE" {
-                self.ice_reservation
-            } else {
-                self.regional
+        /// A duration limit leaves out the slower journeys.
+        #[test]
+        fn a_duration_limit_leaves_out_the_slower_journeys() {
+            let pricer = CategoryPricer {
+                ice: EuroCents(12_000),
+                regional: EuroCents(3_500),
             };
-            Some(EuroRange::new(cents, cents, cents).unwrap())
-        }
-
-        fn price_table(
-            &self,
-            classes: &[crate::pricing::RidePriceClass],
-        ) -> Option<crate::pricing::RidePriceTable> {
-            Some(crate::pricing::RidePriceTable {
-                rows: classes
-                    .iter()
-                    .map(|class| {
-                        let cents = if class.category == "ICE" {
-                            self.ice
-                        } else {
-                            self.regional
-                        };
-                        flat_price_row(cents)
-                    })
-                    .collect(),
-                reference_kilometres: 1.0,
-            })
-        }
-
-        fn pass_price_table(
-            &self,
-            classes: &[crate::pricing::RidePriceClass],
-        ) -> Option<crate::pricing::RidePassTable> {
-            Some(crate::pricing::RidePassTable {
-                rows: classes
-                    .iter()
-                    .map(|class| crate::pricing::RidePassRow {
-                        takes: class.category == "ICE",
-                        cents: if class.category == "ICE" {
-                            self.ice_reservation.0
-                        } else {
-                            0
+            let router = TimetableBundleRouter::from_loaded(
+                bundle(480),
+                Arc::new(TimeZoneFinder::new()),
+                pricer,
+            );
+            let input = leg_input(PriceWeight::TIME_FIRST);
+            let LegPlanningResult::Found(plan) = router.plan_leg(&input, || false) else {
+                panic!("the leg has a journey");
+            };
+            let fast_minutes = plan.chosen_journey.cost_parts.unwrap().door_to_door_minutes;
+            // The regional train takes 25 minutes longer than the ICE and is much cheaper, so the
+            // search at the cheapest weight finds it unless a limit leaves it out.
+            let category = |limit| {
+                router
+                    .best_journey_at(
+                        &input,
+                        PriceWeight::CHEAPEST,
+                        bundle_router::SearchBounds {
+                            minutes: limit,
+                            cost: None,
                         },
-                    })
-                    .collect(),
-            })
+                        &|| false,
+                    )
+                    .map(|found| found.journey.first_ride.train_label.category)
+            };
+            assert_eq!(category(None).as_deref(), Some("RE"));
+            assert_eq!(category(Some(fast_minutes + 60)).as_deref(), Some("RE"));
+            assert_eq!(category(Some(fast_minutes + 10)).as_deref(), Some("ICE"));
         }
-    }
-
-    #[test]
-    fn the_plan_offers_the_fast_train_as_a_pass_day() {
-        let pricer = PassCategoryPricer {
-            ice: EuroCents(12_000),
-            regional: EuroCents(3_500),
-            ice_reservation: EuroCents(1_000),
-        };
-        // On single tickets the cheap regional train wins the ranking, but the pass takes the
-        // ICE for its reservation, so the plan holds a pass option with the fast train.
-        let by_price = planned_leg(pricer, PriceWeight::FRUGAL, 480);
-        assert_eq!(
-            by_price.chosen_journey.first_ride.train_label.category,
-            "RE"
-        );
-        let [option] = &by_price.pass_options[..] else {
-            panic!("the leg has one pass option per number of days");
-        };
-        assert_eq!(option.journey.first_ride.train_label.category, "ICE");
-        assert_eq!(option.days, PassDays::new(1).unwrap());
-        assert_eq!(option.price_cents, EuroCents(1_000));
-        assert_eq!(
-            option.first_date,
-            NaiveDate::from_ymd_opt(2026, 10, 1).unwrap()
-        );
-        // The option costs the fast train's 25 minutes, not the fare.
-        assert_eq!(option.cost_minutes, 25);
-        // Its journey shows the reservation as its price, weighted at three minutes per euro.
-        let parts = option.journey.cost_parts.as_ref().unwrap();
-        assert_eq!(parts.price.unwrap().median(), EuroCents(1_000));
-        assert_eq!(parts.total_cost, 25 + 30);
-    }
-
-    #[test]
-    fn without_a_weight_no_leg_is_searched_on_pass_days() {
-        let pricer = PassCategoryPricer {
-            ice: EuroCents(12_000),
-            regional: EuroCents(3_500),
-            ice_reservation: EuroCents(1_000),
-        };
-        // Without a weight a pass saves nothing that counts, so the planner searches no pass
-        // days and offers no pass option.
-        let by_time = planned_leg(pricer, PriceWeight::TIME_FIRST, 480);
-        assert!(by_time.pass_options.is_empty());
-    }
-
-    #[test]
-    fn no_pass_option_without_a_pass_that_takes_a_train() {
-        let pricer = CategoryPricer {
-            ice: EuroCents(12_000),
-            regional: EuroCents(3_500),
-        };
-        // The pricer offers no pass table, which means no pass covers a train of the leg.
-        let plan = planned_leg(pricer, PriceWeight::FRUGAL, 480);
-        assert!(plan.pass_options.is_empty());
     }
 }

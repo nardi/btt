@@ -11,8 +11,10 @@ use std::time::Duration;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 
+use crate::error::QuoteError;
+use crate::limiter::RequestLimiter;
 use crate::site::{USER_AGENT, check_status};
-use crate::{QuoteError, QuoteStore, RequestLimiter};
+use crate::store::QuoteStore;
 
 /// The address of the daily reference rates.
 const DAILY_RATES_URL: &str = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml";
@@ -28,61 +30,6 @@ const STALE_RATES_LIFETIME: Duration = Duration::from_hours(24 * 30);
 
 /// How long fetches stop after one fails.
 const FAILURE_PAUSE: Duration = Duration::from_mins(15);
-
-/// The reference rates of one day.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ReferenceRates {
-    /// The day of the rates, as `YYYY-MM-DD`.
-    pub date: String,
-    /// Units of each currency that one euro buys, by ISO code.
-    pub per_euro: BTreeMap<String, f64>,
-}
-
-impl ReferenceRates {
-    /// Returns euro for one unit of a currency, or `None` for a currency without a rate.
-    pub fn euro_per(&self, currency: &str) -> Option<f64> {
-        if currency == "EUR" {
-            return Some(1.0);
-        }
-        self.per_euro
-            .get(currency)
-            .filter(|rate| **rate > 0.0)
-            .map(|rate| 1.0 / rate)
-    }
-}
-
-/// Reads the rates from the daily file, whose entries look like
-/// `<Cube currency='CHF' rate='0.9309'/>` inside `<Cube time='2026-10-07'>`.
-///
-/// # Errors
-///
-/// Returns an error when the file has no date or no rates.
-pub fn parse_rates(xml: &str) -> Result<ReferenceRates, QuoteError> {
-    let attribute = |element: &str, name: &str| {
-        let start = element.find(&format!("{name}='"))? + name.len() + 2;
-        let length = element[start..].find('\'')?;
-        Some(element[start..start + length].to_owned())
-    };
-    let mut date = None;
-    let mut per_euro = BTreeMap::new();
-    for element in xml.split("<Cube").skip(1) {
-        if let Some(time) = attribute(element, "time") {
-            date = Some(time);
-        }
-        if let (Some(currency), Some(rate)) = (
-            attribute(element, "currency"),
-            attribute(element, "rate").and_then(|rate| rate.parse::<f64>().ok()),
-        ) {
-            per_euro.insert(currency, rate);
-        }
-    }
-    match date {
-        Some(date) if !per_euro.is_empty() => Ok(ReferenceRates { date, per_euro }),
-        _ => Err(QuoteError::Unexpected(
-            "no rates in the ECB file".to_owned(),
-        )),
-    }
-}
 
 /// Fetches the reference rates at most once a day and keeps them in a store.
 pub struct ExchangeRateService {
@@ -148,22 +95,110 @@ impl ExchangeRateService {
     }
 }
 
+/// The reference rates of one day.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReferenceRates {
+    /// The day of the rates, as `YYYY-MM-DD`.
+    pub date: String,
+    /// Units of each currency that one euro buys, by ISO code.
+    pub per_euro: BTreeMap<String, f64>,
+}
+
+impl ReferenceRates {
+    /// Returns euro for one unit of a currency, or `None` for a currency without a rate.
+    pub fn euro_per(&self, currency: &str) -> Option<f64> {
+        if currency == "EUR" {
+            return Some(1.0);
+        }
+        self.per_euro
+            .get(currency)
+            .filter(|rate| **rate > 0.0)
+            .map(|rate| 1.0 / rate)
+    }
+}
+
+/// Reads the rates from the daily file, whose entries look like
+/// `<Cube currency='CHF' rate='0.9309'/>` inside `<Cube time='2026-10-07'>`.
+///
+/// # Errors
+///
+/// Returns an error when the file has no date or no rates.
+pub(crate) fn parse_rates(xml: &str) -> Result<ReferenceRates, QuoteError> {
+    let attribute = |element: &str, name: &str| {
+        let start = element.find(&format!("{name}='"))? + name.len() + 2;
+        let length = element[start..].find('\'')?;
+        Some(element[start..start + length].to_owned())
+    };
+    let mut date = None;
+    let mut per_euro = BTreeMap::new();
+    for element in xml.split("<Cube").skip(1) {
+        if let Some(time) = attribute(element, "time") {
+            date = Some(time);
+        }
+        if let (Some(currency), Some(rate)) = (
+            attribute(element, "currency"),
+            attribute(element, "rate").and_then(|rate| rate.parse::<f64>().ok()),
+        ) {
+            per_euro.insert(currency, rate);
+        }
+    }
+    match date {
+        Some(date) if !per_euro.is_empty() => Ok(ReferenceRates { date, per_euro }),
+        _ => Err(QuoteError::Unexpected(
+            "no rates in the ECB file".to_owned(),
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::*;
+    //! Demonstrations for `ExchangeRateService` and the `ReferenceRates` it returns.
 
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use crate::ecb::{ExchangeRateService, ReferenceRates, parse_rates};
+    use crate::store::QuoteStore;
+
+    /// A trimmed daily file of the ECB.
+    const DAILY_FILE: &str = "<gesmes:Envelope><Cube><Cube time='2026-10-07'>\
+                              <Cube currency='CHF' rate='0.9309'/>\
+                              <Cube currency='HUF' rate='366.75'/></Cube></Cube></gesmes:Envelope>";
+
+    /// A store that only holds rates that are two days old.
+    struct TwoDayOldRates(ReferenceRates);
+
+    impl QuoteStore for TwoDayOldRates {
+        fn load(&self, _key: &str, max_age: Duration) -> Option<String> {
+            (max_age > Duration::from_hours(48)).then(|| serde_json::to_string(&self.0).unwrap())
+        }
+
+        fn save(&self, _key: &str, _document: &str) {}
+    }
+
+    /// The daily file gives the euro that one unit of each currency is worth.
     #[test]
     fn the_daily_file_gives_euro_per_unit() {
-        let xml = "<gesmes:Envelope><Cube><Cube time='2026-10-07'>\
-                   <Cube currency='CHF' rate='0.9309'/>\
-                   <Cube currency='HUF' rate='366.75'/></Cube></Cube></gesmes:Envelope>";
-        let rates = parse_rates(xml).unwrap();
+        let rates: ReferenceRates = parse_rates(DAILY_FILE).unwrap();
         assert_eq!(rates.date, "2026-10-07");
         assert!((rates.euro_per("CHF").unwrap() - 1.0742).abs() < 0.0001);
         assert_eq!(rates.euro_per("EUR"), Some(1.0));
         assert_eq!(rates.euro_per("SEK"), None);
     }
 
+    /// Old rates stand in while no newer ones can be fetched.
+    ///
+    /// Fetches are paused here, so the service sends no request.
+    #[tokio::test]
+    async fn old_rates_stand_in_when_fetches_fail() {
+        let rates = parse_rates(DAILY_FILE).unwrap();
+        let store = Arc::new(TwoDayOldRates(rates.clone()));
+        let service = ExchangeRateService::new(store).unwrap();
+        service.limiter.report_failure().await;
+        assert_eq!(service.rates().await, Some(rates));
+    }
+
+    /// A file without rates is rejected.
     #[test]
     fn a_file_without_rates_is_rejected() {
         assert!(parse_rates("<Cube time='2026-10-07'></Cube>").is_err());

@@ -7,9 +7,9 @@ use chrono::{Days, NaiveDate, TimeZone};
 use chrono_tz::Tz;
 use rustc_hash::FxHashMap;
 
-use crate::BuildError;
 use crate::config::{FeedConfig, TrainLabelField, TrainLabelRule};
 use crate::database::WorkDatabase;
+use crate::error::BuildError;
 use crate::load::ValidityWindow;
 
 /// Seconds in one day.
@@ -17,7 +17,7 @@ const SECONDS_PER_DAY: i64 = 86_400;
 
 /// A trip after UTC resolution, ready for deduplication and the bundle.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ResolvedTrip {
+pub(crate) struct ResolvedTrip {
     /// Position of the trip's feed in the configuration.
     pub feed_index: usize,
     /// Train number with leading zeros removed, which deduplication compares across feeds.
@@ -29,7 +29,7 @@ pub struct ResolvedTrip {
 
 /// A stop of a trip as the feed gives it, before UTC resolution.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct FeedTripStop {
+pub(crate) struct FeedTripStop {
     station: BundleStationIndex,
     arrival_seconds: i32,
     departure_seconds: i32,
@@ -39,7 +39,7 @@ struct FeedTripStop {
 
 /// Fields of a trip that stop times do not carry.
 #[derive(Debug)]
-struct FeedTripHeader {
+pub(crate) struct FeedTripHeader {
     service_id: String,
     trip_short_name: Option<String>,
     route_short_name: Option<String>,
@@ -62,7 +62,7 @@ struct FeedTripHeader {
 /// # Errors
 ///
 /// Returns an error when a query fails.
-pub fn resolve_trips(
+pub(crate) fn resolve_trips(
     database: &WorkDatabase,
     feeds: &[&FeedConfig],
     night_train_categories: &[String],
@@ -237,7 +237,11 @@ const SLEEPER_RAIL_ROUTE_TYPE: i32 = 105;
 
 /// Returns whether a trip runs on a train with couchettes or sleepers, by its route type or its
 /// category. Feeds disagree on both, so either one is enough.
-fn offers_berths(route_type: i32, category: &str, night_train_categories: &[String]) -> bool {
+pub(crate) fn offers_berths(
+    route_type: i32,
+    category: &str,
+    night_train_categories: &[String],
+) -> bool {
     let category = category.to_lowercase();
     route_type == SLEEPER_RAIL_ROUTE_TYPE
         || night_train_categories
@@ -247,7 +251,10 @@ fn offers_berths(route_type: i32, category: &str, night_train_categories: &[Stri
 
 /// Reads a trip's train category and number with the feed's rule. Returns the number for
 /// deduplication and the label for the bundle.
-fn train_label(rule: &TrainLabelRule, header: &FeedTripHeader) -> (String, TrainLabelInput) {
+pub(crate) fn train_label(
+    rule: &TrainLabelRule,
+    header: &FeedTripHeader,
+) -> (String, TrainLabelInput) {
     let field_text = |field: TrainLabelField| match field {
         TrainLabelField::TripShortName => header.trip_short_name.as_deref().unwrap_or(""),
         TrainLabelField::TripHeadsign => header.trip_headsign.as_deref().unwrap_or(""),
@@ -326,7 +333,7 @@ fn route_type_category(route_type: i32) -> &'static str {
 /// GTFS times count from noon minus 12 hours in local time, which is midnight except on
 /// daylight saving days. Each result counts minutes from 00:00 UTC on the UTC date of its first
 /// departure, with arrivals rounded up and departures rounded down.
-fn resolve_to_utc(
+pub(crate) fn resolve_to_utc(
     stops: &[FeedTripStop],
     service_days: ServiceDayBitset,
     time_zone: Tz,
@@ -407,192 +414,245 @@ fn resolve_to_utc(
 
 #[cfg(test)]
 mod tests {
-    use regex::Regex;
+    //! Demonstrations for reading trips and resolving them to UTC.
 
-    use super::*;
+    use crate::feed_testing::FixtureFeed;
+    use crate::resolve::{ResolvedTrip, resolve_trips};
 
-    fn stop(station: u32, arrival_seconds: i32, departure_seconds: i32) -> FeedTripStop {
-        FeedTripStop {
-            station: BundleStationIndex(station),
-            arrival_seconds,
-            departure_seconds,
-            boarding_allowed: true,
-            alighting_allowed: true,
+    /// The trips of a matched feed come with UTC times and their labels.
+    #[test]
+    fn resolves_the_trips_of_a_feed() {
+        let fixture = FixtureFeed::write("resolve");
+        let database = fixture.match_database();
+        let trips = resolve_trips(
+            &database,
+            &[fixture.feed()],
+            &fixture.config.night_train_categories,
+            fixture.window(),
+        )
+        .unwrap();
+        assert_eq!(trips.len(), 2);
+        let night_train: &ResolvedTrip = trips
+            .iter()
+            .find(|trip| trip.train_number == "421")
+            .unwrap();
+        assert!(night_train.trip.train_label.offers_berths);
+        // 20:00 in Vienna summer time is 18:00 UTC.
+        assert_eq!(night_train.trip.stops[0].departure, 18 * 60);
+        assert_eq!(night_train.trip.stops.len(), 3);
+    }
+
+    /// Local service times as UTC days and minutes.
+    mod utc_times {
+        use btt_timetable::{BundleStationIndex, ServiceDayBitset};
+        use chrono::NaiveDate;
+        use chrono_tz::Tz;
+
+        use crate::load::ValidityWindow;
+        use crate::resolve::{FeedTripStop, resolve_to_utc};
+
+        /// Returns a stop with times in seconds since the local service date.
+        fn stop(station: u32, arrival_seconds: i32, departure_seconds: i32) -> FeedTripStop {
+            FeedTripStop {
+                station: BundleStationIndex(station),
+                arrival_seconds,
+                departure_seconds,
+                boarding_allowed: true,
+                alighting_allowed: true,
+            }
+        }
+
+        /// Returns a window of 14 days from 20 October 2026.
+        fn window() -> ValidityWindow {
+            ValidityWindow {
+                start: NaiveDate::from_ymd_opt(2026, 10, 20).unwrap(),
+                days: 14,
+            }
+        }
+
+        /// Returns the service days with the given day numbers.
+        fn days(days: &[u16]) -> ServiceDayBitset {
+            let mut bitset = ServiceDayBitset::default();
+            for &day in days {
+                bitset.insert(day);
+            }
+            bitset
+        }
+
+        /// A daily trip becomes two trips across a daylight saving change.
+        #[test]
+        fn daylight_saving_change_splits_a_daily_trip() {
+            // 25 October 2026 is day 5 of the window, and Vienna leaves summer time that morning.
+            let stops = [
+                stop(0, 8 * 3600, 8 * 3600),
+                stop(1, 10 * 3600 + 30, 10 * 3600 + 30),
+            ];
+            let resolved = resolve_to_utc(&stops, days(&[4, 6]), Tz::Europe__Vienna, window());
+            assert_eq!(resolved.len(), 2);
+            let summer = resolved.iter().find(|(days, _)| days.runs_on(4)).unwrap();
+            let winter = resolved.iter().find(|(days, _)| days.runs_on(6)).unwrap();
+            assert_eq!(summer.1[0].departure, 6 * 60, "08:00 CEST is 06:00 UTC");
+            assert_eq!(winter.1[0].departure, 7 * 60, "08:00 CET is 07:00 UTC");
+            assert_eq!(
+                winter.1[1].arrival,
+                9 * 60 + 1,
+                "seconds round the arrival up"
+            );
+        }
+
+        /// A departure just after local midnight runs on the previous UTC date.
+        #[test]
+        fn early_local_departures_move_to_the_previous_utc_date() {
+            // 00:30 in Vienna on day 1 is 22:30 UTC on day 0.
+            let stops = [stop(0, 1800, 1800), stop(1, 7200, 7200)];
+            let resolved = resolve_to_utc(&stops, days(&[1]), Tz::Europe__Vienna, window());
+            let (service_days, trip_stops) = &resolved[0];
+            assert!(service_days.runs_on(0) && !service_days.runs_on(1));
+            assert_eq!(trip_stops[0].departure, 22 * 60 + 30);
+            assert_eq!(trip_stops[1].arrival, 24 * 60);
+        }
+
+        /// Rounding to minutes does not move a departure to the next UTC date.
+        #[test]
+        fn a_first_stop_just_before_midnight_stays_on_its_utc_date() {
+            // 01:59:30 in Vienna summer time is 23:59:30 UTC. Rounding the first arrival up would
+            // reach midnight and drag the departure onto the next UTC date.
+            let first_seconds = 3600 + 59 * 60 + 30;
+            let stops = [
+                stop(0, first_seconds, first_seconds),
+                stop(1, 3 * 3600, 3 * 3600),
+            ];
+            let resolved = resolve_to_utc(&stops, days(&[1]), Tz::Europe__Vienna, window());
+            let (service_days, trip_stops) = &resolved[0];
+            assert!(service_days.runs_on(0));
+            assert_eq!(trip_stops[0].departure, 23 * 60 + 59);
+            assert_eq!(trip_stops[0].arrival, trip_stops[0].departure);
         }
     }
 
-    fn window() -> ValidityWindow {
-        ValidityWindow {
-            start: NaiveDate::from_ymd_opt(2026, 10, 20).unwrap(),
-            days: 14,
+    /// Categories, numbers and berths of trains.
+    mod labels {
+        use chrono_tz::Tz;
+        use regex::Regex;
+
+        use crate::config::{TrainLabelField, TrainLabelRule};
+        use crate::resolve::{FeedTripHeader, offers_berths, train_label};
+
+        /// The number comes from the label pattern, without leading zeros.
+        #[test]
+        fn labels_read_category_and_number() {
+            let header = FeedTripHeader {
+                service_id: String::new(),
+                trip_short_name: Some("000141".into()),
+                route_short_name: Some("ICE".into()),
+                route_type: 101,
+                agency_name: "DB Fernverkehr AG".into(),
+                time_zone: Tz::Europe__Berlin,
+                trip_headsign: None,
+                route_desc: None,
+                route_long_name: None,
+                route_id: String::new(),
+                first_stop_id: None,
+            };
+            let rule = TrainLabelRule {
+                field: TrainLabelField::TripShortName,
+                fallback_field: None,
+                number_is_line: false,
+                pattern: Regex::new(r"^0*(?<number>\d+)$").unwrap(),
+                category_field: TrainLabelField::RouteShortName,
+                category_pattern: None,
+            };
+            let (number, label) = train_label(&rule, &header);
+            assert_eq!(number, "141");
+            assert_eq!(
+                (label.category.as_str(), label.number.as_str()),
+                ("ICE", "141")
+            );
         }
-    }
 
-    fn days(days: &[u16]) -> ServiceDayBitset {
-        let mut bitset = ServiceDayBitset::default();
-        for &day in days {
-            bitset.insert(day);
+        /// The category can be part of the ID of the first stop.
+        #[test]
+        fn labels_read_the_category_out_of_the_first_stop() {
+            // SNCF puts the train number in the headsign and the product in its stop point IDs.
+            let header = FeedTripHeader {
+                service_id: String::new(),
+                trip_short_name: None,
+                route_short_name: Some("K82".into()),
+                route_type: 2,
+                agency_name: "SNCF VOYAGEURS".into(),
+                time_zone: Tz::Europe__Paris,
+                trip_headsign: Some("6201".into()),
+                route_desc: None,
+                route_long_name: None,
+                route_id: String::new(),
+                first_stop_id: Some("StopPoint:OCETGV INOUI-87686006".into()),
+            };
+            let rule = TrainLabelRule {
+                field: TrainLabelField::TripHeadsign,
+                fallback_field: None,
+                number_is_line: false,
+                pattern: Regex::new(r"^(?<number>\d+)$").unwrap(),
+                category_field: TrainLabelField::FirstStopId,
+                category_pattern: Some(Regex::new(r"^StopPoint:OCE(?<category>.+)-\d+$").unwrap()),
+            };
+            let (number, label) = train_label(&rule, &header);
+            assert_eq!(number, "6201");
+            assert_eq!(label.category, "TGV INOUI");
         }
-        bitset
-    }
 
-    #[test]
-    fn daylight_saving_change_splits_a_daily_trip() {
-        // 25 October 2026 is day 5 of the window, and Vienna leaves summer time that morning.
-        let stops = [
-            stop(0, 8 * 3600, 8 * 3600),
-            stop(1, 10 * 3600 + 30, 10 * 3600 + 30),
-        ];
-        let resolved = resolve_to_utc(&stops, days(&[4, 6]), Tz::Europe__Vienna, window());
-        assert_eq!(resolved.len(), 2);
-        let summer = resolved.iter().find(|(days, _)| days.runs_on(4)).unwrap();
-        let winter = resolved.iter().find(|(days, _)| days.runs_on(6)).unwrap();
-        assert_eq!(summer.1[0].departure, 6 * 60, "08:00 CEST is 06:00 UTC");
-        assert_eq!(winter.1[0].departure, 7 * 60, "08:00 CET is 07:00 UTC");
-        assert_eq!(
-            winter.1[1].arrival,
-            9 * 60 + 1,
-            "seconds round the arrival up"
-        );
-    }
+        /// A second field gives the label when the first one does not match.
+        #[test]
+        fn labels_fall_back_to_the_short_name_without_a_long_name() {
+            // MÁV fills the long name of long-distance trains and the short name of suburban lines.
+            let header = |long: &str, short: &str| FeedTripHeader {
+                service_id: String::new(),
+                trip_short_name: None,
+                route_short_name: Some(short.into()),
+                route_type: 2,
+                agency_name: "MÁV".into(),
+                time_zone: Tz::Europe__Budapest,
+                trip_headsign: None,
+                route_desc: None,
+                route_long_name: Some(long.into()),
+                route_id: String::new(),
+                first_stop_id: None,
+            };
+            let rule = TrainLabelRule {
+                field: TrainLabelField::RouteLongName,
+                fallback_field: Some(TrainLabelField::RouteShortName),
+                number_is_line: false,
+                pattern: Regex::new(r"^(?:(?<category>\p{L}+)\s*)?(?<number>\d+)\b").unwrap(),
+                category_field: TrainLabelField::RouteShortName,
+                category_pattern: None,
+            };
+            let (number, label) = train_label(&rule, &header("IC 935 SAVARIA", ""));
+            assert_eq!(
+                (
+                    number.as_str(),
+                    label.category.as_str(),
+                    label.number.as_str()
+                ),
+                ("935", "IC", "935")
+            );
+            let (number, label) = train_label(&rule, &header("", "S70"));
+            assert_eq!(
+                (
+                    number.as_str(),
+                    label.category.as_str(),
+                    label.number.as_str()
+                ),
+                ("70", "S", "70")
+            );
+        }
 
-    #[test]
-    fn early_local_departures_move_to_the_previous_utc_date() {
-        // 00:30 in Vienna on day 1 is 22:30 UTC on day 0.
-        let stops = [stop(0, 1800, 1800), stop(1, 7200, 7200)];
-        let resolved = resolve_to_utc(&stops, days(&[1]), Tz::Europe__Vienna, window());
-        let (service_days, trip_stops) = &resolved[0];
-        assert!(service_days.runs_on(0) && !service_days.runs_on(1));
-        assert_eq!(trip_stops[0].departure, 22 * 60 + 30);
-        assert_eq!(trip_stops[1].arrival, 24 * 60);
-    }
-
-    #[test]
-    fn a_first_stop_just_before_midnight_stays_on_its_utc_date() {
-        // 01:59:30 in Vienna summer time is 23:59:30 UTC. Rounding the first arrival up would
-        // reach midnight and drag the departure onto the next UTC date.
-        let first_seconds = 3600 + 59 * 60 + 30;
-        let stops = [
-            stop(0, first_seconds, first_seconds),
-            stop(1, 3 * 3600, 3 * 3600),
-        ];
-        let resolved = resolve_to_utc(&stops, days(&[1]), Tz::Europe__Vienna, window());
-        let (service_days, trip_stops) = &resolved[0];
-        assert!(service_days.runs_on(0));
-        assert_eq!(trip_stops[0].departure, 23 * 60 + 59);
-        assert_eq!(trip_stops[0].arrival, trip_stops[0].departure);
-    }
-
-    #[test]
-    fn labels_read_category_and_number() {
-        let header = FeedTripHeader {
-            service_id: String::new(),
-            trip_short_name: Some("000141".into()),
-            route_short_name: Some("ICE".into()),
-            route_type: 101,
-            agency_name: "DB Fernverkehr AG".into(),
-            time_zone: Tz::Europe__Berlin,
-            trip_headsign: None,
-            route_desc: None,
-            route_long_name: None,
-            route_id: String::new(),
-            first_stop_id: None,
-        };
-        let rule = TrainLabelRule {
-            field: TrainLabelField::TripShortName,
-            fallback_field: None,
-            number_is_line: false,
-            pattern: Regex::new(r"^0*(?<number>\d+)$").unwrap(),
-            category_field: TrainLabelField::RouteShortName,
-            category_pattern: None,
-        };
-        let (number, label) = train_label(&rule, &header);
-        assert_eq!(number, "141");
-        assert_eq!(
-            (label.category.as_str(), label.number.as_str()),
-            ("ICE", "141")
-        );
-    }
-
-    #[test]
-    fn labels_read_the_category_out_of_the_first_stop() {
-        // SNCF puts the train number in the headsign and the product in its stop point IDs.
-        let header = FeedTripHeader {
-            service_id: String::new(),
-            trip_short_name: None,
-            route_short_name: Some("K82".into()),
-            route_type: 2,
-            agency_name: "SNCF VOYAGEURS".into(),
-            time_zone: Tz::Europe__Paris,
-            trip_headsign: Some("6201".into()),
-            route_desc: None,
-            route_long_name: None,
-            route_id: String::new(),
-            first_stop_id: Some("StopPoint:OCETGV INOUI-87686006".into()),
-        };
-        let rule = TrainLabelRule {
-            field: TrainLabelField::TripHeadsign,
-            fallback_field: None,
-            number_is_line: false,
-            pattern: Regex::new(r"^(?<number>\d+)$").unwrap(),
-            category_field: TrainLabelField::FirstStopId,
-            category_pattern: Some(Regex::new(r"^StopPoint:OCE(?<category>.+)-\d+$").unwrap()),
-        };
-        let (number, label) = train_label(&rule, &header);
-        assert_eq!(number, "6201");
-        assert_eq!(label.category, "TGV INOUI");
-    }
-
-    #[test]
-    fn berths_follow_the_route_type_or_the_category() {
-        let night_categories = ["NJ".to_owned(), "INTERCITÉS de nuit".to_owned()];
-        assert!(offers_berths(105, "D", &night_categories));
-        assert!(offers_berths(2, "nj", &night_categories));
-        assert!(offers_berths(2, "Intercités de nuit", &night_categories));
-        assert!(!offers_berths(102, "IC", &night_categories));
-    }
-
-    #[test]
-    fn labels_fall_back_to_the_short_name_without_a_long_name() {
-        // MÁV fills the long name of long-distance trains and the short name of suburban lines.
-        let header = |long: &str, short: &str| FeedTripHeader {
-            service_id: String::new(),
-            trip_short_name: None,
-            route_short_name: Some(short.into()),
-            route_type: 2,
-            agency_name: "MÁV".into(),
-            time_zone: Tz::Europe__Budapest,
-            trip_headsign: None,
-            route_desc: None,
-            route_long_name: Some(long.into()),
-            route_id: String::new(),
-            first_stop_id: None,
-        };
-        let rule = TrainLabelRule {
-            field: TrainLabelField::RouteLongName,
-            fallback_field: Some(TrainLabelField::RouteShortName),
-            number_is_line: false,
-            pattern: Regex::new(r"^(?:(?<category>\p{L}+)\s*)?(?<number>\d+)\b").unwrap(),
-            category_field: TrainLabelField::RouteShortName,
-            category_pattern: None,
-        };
-        let (number, label) = train_label(&rule, &header("IC 935 SAVARIA", ""));
-        assert_eq!(
-            (
-                number.as_str(),
-                label.category.as_str(),
-                label.number.as_str()
-            ),
-            ("935", "IC", "935")
-        );
-        let (number, label) = train_label(&rule, &header("", "S70"));
-        assert_eq!(
-            (
-                number.as_str(),
-                label.category.as_str(),
-                label.number.as_str()
-            ),
-            ("70", "S", "70")
-        );
+        /// The route type or a configured category says that a train has berths.
+        #[test]
+        fn berths_follow_the_route_type_or_the_category() {
+            let night_categories = ["NJ".to_owned(), "INTERCITÉS de nuit".to_owned()];
+            assert!(offers_berths(105, "D", &night_categories));
+            assert!(offers_berths(2, "nj", &night_categories));
+            assert!(offers_berths(2, "Intercités de nuit", &night_categories));
+            assert!(!offers_berths(102, "IC", &night_categories));
+        }
     }
 }

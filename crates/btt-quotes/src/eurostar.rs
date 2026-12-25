@@ -7,7 +7,7 @@
 use reqwest::Client;
 use serde_json::{Value, json};
 
-use crate::QuoteError;
+use crate::error::QuoteError;
 use crate::site::{ConnectionSearch, ConnectionSource, SiteConnection, check_status, lowest};
 
 /// The address of the gateway.
@@ -29,7 +29,7 @@ pub fn search_link(origin: &str, destination: &str, date: chrono::NaiveDate) -> 
 }
 
 /// Builds the search that the site's page sends.
-pub fn request(search: &ConnectionSearch) -> Value {
+pub(crate) fn request(search: &ConnectionSearch) -> Value {
     json!({
         "operationName": "NewBookingSearch",
         "query": SEARCH_QUERY,
@@ -69,7 +69,7 @@ pub fn request(search: &ConnectionSearch) -> Value {
 /// # Errors
 ///
 /// Returns an error when the answer has no list of journeys.
-pub fn parse_connections(response: &Value) -> Result<Vec<SiteConnection>, QuoteError> {
+pub(crate) fn parse_connections(response: &Value) -> Result<Vec<SiteConnection>, QuoteError> {
     let journeys = response
         .pointer("/data/journeySearch/outbound/journeys")
         .and_then(Value::as_array)
@@ -140,10 +140,16 @@ impl ConnectionSource for Eurostar {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    //! Demonstrations for `Eurostar`, on answers in the shape that the site sends.
 
-    #[test]
-    fn journeys_take_the_lowest_fare_with_seats_of_each_class() {
+    use serde_json::json;
+
+    use crate::eurostar::{Eurostar, parse_connections, request, search_link};
+    use crate::site_testing::{answer_from_store, planned_search};
+
+    /// A journey takes the lowest fare of each class among the fares with seats.
+    #[tokio::test]
+    async fn journeys_take_the_lowest_fare_with_seats_of_each_class() {
         let fare = |class: &str, price: f64, seats: u64| {
             json!({ "classOfService": { "code": class }, "seats": seats,
                     "prices": { "displayPrice": price },
@@ -158,5 +164,29 @@ mod tests {
         assert_eq!(connections[0].trains, ["Eurostar 9080"]);
         assert_eq!(connections[0].second_class_price, Some(151.0));
         assert_eq!(connections[0].first_class_price, Some(165.0));
+        // A service for Eurostar answers the same search from its store.
+        let search = planned_search("7015400", "8727100", "2026-11-20T06:01", 1);
+        let kept = answer_from_store(Eurostar, &search, &connections).await;
+        assert_eq!(kept, connections);
+    }
+
+    /// The search asks for one adult on the day of the departure.
+    #[test]
+    fn the_search_asks_for_the_day_of_the_departure() {
+        let sent = request(&planned_search("7015400", "8727100", "2026-11-20T06:01", 1));
+        assert_eq!(sent["variables"]["origin"], "7015400");
+        assert_eq!(sent["variables"]["outbound"], "2026-11-20");
+        assert_eq!(sent["variables"]["adult"], 1);
+    }
+
+    /// A link to the site runs the search for one adult.
+    #[test]
+    fn a_link_runs_the_search() {
+        let date = chrono::NaiveDate::from_ymd_opt(2026, 11, 20).unwrap();
+        assert_eq!(
+            search_link("7015400", "8727100", date),
+            "https://www.eurostar.com/search/uk-en?adult=1&origin=7015400&destination=8727100\
+             &outbound=2026-11-20"
+        );
     }
 }

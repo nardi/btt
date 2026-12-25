@@ -6,7 +6,7 @@ use std::num::NonZeroU8;
 use btt_model::edit::NewTripPlace;
 use btt_model::{
     GeoCoordinates, Itinerary, LegTravelMode, OvernightLegOptions, PlaceInsertionPoint, PlaceStay,
-    StationSearchRadius, Trip, TripEdit,
+    StationSearchRadius, Trip, TripEdit, apply_edit,
 };
 use chrono::NaiveDate;
 use proptest::prelude::*;
@@ -130,7 +130,7 @@ proptest! {
         for edit in edits {
             let Some(trip_edit) = to_trip_edit(&trip, edit) else { continue };
             let before = trip.clone();
-            if trip.apply_edit(trip_edit).is_err() {
+            if apply_edit(&mut trip, trip_edit).is_err() {
                 prop_assert_eq!(&trip, &before, "a rejected edit changed the trip");
             }
 

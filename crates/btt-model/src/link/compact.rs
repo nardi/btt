@@ -8,28 +8,41 @@
 
 use std::sync::OnceLock;
 
-use super::SnapshotLinkError;
+use super::error::SnapshotLinkError;
 use super::radix;
 
 /// The alphabet file, compiled in.
 const ALPHABET_FILE: &str = include_str!("../../data/compact-alphabet.txt");
 
-/// A range of the alphabet.
-#[derive(Debug, Clone, Copy)]
-struct LetterRange {
-    /// First code point of the range.
-    first: u32,
-    /// Last code point of the range.
-    last: u32,
-    /// Position in the alphabet of the first letter of the range.
-    start: u32,
+/// Writes bytes as letters of the compact alphabet.
+pub(super) fn encode_letters(bytes: &[u8]) -> String {
+    let alphabet = alphabet();
+    radix::encode_values(bytes, alphabet.size)
+        .into_iter()
+        .filter_map(|digit| alphabet.letter(digit))
+        .collect()
 }
 
-/// The letters of the alphabet file in order.
-#[derive(Debug)]
-struct Alphabet {
-    ranges: Vec<LetterRange>,
-    size: u32,
+/// Reads letters of the compact alphabet back into the bytes `encode_letters` wrote.
+pub(super) fn decode_letters(letters: &str) -> Result<Vec<u8>, SnapshotLinkError> {
+    let alphabet = alphabet();
+    let values = letters
+        .chars()
+        .map(|letter| {
+            alphabet
+                .index_of(letter)
+                .ok_or(SnapshotLinkError::Malformed(
+                    "a character is not in the alphabet",
+                ))
+        })
+        .collect::<Result<Vec<u32>, _>>()?;
+    radix::decode_values(&values, alphabet.size)
+}
+
+/// Returns the number of letters in the alphabet.
+#[cfg(test)]
+pub(super) fn size() -> u32 {
+    alphabet().size
 }
 
 /// Returns the alphabet, which is parsed on first use.
@@ -61,6 +74,13 @@ fn alphabet() -> &'static Alphabet {
     })
 }
 
+/// The letters of the alphabet file in order.
+#[derive(Debug)]
+struct Alphabet {
+    ranges: Vec<LetterRange>,
+    size: u32,
+}
+
 impl Alphabet {
     /// Returns the letter at a position.
     fn letter(&self, index: u32) -> Option<char> {
@@ -79,45 +99,29 @@ impl Alphabet {
     }
 }
 
-/// Returns the number of letters in the alphabet.
-#[cfg(test)]
-pub(super) fn size() -> u32 {
-    alphabet().size
-}
-
-/// Writes bytes as letters of the compact alphabet.
-pub(super) fn encode_letters(bytes: &[u8]) -> String {
-    let alphabet = alphabet();
-    radix::encode_values(bytes, alphabet.size)
-        .into_iter()
-        .filter_map(|digit| alphabet.letter(digit))
-        .collect()
-}
-
-/// Reads letters of the compact alphabet back into the bytes `encode_letters` wrote.
-pub(super) fn decode_letters(letters: &str) -> Result<Vec<u8>, SnapshotLinkError> {
-    let alphabet = alphabet();
-    let values = letters
-        .chars()
-        .map(|letter| {
-            alphabet
-                .index_of(letter)
-                .ok_or(SnapshotLinkError::Malformed(
-                    "a character is not in the alphabet",
-                ))
-        })
-        .collect::<Result<Vec<u32>, _>>()?;
-    radix::decode_values(&values, alphabet.size)
+/// A range of the alphabet.
+#[derive(Debug, Clone, Copy)]
+struct LetterRange {
+    /// First code point of the range.
+    first: u32,
+    /// Last code point of the range.
+    last: u32,
+    /// Position in the alphabet of the first letter of the range.
+    start: u32,
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    //! The tests check the ranges of the alphabet file, then write bytes as its letters.
 
+    use crate::link::compact;
+    use crate::link::compact::{decode_letters, encode_letters, size};
+
+    /// The alphabet has 44,190 letters in ascending ranges.
     #[test]
     fn the_file_holds_forty_four_thousand_letters_that_are_in_order() {
         assert_eq!(size(), 44_190);
-        let alphabet = alphabet();
+        let alphabet = compact::alphabet();
         for pair in alphabet.ranges.windows(2) {
             assert!(pair[0].last < pair[1].first);
         }
@@ -137,9 +141,10 @@ mod tests {
         );
     }
 
+    /// A position names one letter, and that letter names the position.
     #[test]
     fn every_position_names_a_letter_that_names_the_position() {
-        let alphabet = alphabet();
+        let alphabet = compact::alphabet();
         for index in (0..alphabet.size).step_by(7) {
             let letter = alphabet.letter(index).unwrap();
             assert_eq!(alphabet.index_of(letter), Some(index));
@@ -148,6 +153,7 @@ mod tests {
         assert_eq!(alphabet.index_of('a'), None);
     }
 
+    /// Bytes read back from their letters.
     #[test]
     fn bytes_round_trip_through_the_letters() {
         for bytes in [
@@ -162,6 +168,7 @@ mod tests {
         }
     }
 
+    /// An ASCII letter is not a digit of this alphabet.
     #[test]
     fn an_ascii_letter_is_not_in_the_alphabet() {
         assert!(decode_letters("abc").is_err());

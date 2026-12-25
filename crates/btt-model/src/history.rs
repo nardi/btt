@@ -12,18 +12,6 @@ use specta::Type;
 
 use crate::trip::Trip;
 
-/// Most steps the history keeps in each direction. The oldest step drops out first.
-pub const MAXIMUM_HISTORY_STEPS: usize = 100;
-
-/// One step of the history: a trip and what the step between it and its neighbour did.
-#[derive(Debug, Clone, PartialEq)]
-struct TripHistoryStep {
-    /// The trip on the other side of the step.
-    trip: Trip,
-    /// What the edit of this step did, such as "Move Berlin".
-    description: SmolStr,
-}
-
 /// The trips before the recent edits and after the undone ones.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TripHistory {
@@ -31,15 +19,6 @@ pub struct TripHistory {
     undo_steps: VecDeque<TripHistoryStep>,
     /// Trips after each undone edit, the most recently undone last.
     redo_steps: Vec<TripHistoryStep>,
-}
-
-/// What the frontend shows about the history of an open trip.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct TripHistoryState {
-    /// What undo would take back, or `None` when there is nothing to undo.
-    pub undo_description: Option<SmolStr>,
-    /// What redo would apply again, or `None` when there is nothing to redo.
-    pub redo_description: Option<SmolStr>,
 }
 
 impl TripHistory {
@@ -96,11 +75,36 @@ impl TripHistory {
     }
 }
 
+/// What the frontend shows about the history of an open trip.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct TripHistoryState {
+    /// What undo would take back, or `None` when there is nothing to undo.
+    pub undo_description: Option<SmolStr>,
+    /// What redo would apply again, or `None` when there is nothing to redo.
+    pub redo_description: Option<SmolStr>,
+}
+
+/// One step of the history: a trip and what the step between it and its neighbour did.
+#[derive(Debug, Clone, PartialEq)]
+struct TripHistoryStep {
+    /// The trip on the other side of the step.
+    trip: Trip,
+    /// What the edit of this step did, such as "Move Berlin".
+    description: SmolStr,
+}
+
+/// Most steps the history keeps in each direction. The oldest step drops out first.
+const MAXIMUM_HISTORY_STEPS: usize = 100;
+
 #[cfg(test)]
 mod tests {
-    use chrono::NaiveDate;
+    //! The tests record edits of a trip, then undo and redo them.
 
-    use super::*;
+    use chrono::NaiveDate;
+    use smol_str::SmolStr;
+
+    use crate::history::{TripHistory, TripHistoryState};
+    use crate::trip::Trip;
 
     /// Returns one trip under different names. The trips share their ID, because `Trip::new`
     /// makes a new one each time.
@@ -113,6 +117,7 @@ mod tests {
         trip
     }
 
+    /// Undo returns the trips before the edits, and redo applies the edits again.
     #[test]
     fn undo_and_redo_walk_the_edits() {
         let mut history = TripHistory::default();
@@ -137,6 +142,9 @@ mod tests {
         assert_eq!(history.state().redo_description, None);
     }
 
+    /// A new edit after an undo removes the steps to redo.
+    ///
+    /// The new edit branches off from the current trip.
     #[test]
     fn a_new_edit_ends_the_redo_history() {
         let mut history = TripHistory::default();
@@ -147,6 +155,7 @@ mod tests {
         assert_eq!(history.state().redo_description, None);
     }
 
+    /// An edit that changes nothing records no step.
     #[test]
     fn an_edit_that_changes_nothing_records_no_step() {
         let mut history = TripHistory::default();
@@ -154,21 +163,22 @@ mod tests {
         assert_eq!(history.state(), TripHistoryState::default());
     }
 
+    /// The history drops the oldest step when it is full.
     #[test]
     fn the_oldest_step_drops_out() {
         let mut history = TripHistory::default();
-        for step in 0..=MAXIMUM_HISTORY_STEPS {
+        for step in 0..=super::MAXIMUM_HISTORY_STEPS {
             let before = trip_named(&step.to_string());
             let after = trip_named(&(step + 1).to_string());
             history.record(before, &after, SmolStr::new(format!("Step {step}")));
         }
         let mut undone = 0;
-        let mut current = trip_named(&(MAXIMUM_HISTORY_STEPS + 1).to_string());
+        let mut current = trip_named(&(super::MAXIMUM_HISTORY_STEPS + 1).to_string());
         while let Some(previous) = history.undo(current.clone()) {
             current = previous;
             undone += 1;
         }
-        assert_eq!(undone, MAXIMUM_HISTORY_STEPS);
+        assert_eq!(undone, super::MAXIMUM_HISTORY_STEPS);
         assert_eq!(current.name, "1", "the step from 0 to 1 dropped out");
     }
 }

@@ -49,5 +49,9 @@ zip.workspace = true
 sha2.workspace = true
 serde_json.workspace = true
 
+[dev-dependencies]
+# The mock runtime runs the commands without a web view.
+tauri = { workspace = true, features = ["test"] }
+
 [lints]
 workspace = true

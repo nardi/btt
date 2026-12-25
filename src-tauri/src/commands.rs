@@ -1,4 +1,6 @@
-//! Commands the frontend calls. `tauri-specta` generates their TypeScript wrappers.
+//! Commands the frontend calls.
+//!
+//! `tauri-specta` generates their TypeScript wrappers.
 
 // Tauri passes `State` and other arguments by value, which the command signatures must match.
 #![allow(clippy::needless_pass_by_value)]
@@ -13,12 +15,13 @@ use btt_model::{
 use chrono::NaiveDate;
 use smol_str::SmolStr;
 use tauri::ipc::Channel;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Runtime, State};
 
 use btt_backend::place_naming::provisional_place_name;
 use btt_backend::tickets::{first_traveller, plan_trip_pass_scenarios, plan_trip_tickets};
 use btt_model::CommandError;
 
+use crate::live_quote_log::{LiveQuoteOutcome, log_lookup};
 use crate::place_naming::name_provisional_places;
 use crate::state::AppState;
 
@@ -73,8 +76,8 @@ pub fn close_trip(state: State<'_, AppState>, trip_id: TripId) {
 /// Async, so it runs on the Tokio runtime the planning session spawns its tasks on.
 #[tauri::command]
 #[specta::specta]
-pub async fn apply_trip_edit(
-    app: AppHandle,
+pub async fn apply_trip_edit<R: Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
     trip_id: TripId,
     edit: TripEdit,
@@ -90,8 +93,8 @@ pub async fn apply_trip_edit(
 /// Async, so it runs on the Tokio runtime the planning session spawns its tasks on.
 #[tauri::command]
 #[specta::specta]
-pub async fn undo_trip_edit(
-    app: AppHandle,
+pub async fn undo_trip_edit<R: Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
     trip_id: TripId,
 ) -> Result<Option<TripEditOutcome>, CommandError> {
@@ -109,8 +112,8 @@ pub async fn undo_trip_edit(
 /// Async, so it runs on the Tokio runtime the planning session spawns its tasks on.
 #[tauri::command]
 #[specta::specta]
-pub async fn redo_trip_edit(
-    app: AppHandle,
+pub async fn redo_trip_edit<R: Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
     trip_id: TripId,
 ) -> Result<Option<TripEditOutcome>, CommandError> {
@@ -128,8 +131,8 @@ pub async fn redo_trip_edit(
 /// Async, so it runs on the Tokio runtime the planning session spawns its tasks on.
 #[tauri::command]
 #[specta::specta]
-pub async fn add_place_at_coordinates(
-    app: AppHandle,
+pub async fn add_place_at_coordinates<R: Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
     trip_id: TripId,
     coordinates: GeoCoordinates,
@@ -289,20 +292,16 @@ async fn quote_ticket(state: &AppState, request: &LiveQuoteRequest) -> Option<Li
     .await;
     let model_estimate = crate::price_learning::learn_from_lookup(state, request, &outcome);
     let quote = match &outcome {
-        crate::ticket_report::LiveQuoteOutcome::Quoted { price } => {
-            Some(LiveQuote::Priced(price.clone()))
-        }
-        crate::ticket_report::LiveQuoteOutcome::NotSold => Some(LiveQuote::Unavailable),
-        crate::ticket_report::LiveQuoteOutcome::SimilarTrip(similar) => {
-            Some(LiveQuote::Similar(similar.clone()))
-        }
+        LiveQuoteOutcome::Quoted { price } => Some(LiveQuote::Priced(price.clone())),
+        LiveQuoteOutcome::NotSold => Some(LiveQuote::Unavailable),
+        LiveQuoteOutcome::SimilarTrip(similar) => Some(LiveQuote::Similar(similar.clone())),
         _ => None,
     };
     let mut log = state
         .live_quote_log
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    crate::ticket_report::log_lookup(&mut log, request, outcome, site_answer, model_estimate);
+    log_lookup(&mut log, request, outcome, site_answer, model_estimate);
     quote
 }
 
@@ -411,4 +410,287 @@ pub async fn search_places_online(
         results
     };
     Ok(state.with_place_index(|index| index.online_extras(&query, online_results)))
+}
+
+#[cfg(test)]
+mod tests {
+    //! Demonstrations of the commands about trips, travellers, tickets and places.
+
+    use btt_model::{CommandError, TripEdit};
+
+    use crate::app_testing::{MockDesktopApp, WARSAW, add_place, coordinates, event_channel};
+    use crate::commands::{
+        add_place_at_coordinates, apply_trip_edit, close_trip, create_trip, delete_trip,
+        list_trips, open_trip, redo_trip_edit, today_utc, undo_trip_edit,
+    };
+
+    /// A new trip is stored, edited while it is open and then deleted.
+    #[tokio::test]
+    async fn a_trip_is_created_edited_and_deleted() {
+        let app = MockDesktopApp::new("commands-trip");
+        let trip = create_trip(app.state(), "Poland".into(), today_utc()).unwrap();
+        assert_eq!(list_trips(app.state()).unwrap()[0].trip_id, trip.id);
+        let (channel, _events) = event_channel();
+        open_trip(app.state(), trip.id, channel).await.unwrap();
+
+        let edit = add_place("Warsaw", WARSAW);
+        let outcome = apply_trip_edit(app.handle(), app.state(), trip.id, edit)
+            .await
+            .unwrap();
+        close_trip(app.state(), trip.id);
+
+        assert_eq!(outcome.trip.itinerary.trip_places().count(), 1);
+        let closed = apply_trip_edit(
+            app.handle(),
+            app.state(),
+            trip.id,
+            TripEdit::RenameTrip("Baltic".into()),
+        )
+        .await;
+        assert!(matches!(closed, Err(CommandError::TripNotOpen(id)) if id == trip.id));
+        delete_trip(app.state(), trip.id).unwrap();
+        assert!(list_trips(app.state()).unwrap().is_empty());
+    }
+
+    /// Undo takes back the last edit, and redo applies it again.
+    #[tokio::test]
+    async fn an_edit_is_undone_and_redone() {
+        let app = MockDesktopApp::new("commands-undo");
+        let trip = create_trip(app.state(), "Poland".into(), today_utc()).unwrap();
+        let (channel, _events) = event_channel();
+        open_trip(app.state(), trip.id, channel).await.unwrap();
+        let edit = TripEdit::RenameTrip("Baltic".into());
+        apply_trip_edit(app.handle(), app.state(), trip.id, edit)
+            .await
+            .unwrap();
+
+        let undone = undo_trip_edit(app.handle(), app.state(), trip.id)
+            .await
+            .unwrap()
+            .unwrap();
+        let redone = redo_trip_edit(app.handle(), app.state(), trip.id)
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(undone.trip.name, "Poland");
+        assert_eq!(redone.trip.name, "Baltic");
+    }
+
+    /// A click on the map adds a place with a name from its coordinates.
+    #[tokio::test]
+    async fn a_place_added_on_the_map_has_a_provisional_name() {
+        let app = MockDesktopApp::new("commands-map-click");
+        // An empty cached answer keeps the reverse geocoding away from the network.
+        app.state()
+            .storage
+            .store_place_search("reverse:en:52.229:21.003", &[])
+            .unwrap();
+        let trip = create_trip(app.state(), "Poland".into(), today_utc()).unwrap();
+        let (channel, _events) = event_channel();
+        open_trip(app.state(), trip.id, channel).await.unwrap();
+
+        let outcome =
+            add_place_at_coordinates(app.handle(), app.state(), trip.id, coordinates(WARSAW))
+                .await
+                .unwrap();
+
+        let place = outcome.trip.itinerary.trip_places().next().unwrap();
+        assert!(btt_backend::place_naming::has_provisional_name(place));
+    }
+
+    mod travellers {
+        //! Traveller profiles.
+
+        use crate::app_testing::MockDesktopApp;
+        use crate::commands::{delete_traveller, list_travellers, save_traveller};
+
+        /// A saved profile is listed until it is deleted.
+        #[test]
+        fn a_traveller_is_saved_listed_and_deleted() {
+            let app = MockDesktopApp::without_timetable("commands-traveller");
+            let traveller = btt_model::Traveller {
+                id: btt_model::TravellerId::new_v7(),
+                name: "Ada".into(),
+                birth_date: chrono::NaiveDate::from_ymd_opt(1990, 5, 1).unwrap(),
+                residence_country: "NL".into(),
+                travel_class: btt_model::TravelClass::Second,
+                discount_cards: Vec::new(),
+                owned_pass: None,
+                accompanying_traveller: None,
+            };
+
+            save_traveller(app.state(), traveller.clone()).unwrap();
+            let saved = list_travellers(app.state()).unwrap();
+            delete_traveller(app.state(), traveller.id).unwrap();
+
+            assert_eq!(saved, [traveller]);
+            assert!(list_travellers(app.state()).unwrap().is_empty());
+        }
+    }
+
+    mod tickets {
+        //! Tickets and passes for the journeys of a trip.
+
+        use btt_model::{
+            CommandError, EuroCents, LiveQuote, LiveQuoteRequest, PassScenarioLeg, TicketLeg,
+            TravelClass, TripEdit, TripId, UnixTimeMinutes,
+        };
+
+        use crate::app_testing::{MockDesktopApp, PlannedTrip, plan_trip, store_booking_page};
+        use crate::commands::{
+            apply_trip_edit, fetch_live_quote, live_journey_price, plan_pass_scenarios,
+            plan_tickets,
+        };
+
+        /// The tickets of a planned journey name the lookups for their live prices.
+        ///
+        /// A trip that has live prices turned off asks no booking site for them.
+        #[tokio::test]
+        async fn a_planned_journey_gets_tickets_that_can_be_priced_live() {
+            let app = MockDesktopApp::new("commands-tickets");
+            let PlannedTrip {
+                trip,
+                arrival_place_id,
+                plan,
+            } = plan_trip(&app).await;
+            let leg = TicketLeg {
+                arrival_place_id,
+                journey: plan.chosen_journey.clone(),
+                stations: plan.station_table.to_vec(),
+            };
+
+            let tickets = plan_tickets(app.state(), trip.id, vec![leg.clone()]).unwrap();
+            let mut preferences = trip.preferences.clone();
+            preferences.ticket_preferences.live_prices = false;
+            let edit = TripEdit::SetTripPreferences(preferences);
+            apply_trip_edit(app.handle(), app.state(), trip.id, edit)
+                .await
+                .unwrap();
+            let journey_price = live_journey_price(app.state(), trip.id, leg).await.unwrap();
+
+            assert!(
+                tickets
+                    .strategies
+                    .iter()
+                    .flat_map(|strategy| &strategy.items)
+                    .any(|item| item.live_quote_request.is_some())
+            );
+            assert!(journey_price.is_none());
+        }
+
+        /// The live price of a booking page is converted to EUR.
+        #[tokio::test]
+        async fn a_live_quote_has_the_price_of_the_booking_page() {
+            let app = MockDesktopApp::without_timetable("commands-live-quote");
+            let link = "https://ebilet.intercity.pl/wyszukiwanie?time=10:00";
+            // The page of the booking link costs 100 złoty, which is 25 euro.
+            store_booking_page(&app, link, 100.0, "PLN");
+            let request = LiveQuoteRequest {
+                booking_link: link.into(),
+                first_departure_time: UnixTimeMinutes(0),
+                ride_count: 1,
+                train_labels: Vec::new(),
+                travel_class: TravelClass::Second,
+                site_search: None,
+                run: None,
+                refresh: false,
+                accommodation: None,
+            };
+
+            let quote = fetch_live_quote(app.state(), request).await.unwrap();
+
+            let Some(LiveQuote::Priced(price)) = quote else {
+                panic!("the page has a price, but the quote is {quote:?}");
+            };
+            assert_eq!(price.low, EuroCents(2500));
+        }
+
+        /// Without a pass option for a leg, the only scenario is single tickets.
+        #[tokio::test]
+        async fn legs_without_pass_options_need_single_tickets() {
+            let app = MockDesktopApp::new("commands-scenarios");
+            let PlannedTrip { trip, plan, .. } = plan_trip(&app).await;
+            let leg = PassScenarioLeg {
+                date: trip.start_date,
+                single_cost_minutes: plan.best_journey_cost,
+                single_price: Some(EuroCents(2500)),
+                pass_options: Vec::new(),
+            };
+
+            let scenarios = plan_pass_scenarios(app.state(), trip.id, vec![leg]).unwrap();
+
+            assert_eq!(scenarios.len(), 1);
+            assert!(scenarios[0].pass.is_none());
+        }
+
+        /// Tickets are planned for open trips only.
+        #[test]
+        fn a_closed_trip_gets_no_tickets() {
+            let app = MockDesktopApp::without_timetable("commands-closed-tickets");
+            let trip_id = TripId::new_v7();
+
+            let tickets = plan_tickets(app.state(), trip_id, Vec::new());
+            let scenarios = plan_pass_scenarios(app.state(), trip_id, Vec::new());
+
+            assert!(matches!(tickets, Err(CommandError::TripNotOpen(id)) if id == trip_id));
+            assert!(matches!(scenarios, Err(CommandError::TripNotOpen(id)) if id == trip_id));
+        }
+    }
+
+    mod places {
+        //! The search for places by name.
+
+        use btt_model::PlaceSearchResult;
+
+        use crate::app_testing::{MockDesktopApp, WARSAW, coordinates};
+        use crate::commands::{search_places, search_places_online};
+
+        /// The local search finds a city without a network connection.
+        #[tokio::test]
+        async fn a_city_is_found_offline() {
+            let app = MockDesktopApp::without_timetable("commands-search");
+
+            let results = search_places(app.state(), "Warsaw".to_owned())
+                .await
+                .unwrap();
+
+            assert_eq!(results[0].name, "Warsaw");
+        }
+
+        /// The online search returns the cached places that the local search does not find.
+        #[tokio::test]
+        async fn a_repeated_online_search_is_answered_from_the_cache() {
+            let app = MockDesktopApp::without_timetable("commands-online-search");
+            let village = PlaceSearchResult {
+                name: "Qwertzuiop".into(),
+                context: "Poland".into(),
+                coordinates: coordinates(WARSAW),
+            };
+            app.state()
+                .storage
+                .store_place_search("search:en:qwertzuiop", std::slice::from_ref(&village))
+                .unwrap();
+
+            let results = search_places_online(app.state(), " Qwertzuiop ".to_owned())
+                .await
+                .unwrap();
+            let empty = search_places_online(app.state(), "  ".to_owned())
+                .await
+                .unwrap();
+
+            assert_eq!(results, [village]);
+            assert!(empty.is_empty());
+        }
+    }
+
+    /// Today in UTC follows the clock of the system.
+    #[test]
+    fn today_is_the_date_in_utc() {
+        let before = chrono::Utc::now().date_naive();
+        let today = today_utc();
+        let after = chrono::Utc::now().date_naive();
+
+        assert!(before <= today && today <= after);
+    }
 }

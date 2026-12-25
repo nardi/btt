@@ -94,3 +94,87 @@ impl JourneyPricer for PriceBookJourneyPricer {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    //! Demonstrations for the prices that the planner gets.
+    //!
+    //! The planner calls `PriceBookJourneyPricer` through the `JourneyPricer` trait.
+
+    use std::sync::Arc;
+
+    use btt_fares::{FareData, PriceBook};
+    use btt_planner::{JourneyPricer, RidePriceClass};
+
+    use crate::planning_testing::{create_trip_to_krakow, load_fare_data, plan_first_leg};
+    use crate::pricing::PriceBookJourneyPricer;
+
+    /// Creates the pricer of the apps on the given fare data.
+    fn create_pricer(data: Arc<FareData>) -> PriceBookJourneyPricer {
+        let book = Arc::new(PriceBook::from_data(&data));
+        PriceBookJourneyPricer::new(data, book)
+    }
+
+    /// Returns the classes of an Austrian and an Italian train.
+    fn ride_classes() -> [RidePriceClass; 2] {
+        let austrian = RidePriceClass {
+            operator: "oebb".into(),
+            category: "RJX".into(),
+            offers_berths: false,
+            time_zone: "Europe/Vienna".into(),
+        };
+        let italian = RidePriceClass {
+            operator: "italo".into(),
+            category: "ITALO".into(),
+            offers_berths: false,
+            time_zone: "Europe/Rome".into(),
+        };
+        [austrian, italian]
+    }
+
+    /// A planned journey has a price for single tickets and a price for a pass holder.
+    #[test]
+    fn a_planned_journey_has_a_price() {
+        let pricer = create_pricer(load_fare_data());
+        let (_, plan) = plan_first_leg(&create_trip_to_krakow());
+
+        let single = pricer.journey_price(&plan.chosen_journey, &plan.station_table);
+        let on_pass = pricer.journey_price_with_pass(&plan.chosen_journey, &plan.station_table);
+
+        assert!(on_pass.unwrap().low() < single.unwrap().low());
+    }
+
+    /// The search gets one row of prices for each class of ride.
+    #[test]
+    fn each_class_of_ride_has_a_row_of_prices() {
+        let pricer = create_pricer(load_fare_data());
+
+        let table = pricer.price_table(&ride_classes()).unwrap();
+
+        assert_eq!(table.rows.len(), 2);
+        assert!(table.reference_kilometres > 0.0);
+    }
+
+    /// The search learns which classes of ride a pass takes.
+    #[test]
+    fn a_pass_does_not_take_each_class() {
+        let pricer = create_pricer(load_fare_data());
+
+        let table = pricer.pass_price_table(&ride_classes()).unwrap();
+
+        assert!(table.rows[0].takes);
+        assert!(!table.rows[1].takes);
+    }
+
+    /// Without a pass in the catalogue, the planner gets no table of pass prices.
+    ///
+    /// It then searches no leg on the travel days of a pass.
+    #[test]
+    fn an_empty_pass_catalogue_gives_no_pass_table() {
+        let mut data = (*load_fare_data()).clone();
+        data.passes.passes.clear();
+        let pricer = create_pricer(Arc::new(data));
+
+        assert!(pricer.pass_price_table(&ride_classes()).is_none());
+    }
+}

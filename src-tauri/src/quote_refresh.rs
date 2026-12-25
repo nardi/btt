@@ -28,8 +28,13 @@ pub fn ignores(key: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    //! Demonstrations of which kept answers a lookup ignores.
 
+    use crate::quote_refresh::{ignores, with_refresh};
+
+    /// Only a lookup that refreshes ignores the kept answer of a search.
+    ///
+    /// Exchange rates and service addresses stay, also while it refreshes.
     #[tokio::test]
     async fn only_a_refreshing_lookup_ignores_the_answer_of_a_search() {
         assert!(!ignores("db:1:2"));

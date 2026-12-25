@@ -44,19 +44,6 @@ struct OperatorRule {
     category: Option<Regex>,
 }
 
-/// The last day on which a listed operator has trains in a bundle.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OperatorEnd {
-    /// The name the app uses for the operator.
-    pub id: SmolStr,
-    /// The name the app shows to the traveller.
-    pub name: SmolStr,
-    /// The country of the operator's home network.
-    pub country: SmolStr,
-    /// The last day on which one of the operator's trains departs from its first stop.
-    pub last_departure_date: NaiveDate,
-}
-
 /// Tells the operator of a train from its agency and category.
 pub struct OperatorTable {
     /// The rules in order. The first that matches wins.
@@ -113,6 +100,19 @@ impl OperatorTable {
     }
 }
 
+/// The last day on which a listed operator has trains in a bundle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OperatorEnd {
+    /// The name the app uses for the operator.
+    pub id: SmolStr,
+    /// The name the app shows to the traveller.
+    pub name: SmolStr,
+    /// The country of the operator's home network.
+    pub country: SmolStr,
+    /// The last day on which one of the operator's trains departs from its first stop.
+    pub last_departure_date: NaiveDate,
+}
+
 /// Writes a name in lower case, with a dash for every run of other characters than letters and
 /// digits.
 fn slug(name: &str) -> SmolStr {
@@ -129,8 +129,13 @@ fn slug(name: &str) -> SmolStr {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    //! Demonstrations for the operator rules that are compiled in.
 
+    use chrono::NaiveDate;
+
+    use crate::operators::{OperatorEnd, OperatorTable};
+
+    /// Agencies with several names in the feeds get one operator.
     #[test]
     fn agencies_with_many_names_get_one_operator() {
         let table = OperatorTable::bundled();
@@ -151,37 +156,61 @@ mod tests {
         assert_eq!(table.operator_of("TRENITALIA", "FR"), "trenitalia");
     }
 
+    /// A listed operator has a name and a country, which the timetable status shows.
     #[test]
-    fn every_feed_name_of_european_sleeper_gets_its_operator() {
-        // European Sleeper sells its tickets alone, so a train that misses the operator would
-        // share a ticket with the trains before it.
+    fn a_listed_operator_has_a_name_and_a_country() {
         let table = OperatorTable::bundled();
-        assert_eq!(
-            table.operator_of("European Sleeper", "ES"),
-            "european-sleeper"
-        );
-        assert_eq!(
-            table.operator_of("Train Charter Services B.V.", "ES"),
-            "european-sleeper"
-        );
-        assert_eq!(
-            table.operator_of("CityRail, a.s.", "ES"),
-            "european-sleeper"
-        );
-        assert_ne!(
-            table.operator_of("CityRail, a.s.", "Os"),
-            "european-sleeper"
-        );
+        let end = OperatorEnd {
+            id: table.operator_of("Eurostar", "EST"),
+            name: table.details_of("eurostar").unwrap().0.into(),
+            country: table.details_of("eurostar").unwrap().1.into(),
+            last_departure_date: NaiveDate::from_ymd_opt(2026, 12, 12).unwrap(),
+        };
+        assert_eq!(end.id, "eurostar");
+        assert_eq!(end.name, "Eurostar");
+        assert_eq!(end.country.len(), 2);
     }
 
-    #[test]
-    fn an_unknown_agency_keeps_its_name() {
-        let table = OperatorTable::bundled();
-        assert_eq!(
-            table.operator_of("West Midlands Trains", "X"),
-            "west-midlands-trains"
-        );
-        assert_eq!(slug("Arriva RP"), "arriva-rp");
-        assert_eq!(slug(""), "");
+    /// Feed names and agencies that need special care.
+    mod special_cases {
+        use crate::operators::{OperatorTable, slug};
+
+        /// Every feed name of European Sleeper gets its operator.
+        ///
+        /// European Sleeper sells its tickets alone, so a train that misses the operator would
+        /// share a ticket with the trains before it.
+        #[test]
+        fn every_feed_name_of_european_sleeper_gets_its_operator() {
+            let table = OperatorTable::bundled();
+            assert_eq!(
+                table.operator_of("European Sleeper", "ES"),
+                "european-sleeper"
+            );
+            assert_eq!(
+                table.operator_of("Train Charter Services B.V.", "ES"),
+                "european-sleeper"
+            );
+            assert_eq!(
+                table.operator_of("CityRail, a.s.", "ES"),
+                "european-sleeper"
+            );
+            assert_ne!(
+                table.operator_of("CityRail, a.s.", "Os"),
+                "european-sleeper"
+            );
+        }
+
+        /// An agency that no rule lists gets its name in lower case with dashes as operator.
+        #[test]
+        fn an_unknown_agency_keeps_its_name() {
+            let table = OperatorTable::bundled();
+            assert_eq!(
+                table.operator_of("West Midlands Trains", "X"),
+                "west-midlands-trains"
+            );
+            assert_eq!(table.details_of("west-midlands-trains"), None);
+            assert_eq!(slug("Arriva RP"), "arriva-rp");
+            assert_eq!(slug(""), "");
+        }
     }
 }

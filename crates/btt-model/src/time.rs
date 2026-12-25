@@ -5,37 +5,6 @@ use specta::Type;
 
 use crate::bounded::bounded_integer;
 
-/// Minutes in one day.
-pub const MINUTES_PER_DAY: u16 = 1440;
-
-/// A length of time in whole minutes, up to 65,535, which is about 45 days.
-#[derive(
-    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Type,
-)]
-#[serde(transparent)]
-pub struct DurationMinutes(pub u16);
-
-impl DurationMinutes {
-    /// A duration of zero minutes.
-    pub const ZERO: Self = Self(0);
-
-    /// Builds a duration from whole hours and minutes, saturating at the largest value.
-    pub const fn from_hours_and_minutes(hours: u16, minutes: u16) -> Self {
-        Self(hours.saturating_mul(60).saturating_add(minutes))
-    }
-
-    /// Returns the number of minutes.
-    pub const fn minutes(self) -> u16 {
-        self.0
-    }
-
-    /// Adds two durations, saturating at the largest value.
-    #[must_use]
-    pub const fn saturating_add(self, other: Self) -> Self {
-        Self(self.0.saturating_add(other.0))
-    }
-}
-
 bounded_integer! {
     /// A time of day on the local clock of a place, from 00:00 to 23:59.
     LocalTimeOfDay { minutes_since_midnight: u16 } in 0, MINUTES_PER_DAY - 1
@@ -68,10 +37,40 @@ impl LocalTimeOfDay {
     }
 }
 
-bounded_integer! {
-    /// The length of a daily time window, from one minute to a whole day.
-    DailyWindowLength { minutes: u16 } in 1, MINUTES_PER_DAY
+/// A length of time in whole minutes, up to 65,535, which is about 45 days.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Type,
+)]
+#[serde(transparent)]
+pub struct DurationMinutes(pub u16);
+
+impl DurationMinutes {
+    /// A duration of zero minutes.
+    pub const ZERO: Self = Self(0);
+
+    /// Builds a duration from whole hours and minutes, saturating at the largest value.
+    pub const fn from_hours_and_minutes(hours: u16, minutes: u16) -> Self {
+        Self(hours.saturating_mul(60).saturating_add(minutes))
+    }
+
+    /// Returns the number of minutes.
+    pub const fn minutes(self) -> u16 {
+        self.0
+    }
+
+    /// Adds two durations, saturating at the largest value.
+    #[must_use]
+    pub const fn saturating_add(self, other: Self) -> Self {
+        Self(self.0.saturating_add(other.0))
+    }
 }
+
+/// Minutes since the Unix epoch, 1970-01-01 00:00 UTC.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Type,
+)]
+#[serde(transparent)]
+pub struct UnixTimeMinutes(pub u32);
 
 /// A time window that recurs on every travel day, such as 08:00 to 12:00.
 ///
@@ -125,21 +124,69 @@ pub struct TravelDayWindows {
     pub arrival: DailyTimeWindow,
 }
 
-/// Minutes since the Unix epoch, 1970-01-01 00:00 UTC.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Type,
-)]
-#[serde(transparent)]
-pub struct UnixTimeMinutes(pub u32);
+bounded_integer! {
+    /// The length of a daily time window, from one minute to a whole day.
+    DailyWindowLength { minutes: u16 } in 1, MINUTES_PER_DAY
+}
+
+/// Minutes in one day.
+pub const MINUTES_PER_DAY: u16 = 1440;
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    //! The tests construct durations, times of day and windows, then read values that are out of
+    //! range.
 
+    use chrono::{DateTime, NaiveDate};
+
+    use crate::time::{
+        DailyTimeWindow, DailyWindowLength, DurationMinutes, LocalTimeOfDay, MINUTES_PER_DAY,
+        TravelDayWindows, UnixTimeMinutes,
+    };
+
+    /// Returns a time of day.
     fn time(hour: u16, minute: u16) -> LocalTimeOfDay {
         LocalTimeOfDay::from_hour_and_minute(hour, minute).unwrap()
     }
 
+    /// A duration counts whole minutes and stops at its largest value.
+    #[test]
+    fn a_duration_counts_whole_minutes() {
+        let transfer = DurationMinutes::from_hours_and_minutes(1, 30);
+        assert_eq!(transfer.minutes(), 90);
+        assert_eq!(
+            DurationMinutes(u16::MAX).saturating_add(transfer),
+            DurationMinutes(u16::MAX)
+        );
+        assert_eq!(DurationMinutes::ZERO.saturating_add(transfer), transfer);
+    }
+
+    /// A travel day has a window to depart in and a window to arrive in.
+    #[test]
+    fn a_travel_day_has_two_windows() {
+        let windows = TravelDayWindows {
+            departure: DailyTimeWindow::from_start_and_end(time(7, 0), time(20, 0)),
+            arrival: DailyTimeWindow::from_start_and_end(time(7, 0), time(23, 0)),
+        };
+        assert_eq!(
+            windows.arrival.end_minutes_after_opening_day_start(),
+            23 * 60
+        );
+        assert!(windows.departure.length < windows.arrival.length);
+    }
+
+    /// A moment is a count of minutes since the Unix epoch.
+    #[test]
+    fn a_moment_counts_minutes_since_the_epoch() {
+        let moment = UnixTimeMinutes(29_865_600);
+        let date = DateTime::from_timestamp(i64::from(moment.0) * 60, 0)
+            .unwrap()
+            .date_naive();
+        assert_eq!(date, NaiveDate::from_ymd_opt(2026, 10, 14).unwrap());
+        assert_eq!(serde_json::to_string(&moment).unwrap(), "29865600");
+    }
+
+    /// A time of day ends at 23:59.
     #[test]
     fn local_time_of_day_rejects_values_past_midnight() {
         assert!(LocalTimeOfDay::new(1439).is_ok());
@@ -148,6 +195,7 @@ mod tests {
         assert!(LocalTimeOfDay::from_hour_and_minute(12, 60).is_err());
     }
 
+    /// A window from a start and an end can cross midnight or cover the whole day.
     #[test]
     fn window_from_start_and_end_handles_midnight() {
         let evening = DailyTimeWindow::from_start_and_end(time(22, 0), time(1, 0));
@@ -162,6 +210,9 @@ mod tests {
         assert_eq!(whole_day.length.minutes(), MINUTES_PER_DAY);
     }
 
+    /// JSON values outside the range are refused.
+    ///
+    /// A time of day is a plain number in JSON.
     #[test]
     fn bounded_values_reject_out_of_range_json() {
         assert!(serde_json::from_str::<LocalTimeOfDay>("1500").is_err());

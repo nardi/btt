@@ -141,9 +141,13 @@ impl Posterior {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    //! Demonstrations for `Posterior`, which learns the weights of a linear regression.
 
-    /// Fits `y = 2 + 3 t` with a wide prior and checks the mean against least squares.
+    use crate::price_model::posterior::{Posterior, SparseFeatures};
+
+    /// Many observations move the mean to the least squares line.
+    ///
+    /// The observations lie on `y = 2 + 3 t`, and the prior is wide.
     #[test]
     fn many_observations_find_the_least_squares_line() {
         let mut posterior = Posterior::new();
@@ -151,12 +155,30 @@ mod tests {
         let slope = posterior.add_weight(0.0, 100.0);
         for step in 0..20 {
             let t = f64::from(step) / 4.0;
-            posterior.observe(&[(intercept, 1.0), (slope, t)], 2.0 + 3.0 * t, 0.01);
+            let features: &SparseFeatures = &[(intercept, 1.0), (slope, t)];
+            posterior.observe(features, 2.0 + 3.0 * t, 0.01);
         }
         assert!((posterior.mean[intercept] - 2.0).abs() < 1e-3);
         assert!((posterior.mean[slope] - 3.0).abs() < 1e-3);
     }
 
+    /// A new weight does not change the other weights.
+    #[test]
+    fn a_new_weight_keeps_the_others_as_they_are() {
+        let mut posterior = Posterior::new();
+        let first = posterior.add_weight(0.0, 1.0);
+        posterior.observe(&[(first, 1.0)], 2.0, 0.5);
+        let mean = posterior.mean[first];
+        let second = posterior.add_weight(5.0, 2.0);
+        assert!((posterior.mean[first] - mean).abs() < 1e-12);
+        assert!((posterior.mean[second] - 5.0).abs() < 1e-12);
+        assert!(posterior.covariance[(first, second)].abs() < 1e-12);
+        assert!((posterior.covariance[(second, second)] - 4.0).abs() < 1e-12);
+    }
+
+    /// The covariance after updates equals the inverse of the precision.
+    ///
+    /// An update changes the covariance without a factorization.
     #[test]
     fn the_updated_covariance_matches_the_inverse_of_the_precision() {
         let mut posterior = Posterior::new();
@@ -171,6 +193,7 @@ mod tests {
         assert!((updated_covariance - &posterior.covariance).amax() < 1e-9);
     }
 
+    /// A decay that keeps no data weight gives the prior.
     #[test]
     fn a_full_decay_returns_to_the_prior() {
         let mut posterior = Posterior::new();
@@ -180,18 +203,5 @@ mod tests {
         posterior.decay(0.0);
         assert!((posterior.mean[weight] - 1.0).abs() < 1e-12);
         assert!((posterior.covariance[(weight, weight)] - 0.25).abs() < 1e-12);
-    }
-
-    #[test]
-    fn a_new_weight_keeps_the_others_as_they_are() {
-        let mut posterior = Posterior::new();
-        let first = posterior.add_weight(0.0, 1.0);
-        posterior.observe(&[(first, 1.0)], 2.0, 0.5);
-        let mean = posterior.mean[first];
-        let second = posterior.add_weight(5.0, 2.0);
-        assert!((posterior.mean[first] - mean).abs() < 1e-12);
-        assert!((posterior.mean[second] - 5.0).abs() < 1e-12);
-        assert!(posterior.covariance[(first, second)].abs() < 1e-12);
-        assert!((posterior.covariance[(second, second)] - 4.0).abs() < 1e-12);
     }
 }

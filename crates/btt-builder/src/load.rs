@@ -2,9 +2,9 @@
 
 use chrono::NaiveDate;
 
-use crate::BuildError;
 use crate::config::{FeedConfig, FeedStationCodeScheme, StationKeyRule};
 use crate::database::{WorkDatabase, sql_string};
+use crate::error::BuildError;
 use crate::feed_archive::{FeedArchive, column_or_null};
 
 /// The days a bundle covers.
@@ -25,7 +25,7 @@ pub const RAIL_ROUTE_TYPE_FILTER: &str =
 /// # Errors
 ///
 /// Returns an error when a feed file cannot be read or a statement fails.
-pub fn load_feed(
+pub(crate) fn load_feed(
     database: &WorkDatabase,
     archive: &FeedArchive,
     feed: &FeedConfig,
@@ -237,5 +237,71 @@ fn station_code_expression(feed: &FeedConfig, parent_station: &str) -> String {
     } else {
         // A stop without a code stays without one, because joining a missing value gives one.
         format!("{} || {code}", sql_string(&feed.station_code_prefix))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Demonstrations for loading a feed into the typed tables.
+
+    use crate::config::FeedStationCodeScheme;
+    use crate::feed_archive::FeedArchive;
+    use crate::feed_testing::{FixtureFeed, create_feed_database};
+    use crate::load::{
+        RAIL_ROUTE_TYPE_FILTER, ValidityWindow, load_feed, station_code_scheme_name,
+    };
+
+    /// Loading a feed fills the tables with its rail trips and their days in the window.
+    #[test]
+    fn loads_the_rail_trips_of_a_feed() {
+        let fixture = FixtureFeed::write("load");
+        let database = create_feed_database(&fixture.directory);
+        let archive = FeedArchive::open(&fixture.zip_path).unwrap();
+        let window = ValidityWindow {
+            start: chrono::NaiveDate::from_ymd_opt(2026, 10, 30).unwrap(),
+            days: 7,
+        };
+        load_feed(&database, &archive, fixture.feed(), window).unwrap();
+        let count = |table: &str| {
+            database
+                .count(&format!("SELECT count(*) FROM {table}"))
+                .unwrap()
+        };
+        assert_eq!(count("feed_routes"), 2);
+        assert_eq!(count("feed_trips"), 2);
+        assert_eq!(count("feed_stop_times"), 5);
+        assert_eq!(count("feed_stops"), 4);
+        // The calendar ends on 31 October, so only the first two days of the window have trains.
+        assert_eq!(count("feed_service_days"), 2);
+    }
+
+    /// The rail filter keeps the basic and the extended rail route types.
+    #[test]
+    fn filters_rail_route_types() {
+        let fixture = FixtureFeed::write("route-types");
+        let database = create_feed_database(&fixture.directory);
+        let filter = RAIL_ROUTE_TYPE_FILTER;
+        let count = database
+            .count(&format!(
+                "SELECT count(*) FROM (VALUES ('2'), ('100'), ('117'), ('3'), ('1'), ('200'))
+                 AS routes(route_type) WHERE {filter}"
+            ))
+            .unwrap();
+        assert_eq!(count, 3);
+    }
+
+    /// The SQL steps compare station codes by the kind of code, not by its place in the feed.
+    #[test]
+    fn names_the_kind_of_each_station_code() {
+        let names = [
+            FeedStationCodeScheme::NoStationCodes,
+            FeedStationCodeScheme::UicInStopId,
+            FeedStationCodeScheme::UicInPrivateCode,
+            FeedStationCodeScheme::EvaInStopId,
+            FeedStationCodeScheme::Uic8InStopId,
+            FeedStationCodeScheme::EnturStopPlace,
+        ]
+        .map(station_code_scheme_name);
+        assert_eq!(names, ["none", "uic", "uic", "eva", "uic8", "entur"]);
     }
 }

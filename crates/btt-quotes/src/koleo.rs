@@ -13,7 +13,7 @@ use chrono::Timelike;
 use reqwest::{Client, RequestBuilder};
 use serde_json::{Value, json};
 
-use crate::QuoteError;
+use crate::error::QuoteError;
 use crate::site::{ConnectionSearch, ConnectionSource, SiteConnection, check_status, local_time};
 
 /// The address of the API.
@@ -56,7 +56,9 @@ fn brand_name(id: u64) -> &'static str {
 /// # Errors
 ///
 /// Returns an error when the answer is not a list of connections.
-pub fn parse_connections(response: &Value) -> Result<Vec<(String, SiteConnection)>, QuoteError> {
+pub(crate) fn parse_connections(
+    response: &Value,
+) -> Result<Vec<(String, SiteConnection)>, QuoteError> {
     let connections = response
         .as_array()
         .ok_or_else(|| QuoteError::Unexpected("no list of connections in the answer".to_owned()))?;
@@ -102,7 +104,7 @@ pub fn parse_connections(response: &Value) -> Result<Vec<(String, SiteConnection
 
 /// Reads the price in zloty for one adult on the normal fare from the answer of a price request,
 /// or `None` when Koleo does not sell the connection.
-pub fn parse_price(response: &Value) -> Option<f64> {
+pub(crate) fn parse_price(response: &Value) -> Option<f64> {
     let purchasable = response
         .get("purchasable")
         .and_then(Value::as_bool)
@@ -190,12 +192,17 @@ impl ConnectionSource for Koleo {
 
 #[cfg(test)]
 mod tests {
+    //! Demonstrations for `Koleo`, on answers in the shape that its API sends.
+
     use serde_json::json;
 
-    use super::*;
+    use crate::koleo::{Koleo, parse_connections, parse_price};
+    use crate::site::SiteConnection;
+    use crate::site_testing::{answer_from_store, planned_search};
 
-    #[test]
-    fn connections_name_their_trains_by_brand_and_number() {
+    /// Connections name their trains by brand and number, and leave out walks.
+    #[tokio::test]
+    async fn connections_name_their_trains_by_brand_and_number() {
         let response = json!([
             { "uuid": "a", "departure": "2026-10-20T08:08:30+02:00",
               "legs": [{ "train_nr": 5332, "commercial_brand_id": 28 }] },
@@ -213,8 +220,14 @@ mod tests {
         );
         assert_eq!(connections[1].1.trains, ["EIP 5300", "REG 91234"]);
         assert_eq!(connections[1].1.second_class_price, None);
+        // A service for Koleo answers the same search from its store.
+        let search = planned_search("warszawa-centralna", "krakow-glowny", "2026-10-20T08:08", 1);
+        let found: Vec<SiteConnection> = connections.into_iter().map(|(_, found)| found).collect();
+        let kept = answer_from_store(Koleo::default(), &search, &found).await;
+        assert_eq!(kept, found);
     }
 
+    /// A price counts only when Koleo sells the connection.
     #[test]
     fn a_price_counts_only_when_koleo_sells_the_connection() {
         let sold = json!({ "price": "70.0", "purchasable": true });

@@ -129,14 +129,36 @@ fn stub_ride_minutes(from: GeoCoordinates, to: GeoCoordinates) -> u16 {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    //! Demonstrations for the journeys that the stub backend invents.
 
+    use std::sync::Arc;
+
+    use btt_geo::TimeZoneFinder;
+    use btt_model::{GeoCoordinates, LegPlanningResult};
+
+    use crate::input::leg_planning_inputs;
+    use crate::input_testing::{FOUR_CITIES, trip_with_places};
+    use crate::stub::{self, StubBackend};
+
+    /// The stub plans each leg as one direct train of its own railway.
+    #[test]
+    fn a_leg_is_one_invented_train() {
+        let stub = StubBackend::new(Arc::new(TimeZoneFinder::new()));
+        let inputs = leg_planning_inputs(&trip_with_places(&FOUR_CITIES));
+        let LegPlanningResult::Found(plan) = stub.plan_leg(&inputs[0].input) else {
+            panic!("The stub always finds a journey.");
+        };
+        assert_eq!(plan.chosen_journey.first_ride.train_label.operator, "stub");
+        assert!(plan.chosen_journey.later_rides.is_empty());
+    }
+
+    /// The ride time follows from the distance, at 100 km/h along a slightly longer path.
     #[test]
     fn ride_from_amsterdam_to_berlin_takes_about_seven_and_a_half_hours() {
         let amsterdam = GeoCoordinates::from_degrees(52.378_9, 4.900_3).unwrap();
         let berlin = GeoCoordinates::from_degrees(52.525_1, 13.369_4).unwrap();
         // 574 km times 1.3 at 100 km/h is about 448 minutes.
-        assert!((440..460).contains(&stub_ride_minutes(amsterdam, berlin)));
-        assert_eq!(stub_ride_minutes(amsterdam, amsterdam), 1);
+        assert!((440..460).contains(&stub::stub_ride_minutes(amsterdam, berlin)));
+        assert_eq!(stub::stub_ride_minutes(amsterdam, amsterdam), 1);
     }
 }

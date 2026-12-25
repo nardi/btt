@@ -18,105 +18,6 @@ use crate::format::{
     StopEventTimes, TimeZoneIndex, TimetableBundle, TrainLabelIndex,
 };
 
-/// Minutes in one day.
-const MINUTES_PER_DAY: u16 = 1440;
-
-/// Errors from assembling a bundle.
-#[derive(Debug, Error, PartialEq, Eq)]
-pub enum BundleBuildError {
-    /// The validity window is empty or longer than a service day bitset covers.
-    #[error("the validity window must last 1 to {MAXIMUM_VALIDITY_DAYS} days, not {0}")]
-    InvalidValidityWindow(u16),
-    /// A trip has fewer than two stops.
-    #[error("trip {0} has fewer than two stops")]
-    TooFewStops(usize),
-    /// A trip departs from a stop before it arrives, or arrives at a stop before it left the
-    /// previous one.
-    #[error("trip {0} goes back in time")]
-    TimesGoBackwards(usize),
-    /// A trip's first departure is not on its service date in UTC.
-    #[error("trip {0} does not depart on its service date")]
-    FirstDepartureOutsideServiceDate(usize),
-    /// A trip refers to a station that was not added.
-    #[error("trip {0} refers to an unknown station")]
-    UnknownStation(usize),
-    /// A trip has more stops than a route can hold.
-    #[error("trip {0} has more stops than a route can hold")]
-    TooManyStops(usize),
-    /// A trip runs on no day of the validity window.
-    #[error("trip {0} runs on no day of the validity window")]
-    NoServiceDays(usize),
-    /// A string is longer than a pooled string can hold.
-    #[error("a string is longer than {} bytes", u16::MAX)]
-    StringTooLong,
-    /// The bundle has more items than its indices can count.
-    #[error("the bundle has more {0} than its indices can count")]
-    TooManyItems(&'static str),
-}
-
-/// A station to add to a bundle.
-#[derive(Debug, Clone, PartialEq)]
-pub struct StationInput {
-    /// Name shown to the traveller.
-    pub name: String,
-    /// Location of the station.
-    pub coordinates: GeoCoordinates,
-    /// IANA time zone, such as "Europe/Vienna".
-    pub time_zone: String,
-    /// Station ID in the Trainline stations dataset, if matched.
-    pub trainline_station_id: Option<NonZeroU32>,
-}
-
-/// One stop of a trip to add to a bundle.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TripStopInput {
-    /// The station, as returned by `BundleBuilder::add_station`.
-    pub station: BundleStationIndex,
-    /// Arrival in minutes since 00:00 UTC on the service date.
-    pub arrival: u16,
-    /// Departure in minutes since 00:00 UTC on the service date.
-    pub departure: u16,
-    /// Whether passengers may board here.
-    pub boarding_allowed: bool,
-    /// Whether passengers may alight here.
-    pub alighting_allowed: bool,
-}
-
-/// How a train is shown to the traveller.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct TrainLabelInput {
-    /// Product or category, such as "ICE".
-    pub category: String,
-    /// Train number within the category.
-    pub number: String,
-    /// Name of the operating agency.
-    pub agency: String,
-    /// Whether the train has couchettes or sleepers.
-    pub offers_berths: bool,
-}
-
-/// A trip to add to a bundle.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TripInput {
-    /// Stops in travel order.
-    pub stops: Vec<TripStopInput>,
-    /// Days of the validity window on which the trip departs from its first stop.
-    pub service_days: ServiceDayBitset,
-    /// How the train is shown to the traveller.
-    pub train_label: TrainLabelInput,
-}
-
-/// Source and license of a feed to list in the bundle.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FeedAttributionInput {
-    /// Name of the feed.
-    pub feed_name: String,
-    /// License of the feed.
-    pub license: String,
-    /// Where the feed or its license is published.
-    pub url: String,
-}
-
 /// Collects stations, footpaths and trips and assembles them into a bundle.
 pub struct BundleBuilder {
     /// First day of the validity window.
@@ -178,7 +79,8 @@ impl BundleBuilder {
         Ok(BundleStationIndex(index))
     }
 
-    /// Adds a one-way footpath between two stations.
+    /// Adds a one-way footpath between two stations. Neither the builder nor `build` checks that
+    /// the stations were added.
     pub fn add_footpath(
         &mut self,
         from_station: BundleStationIndex,
@@ -303,6 +205,105 @@ impl BundleBuilder {
         Ok(())
     }
 }
+
+/// A station to add to a bundle.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StationInput {
+    /// Name shown to the traveller.
+    pub name: String,
+    /// Location of the station.
+    pub coordinates: GeoCoordinates,
+    /// IANA time zone, such as "Europe/Vienna".
+    pub time_zone: String,
+    /// Station ID in the Trainline stations dataset, if matched.
+    pub trainline_station_id: Option<NonZeroU32>,
+}
+
+/// A trip to add to a bundle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TripInput {
+    /// Stops in travel order.
+    pub stops: Vec<TripStopInput>,
+    /// Days of the validity window on which the trip departs from its first stop.
+    pub service_days: ServiceDayBitset,
+    /// How the train is shown to the traveller.
+    pub train_label: TrainLabelInput,
+}
+
+/// One stop of a trip to add to a bundle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TripStopInput {
+    /// The station, as returned by `BundleBuilder::add_station`.
+    pub station: BundleStationIndex,
+    /// Arrival in minutes since 00:00 UTC on the service date.
+    pub arrival: u16,
+    /// Departure in minutes since 00:00 UTC on the service date.
+    pub departure: u16,
+    /// Whether passengers may board here.
+    pub boarding_allowed: bool,
+    /// Whether passengers may alight here.
+    pub alighting_allowed: bool,
+}
+
+/// How a train is shown to the traveller.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TrainLabelInput {
+    /// Product or category, such as "ICE".
+    pub category: String,
+    /// Train number within the category.
+    pub number: String,
+    /// Name of the operating agency.
+    pub agency: String,
+    /// Whether the train has couchettes or sleepers.
+    pub offers_berths: bool,
+}
+
+/// Source and license of a feed to list in the bundle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FeedAttributionInput {
+    /// Name of the feed.
+    pub feed_name: String,
+    /// License of the feed.
+    pub license: String,
+    /// Where the feed or its license is published.
+    pub url: String,
+}
+
+/// Errors from assembling a bundle.
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum BundleBuildError {
+    /// The validity window is empty or longer than a service day bitset covers.
+    #[error("the validity window must last 1 to {MAXIMUM_VALIDITY_DAYS} days, not {0}")]
+    InvalidValidityWindow(u16),
+    /// A trip has fewer than two stops.
+    #[error("trip {0} has fewer than two stops")]
+    TooFewStops(usize),
+    /// A trip departs from a stop before it arrives, or arrives at a stop before it left the
+    /// previous one.
+    #[error("trip {0} goes back in time")]
+    TimesGoBackwards(usize),
+    /// A trip's first departure is not on its service date in UTC.
+    #[error("trip {0} does not depart on its service date")]
+    FirstDepartureOutsideServiceDate(usize),
+    /// A trip refers to a station that was not added.
+    #[error("trip {0} refers to an unknown station")]
+    UnknownStation(usize),
+    /// A trip has more stops than a route can hold.
+    #[error("trip {0} has more stops than a route can hold")]
+    TooManyStops(usize),
+    /// The service day bitset of a trip is empty.
+    #[error("trip {0} runs on no day of the validity window")]
+    NoServiceDays(usize),
+    /// A string is longer than a pooled string can hold.
+    #[error("a string is longer than {} bytes", u16::MAX)]
+    StringTooLong,
+    /// The bundle has more items than its indices can count.
+    #[error("the bundle has more {0} than its indices can count")]
+    TooManyItems(&'static str),
+}
+
+/// Minutes in one day.
+const MINUTES_PER_DAY: u16 = 1440;
 
 /// Returns the service days shifted forward, for a stop a trip reaches after midnight.
 fn shifted_service_days(service_days: ServiceDayBitset, days: u16) -> ServiceDayBitset {
@@ -593,5 +594,227 @@ impl<'input> BundleTables<'input> {
         });
         self.train_label_indices.insert(label, index);
         Ok(index)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! The tests add stations and trips to a builder and inspect the tables of the bundle.
+
+    use crate::builder::{
+        BundleBuildError, BundleBuilder, FeedAttributionInput, StationInput, TrainLabelInput,
+        TripInput, TripStopInput,
+    };
+    use crate::bundle_testing::{
+        RhineLine, empty_builder, first_days, ice, rhine_line, station, stop,
+    };
+    use crate::format::BundleStationIndex;
+
+    /// Returns a builder with two stations.
+    fn two_stations() -> (BundleBuilder, BundleStationIndex, BundleStationIndex) {
+        let mut builder = empty_builder();
+        let first = builder.add_station(station("A", 50.0, 8.0)).unwrap();
+        let second = builder.add_station(station("B", 50.5, 8.5)).unwrap();
+        (builder, first, second)
+    }
+
+    /// Returns an ICE trip that runs on the first day.
+    fn trip(number: &str, stops: Vec<TripStopInput>) -> TripInput {
+        TripInput {
+            stops,
+            service_days: first_days(1),
+            train_label: ice(number),
+        }
+    }
+
+    /// The bundle contains the stations, footpaths, trips and feeds that the builder received.
+    #[test]
+    fn the_bundle_contains_what_was_added() {
+        let RhineLine { mut builder, .. } = rhine_line();
+        builder.add_attribution(FeedAttributionInput {
+            feed_name: "DELFI".to_owned(),
+            license: "CC-BY-4.0".to_owned(),
+            url: "https://www.opendata-oepnv.de".to_owned(),
+        });
+        let bundle = builder.build().unwrap();
+        assert_eq!(bundle.header.bundle_version, 2_026_100_100);
+        assert_eq!(bundle.header.validity_days, 30);
+        assert_eq!(bundle.stations.len(), 3);
+        assert_eq!(bundle.footpaths_by_station.values.len(), 1);
+        assert_eq!(bundle.trips.len(), 1);
+        assert_eq!(bundle.stop_events.len(), 3);
+        assert_eq!(bundle.feed_attributions.len(), 1);
+    }
+
+    mod routes {
+        //! The builder groups trips into RAPTOR routes.
+
+        use crate::builder::TripInput;
+        use crate::bundle_testing::{first_days, ice, stop};
+
+        use super::{trip, two_stations};
+
+        /// Trips with the same stops share a route, sorted by their first departure.
+        #[test]
+        fn trips_with_the_same_stops_share_a_route() {
+            let (mut builder, a, b) = two_stations();
+            builder.add_trip(trip("later", vec![stop(a, 700, 700), stop(b, 760, 760)]));
+            builder.add_trip(trip("earlier", vec![stop(a, 600, 600), stop(b, 660, 660)]));
+            let bundle = builder.build().unwrap();
+            assert_eq!(bundle.raptor_routes.len(), 1);
+            assert_eq!(bundle.raptor_routes[0].trip_count, 2);
+            assert_eq!(bundle.stop_events[0].departure.0, 600);
+        }
+
+        /// A trip that overtakes another one has its own route.
+        ///
+        /// RAPTOR takes the first trip of a route that it can board, which is only the best
+        /// one when no later trip arrives earlier.
+        #[test]
+        fn an_overtaking_trip_gets_its_own_route() {
+            let (mut builder, a, b) = two_stations();
+            builder.add_trip(trip("slow", vec![stop(a, 600, 600), stop(b, 720, 720)]));
+            builder.add_trip(trip("fast", vec![stop(a, 610, 610), stop(b, 660, 660)]));
+            assert_eq!(builder.build().unwrap().raptor_routes.len(), 2);
+        }
+
+        /// A stop after midnight marks the next day at its station.
+        #[test]
+        fn a_stop_after_midnight_marks_the_next_day() {
+            let (mut builder, a, b) = two_stations();
+            builder.add_trip(TripInput {
+                stops: vec![stop(a, 1170, 1170), stop(b, 1950, 1950)],
+                service_days: first_days(1),
+                train_label: ice("night"),
+            });
+            let bundle = builder.build().unwrap();
+            assert_eq!(bundle.raptor_routes[0].longest_trip_days, 2);
+            let later = bundle.service_days_by_station[b.as_usize()];
+            assert!(!later.runs_on(0) && later.runs_on(1));
+        }
+    }
+
+    /// Equal labels, calendars, time zones and strings are stored once.
+    #[test]
+    fn equal_values_are_stored_once() {
+        let (mut builder, a, b) = two_stations();
+        for departure in [600, 700] {
+            builder.add_trip(TripInput {
+                stops: vec![stop(a, departure, departure), stop(b, 800, 800)],
+                service_days: first_days(3),
+                train_label: TrainLabelInput {
+                    category: "RE".to_owned(),
+                    number: "5".to_owned(),
+                    agency: "RE".to_owned(),
+                    offers_berths: false,
+                },
+            });
+        }
+        let bundle = builder.build().unwrap();
+        assert_eq!(bundle.train_labels.len(), 1);
+        assert_eq!(bundle.distinct_service_days.len(), 1);
+        assert_eq!(bundle.time_zone_names.len(), 1);
+        assert_eq!(
+            bundle.train_labels[0].category,
+            bundle.train_labels[0].agency
+        );
+    }
+
+    mod rejected_input {
+        //! The builder rejects input that a bundle cannot contain.
+
+        use chrono::NaiveDate;
+
+        use crate::builder::{BundleBuildError, BundleBuilder, TripInput, TripStopInput};
+        use crate::bundle_testing::{first_days, ice, stop};
+        use crate::format::{BundleStationIndex, ServiceDayBitset};
+
+        use super::{trip, two_stations};
+
+        /// The validity window lasts from 1 to 128 days.
+        #[test]
+        fn a_window_of_the_wrong_length_is_rejected() {
+            let start = NaiveDate::from_ymd_opt(2026, 10, 1).unwrap();
+            for days in [0, 129] {
+                let error = BundleBuilder::new(start, days, 1).err();
+                assert_eq!(error, Some(BundleBuildError::InvalidValidityWindow(days)));
+            }
+            assert!(BundleBuilder::new(start, 128, 1).is_ok());
+        }
+
+        /// A trip that cannot be travelled fails the build, and the error names its number.
+        #[test]
+        fn an_invalid_trip_is_rejected() {
+            let unknown = BundleStationIndex(9);
+            let (_, a, b) = two_stations();
+            let valid = vec![stop(a, 600, 600), stop(b, 660, 660)];
+            let cases = [
+                (vec![stop(a, 600, 600)], BundleBuildError::TooFewStops(0)),
+                (Vec::new(), BundleBuildError::TooFewStops(0)),
+                (
+                    vec![stop(a, 600, 600); usize::from(u16::MAX) + 1],
+                    BundleBuildError::TooManyStops(0),
+                ),
+                (
+                    vec![stop(a, 1440, 1440), stop(b, 1500, 1500)],
+                    BundleBuildError::FirstDepartureOutsideServiceDate(0),
+                ),
+                (
+                    vec![stop(a, 600, 600), stop(b, 590, 590)],
+                    BundleBuildError::TimesGoBackwards(0),
+                ),
+                (
+                    vec![stop(a, 600, 590), stop(b, 660, 660)],
+                    BundleBuildError::TimesGoBackwards(0),
+                ),
+                (
+                    vec![stop(a, 600, 600), stop(unknown, 660, 660)],
+                    BundleBuildError::UnknownStation(0),
+                ),
+            ];
+            for (stops, expected) in cases {
+                let (mut builder, ..) = two_stations();
+                builder.add_trip(trip("1", stops));
+                assert_eq!(builder.build().err(), Some(expected));
+            }
+            let (mut builder, ..) = two_stations();
+            builder.add_trip(TripInput {
+                stops: valid,
+                service_days: ServiceDayBitset::default(),
+                train_label: ice("1"),
+            });
+            assert_eq!(builder.build(), Err(BundleBuildError::NoServiceDays(0)));
+        }
+
+        /// A string of more than 65,535 bytes does not fit in a pooled string.
+        #[test]
+        fn a_long_string_is_rejected() {
+            let (mut builder, a, b) = two_stations();
+            let stops: Vec<TripStopInput> = vec![stop(a, 600, 600), stop(b, 660, 660)];
+            builder.add_trip(TripInput {
+                stops,
+                service_days: first_days(1),
+                train_label: ice(&"9".repeat(usize::from(u16::MAX) + 1)),
+            });
+            assert_eq!(builder.build(), Err(BundleBuildError::StringTooLong));
+        }
+    }
+
+    /// The error for too many time zones names them.
+    #[test]
+    fn too_many_time_zones_are_rejected() {
+        let mut builder = empty_builder();
+        for number in 0..=u32::from(u16::MAX) + 1 {
+            builder
+                .add_station(StationInput {
+                    time_zone: number.to_string(),
+                    ..station("A", 50.0, 8.0)
+                })
+                .unwrap();
+        }
+        assert_eq!(
+            builder.build(),
+            Err(BundleBuildError::TooManyItems("time zones"))
+        );
     }
 }

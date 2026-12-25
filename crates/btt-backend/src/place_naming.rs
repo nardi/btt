@@ -24,13 +24,33 @@ pub fn has_provisional_name(place: &TripPlace) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    //! Demonstrations for the names of places that reverse geocoding did not name yet.
 
+    use btt_model::GeoCoordinates;
+
+    use crate::place_naming::{has_provisional_name, provisional_place_name};
+    use crate::planning_testing::create_trip_to_krakow;
+
+    /// A provisional name has the coordinates with their hemispheres.
     #[test]
     fn provisional_names_show_hemispheres() {
         let vienna = GeoCoordinates::from_degrees(48.208_49, 16.372_52).unwrap();
         assert_eq!(provisional_place_name(vienna), "48.2085° N, 16.3725° E");
         let lisbon = GeoCoordinates::from_degrees(38.722_2, -9.139_3).unwrap();
         assert_eq!(provisional_place_name(lisbon), "38.7222° N, 9.1393° W");
+    }
+
+    /// A place is recognized as provisionally named only when its name matches its position.
+    ///
+    /// Reverse geocoding replaces only such names, so a name of the traveller is kept.
+    #[test]
+    fn a_name_from_the_coordinates_is_provisional() {
+        let trip = create_trip_to_krakow();
+        let mut place = trip.itinerary.trip_places().next().unwrap().clone();
+        assert!(!has_provisional_name(&place));
+
+        place.name = provisional_place_name(place.coordinates);
+
+        assert!(has_provisional_name(&place));
     }
 }

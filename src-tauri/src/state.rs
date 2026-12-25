@@ -10,7 +10,7 @@ use btt_fares::{FareData, PriceBook};
 use btt_geo::{PUBLIC_PHOTON_BASE_URL, PhotonClient, TimeZoneFinder};
 use btt_model::{
     CommandError, LegPlanningResult, PlanningSessionEvent, Trip, TripEdit, TripEditNotices,
-    TripEditOutcome, TripHistory, TripId,
+    TripEditOutcome, TripHistory, TripId, apply_edit,
 };
 use btt_planner::{
     DEFAULT_PLANNING_DEBOUNCE, LegCacheKey, LegPlanningBackend, LegResultStore, PlaceIndex,
@@ -24,8 +24,8 @@ use rustc_hash::FxHashMap;
 use smol_str::SmolStr;
 use tauri::ipc::Channel;
 
+use crate::live_quote_log::LiveQuoteLogEntry;
 use crate::log_buffer::RecentLogLines;
-use crate::ticket_report::LiveQuoteLogEntry;
 use crate::timetable_updates::{
     KEPT_BUNDLE_FILES, TimetableUpdates, bundle_file_name, prune_bundles,
 };
@@ -176,8 +176,8 @@ impl AppState {
     /// # Errors
     ///
     /// Returns an error when the HTTP client for Photon cannot be built.
-    pub fn new(
-        app: tauri::AppHandle,
+    pub fn new<R: tauri::Runtime>(
+        app: tauri::AppHandle<R>,
         storage: Storage,
         data_directory: &Path,
         recent_log_lines: RecentLogLines,
@@ -208,7 +208,6 @@ impl AppState {
         } else {
             tracing::info!("no timetable bundle, the app asks for a download");
         }
-        // The data files are compiled in and a test in `btt-fares` loads them, so this cannot fail.
         let storage = Arc::new(storage);
         let quote_store: Arc<dyn QuoteStore> = Arc::new(StorageQuoteStore(Arc::clone(&storage)));
         let trenitalia_service =
@@ -544,7 +543,7 @@ impl AppState {
             return Ok(());
         }
         let mut trip = open_trip.trip.clone();
-        trip.apply_edit(edit).map_err(CommandError::InvalidEdit)?;
+        apply_edit(&mut trip, edit).map_err(CommandError::InvalidEdit)?;
         self.storage.save_trip(&trip)?;
         open_trip.trip = trip.clone();
         open_trip.planning_session.trip_changed_elsewhere(trip);
@@ -628,4 +627,208 @@ fn find_bundle(data_directory: &Path) -> Option<PathBuf> {
                 .is_some_and(|extension| extension == "bundle")
         })
         .max()
+}
+
+#[cfg(test)]
+mod tests {
+    //! Demonstrations of the state that the commands share.
+
+    use btt_model::{Trip, TripEdit};
+    use chrono::Days;
+
+    use crate::app_testing::{MockDesktopApp, WARSAW, add_place, event_channel, wait_for_event};
+    use crate::commands::today_utc;
+    use crate::state::{AppState, OpenTrip};
+
+    /// Returns a trip that starts in a week.
+    fn trip_in_a_week() -> Trip {
+        Trip::new("Poland".into(), today_utc() + Days::new(7))
+    }
+
+    /// An open trip is planned, and an edit from the frontend changes and saves it.
+    #[tokio::test]
+    async fn an_edit_of_an_open_trip_is_applied_and_saved() {
+        let app = MockDesktopApp::new("state-edit");
+        let state: &AppState = &app.state();
+        let trip = trip_in_a_week();
+        let (channel, _events) = event_channel();
+        state.open_trip(trip.clone(), channel).unwrap();
+
+        let outcome = state
+            .apply_edit_from_frontend(trip.id, add_place("Warsaw", WARSAW))
+            .unwrap();
+
+        let open_trips = state.open_trips();
+        let open_trip: &OpenTrip = &open_trips[&trip.id];
+        assert_eq!(open_trip.trip, outcome.trip);
+        assert_eq!(
+            open_trip.history.state().undo_description,
+            outcome.history.undo_description
+        );
+        assert_eq!(
+            state.storage.load_trip(trip.id).unwrap(),
+            Some(outcome.trip)
+        );
+    }
+
+    /// Undo returns to the trip before the edit, and redo applies the edit again.
+    #[tokio::test]
+    async fn undo_and_redo_move_through_the_history() {
+        let app = MockDesktopApp::new("state-history");
+        let state = app.state();
+        let trip = trip_in_a_week();
+        let (channel, _events) = event_channel();
+        state.open_trip(trip.clone(), channel).unwrap();
+        let edit = TripEdit::RenameTrip("Baltic".into());
+        state.apply_edit_from_frontend(trip.id, edit).unwrap();
+
+        let undone = state.undo_edit(trip.id).unwrap().unwrap();
+        let redone = state.redo_edit(trip.id).unwrap().unwrap();
+
+        assert_eq!(undone.trip.name, "Poland");
+        assert_eq!(redone.trip.name, "Baltic");
+        assert!(state.redo_edit(trip.id).unwrap().is_none());
+    }
+
+    /// The frontend receives a change that the backend makes, only while it still applies.
+    #[tokio::test]
+    async fn a_change_from_the_backend_is_sent_to_the_frontend() {
+        let app = MockDesktopApp::new("state-backend-edit");
+        let state = app.state();
+        let trip = trip_in_a_week();
+        let (channel, mut events) = event_channel();
+        state.open_trip(trip.clone(), channel).unwrap();
+
+        let rename = TripEdit::RenameTrip("Ignored".into());
+        state
+            .apply_edit_from_backend(trip.id, rename, |_| false)
+            .unwrap();
+        let rename = TripEdit::RenameTrip("Baltic".into());
+        state
+            .apply_edit_from_backend(trip.id, rename, |trip| trip.name == "Poland")
+            .unwrap();
+
+        let changed = wait_for_event(&mut events, |event| match event {
+            btt_model::PlanningSessionEvent::TripChanged(trip) => Some(trip),
+            _ => None,
+        })
+        .await;
+        assert_eq!(changed.name, "Baltic");
+    }
+
+    mod timetable {
+        //! The timetable that the state plans with.
+
+        use btt_model::CommandError;
+        use chrono::Days;
+
+        use super::trip_in_a_week;
+        use crate::app_testing::{
+            MockDesktopApp, TIMETABLE_VERSION, event_channel, write_timetable,
+        };
+        use crate::commands::today_utc;
+
+        /// A downloaded bundle of a newer version replaces the one in use.
+        #[tokio::test]
+        async fn a_newer_bundle_replaces_the_one_in_use() {
+            let app = MockDesktopApp::new("state-activate");
+            let state = app.state();
+            let newer = TIMETABLE_VERSION + 1;
+            write_timetable(app.directory(), newer);
+            let before = state.bundle_path();
+
+            state.activate_bundle(newer).await.unwrap();
+
+            assert_eq!(state.installed_bundle().unwrap().version, newer);
+            assert_ne!(state.bundle_path(), before);
+            assert_eq!(state.planning_backend().unwrap().bundle_version(), newer);
+        }
+
+        /// A start date must be one of the days that the timetable covers.
+        #[test]
+        fn a_start_date_outside_the_timetable_is_rejected() {
+            let app = MockDesktopApp::new("state-start-date");
+            let state = app.state();
+
+            assert!(state.check_start_date(today_utc()).is_ok());
+            let error = state
+                .check_start_date(today_utc() - Days::new(1))
+                .unwrap_err();
+
+            assert!(matches!(
+                error,
+                CommandError::StartDateOutsideTimetable { .. }
+            ));
+        }
+
+        /// Without a timetable no trip opens, and places are searched among the cities.
+        #[test]
+        fn without_a_timetable_only_the_cities_can_be_searched() {
+            let app = MockDesktopApp::without_timetable("state-empty");
+            let state = app.state();
+            let (channel, _events) = event_channel();
+
+            let opened = state.open_trip(trip_in_a_week(), channel);
+
+            assert!(matches!(opened, Err(CommandError::Timetable { .. })));
+            assert!(state.current_backend().is_none());
+            let results = state.with_place_index(|index| index.search("Warsaw"));
+            assert!(!results.is_empty());
+        }
+    }
+
+    mod adapters {
+        //! The adapters between the planner, the database and the frontend.
+
+        use std::sync::Arc;
+
+        use btt_model::{LegPlanningResult, NoJourneyReason};
+        use btt_planner::{LegCacheKey, LegResultStore as _, PlanningEventSink as _};
+
+        use super::trip_in_a_week;
+        use crate::app_testing::{MockDesktopApp, event_channel, wait_for_event};
+        use crate::state::{ChannelEventSink, StorageLegResultStore};
+
+        /// A planned leg is kept in the database under its cache key.
+        #[test]
+        fn a_stored_leg_result_loads_again() {
+            let app = MockDesktopApp::without_timetable("state-leg-store");
+            let store = StorageLegResultStore(Arc::clone(&app.state().storage));
+            let result = LegPlanningResult::NoJourneyFound(NoJourneyReason::NoConnectionInWindow);
+
+            store.store(LegCacheKey(7), 1, &result);
+
+            assert_eq!(store.load(LegCacheKey(7)), Some(result));
+            assert_eq!(store.load(LegCacheKey(8)), None);
+        }
+
+        /// A planning event goes to the channel that the frontend passed.
+        #[tokio::test]
+        async fn an_event_sink_sends_events_on_the_channel() {
+            let (channel, mut events) = event_channel();
+            let sink = ChannelEventSink(channel);
+            let trip = trip_in_a_week();
+
+            sink.send_event(btt_model::PlanningSessionEvent::TripChanged(Box::new(
+                trip.clone(),
+            )));
+
+            let changed = wait_for_event(&mut events, |event| match event {
+                btt_model::PlanningSessionEvent::TripChanged(trip) => Some(*trip),
+                _ => None,
+            })
+            .await;
+            assert_eq!(changed, trip);
+        }
+
+        /// The exchange rates of the database convert a price, and EUR needs no rate.
+        #[tokio::test]
+        async fn a_saved_exchange_rate_converts_a_currency() {
+            let app = MockDesktopApp::without_timetable("state-rates");
+            let state = app.state();
+
+            assert_eq!(state.euro_per("PLN").await, Some(0.25));
+            assert_eq!(state.euro_per("EUR").await, Some(1.0));
+        }
+    }
 }

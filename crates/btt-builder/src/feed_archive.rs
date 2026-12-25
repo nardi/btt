@@ -185,3 +185,55 @@ pub fn column_or_null(columns: &[String], name: &str) -> String {
         "NULL".to_owned()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    //! Demonstrations for reading the files of a feed ZIP.
+
+    use crate::database::ZipReading;
+    use crate::feed_archive::{FeedArchive, FeedArchiveError, column_or_null};
+    use crate::feed_testing::{FixtureFeed, create_temporary_directory};
+
+    /// The header line of a feed file says which optional columns a statement can name.
+    #[test]
+    fn reads_the_columns_of_a_feed_file() {
+        let fixture = FixtureFeed::write("feed-columns");
+        let archive = FeedArchive::open(&fixture.zip_path).unwrap();
+        assert!(archive.has("routes.txt"));
+        let columns = archive.columns("routes.txt").unwrap();
+        assert_eq!(
+            columns,
+            ["route_id", "agency_id", "route_short_name", "route_type"]
+        );
+        assert_eq!(column_or_null(&columns, "agency_id"), "\"agency_id\"");
+        assert_eq!(column_or_null(&columns, "route_desc"), "NULL");
+        assert!(!archive.has("frequencies.txt"));
+        assert!(archive.columns("frequencies.txt").unwrap().is_empty());
+    }
+
+    /// Without `zipfs`, a file is unpacked and SQL reads the unpacked copy.
+    #[test]
+    fn unpacks_a_file_for_sql() {
+        let fixture = FixtureFeed::write("feed-unpacking");
+        let archive = FeedArchive::open(&fixture.zip_path).unwrap();
+        let directory = fixture.directory.join("unpacked");
+        let location = archive
+            .csv_location("agency.txt", &ZipReading::Unpacked(directory.clone()))
+            .unwrap();
+        let unpacked = directory.join("at_Rail.gtfs").join("agency.txt");
+        assert!(unpacked.exists());
+        assert!(location.ends_with("/at_Rail.gtfs/agency.txt'"));
+    }
+
+    /// A missing file and a file that is not a ZIP are different errors.
+    #[test]
+    fn rejects_what_is_not_a_zip() {
+        let directory = create_temporary_directory("broken-feed");
+        let missing = FeedArchive::open(&directory.join("missing.zip"));
+        assert!(matches!(missing, Err(FeedArchiveError::Io { .. })));
+        let path = directory.join("text.zip");
+        std::fs::write(&path, "not a ZIP").unwrap();
+        let broken = FeedArchive::open(&path);
+        assert!(matches!(broken, Err(FeedArchiveError::Zip { .. })));
+    }
+}

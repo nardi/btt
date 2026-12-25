@@ -1,79 +1,64 @@
-//! The sources that price a single ticket, tried from the most to the least exact.
+//! `PriceBook`, which tries the sources that price a single ticket from the most to the least
+//! exact.
+//!
+//! It also contains `FreeTravel`, the source for countries where trains cost nothing.
 
-use btt_model::{EuroCents, Price, PriceKind, PriceSource, RideDescription, RunDescription};
-use chrono::NaiveDate;
+use btt_model::{EuroCents, Price, PriceKind, PriceSource};
 
 use crate::FareData;
+use crate::night_fares::NightTrainTickets;
+use crate::price_source::{RideFacts, TicketPriceSource};
 
-/// What a price source needs to know about one ride.
-#[derive(Debug, Clone, Copy)]
-pub struct RideFacts<'a> {
-    /// Country of the boarding station as a two-letter code, if known.
-    pub from_country: Option<&'a str>,
-    /// Country of the alighting station, if known.
-    pub to_country: Option<&'a str>,
-    /// The operator as the app names it, such as `db-fernverkehr`. Empty when not known.
-    pub operator: &'a str,
-    /// Category of the train, such as "ICE".
-    pub category: &'a str,
-    /// Length of the ride along its line, in kilometres.
-    pub distance_kilometres: f64,
-    /// Whether the train has couchettes or sleepers.
-    pub offers_berths: bool,
-    /// The train as category and number, such as `ICE 848`. Empty when not known.
-    pub train: &'a str,
-    /// The day the train leaves, if known.
-    pub date: Option<NaiveDate>,
+/// The price sources in the order they are tried.
+pub struct PriceBook {
+    /// Sources from the most to the least exact. The last one prices every run.
+    sources: Vec<Box<dyn TicketPriceSource>>,
 }
 
-impl<'a> RideFacts<'a> {
-    /// Returns the facts of a ride as a live price request describes it. The day is not known
-    /// from the ride alone.
-    pub fn of_description(ride: &'a RideDescription) -> Self {
-        Self {
-            from_country: ride.from_country.as_deref(),
-            to_country: ride.to_country.as_deref(),
-            operator: &ride.operator,
-            category: &ride.category,
-            distance_kilometres: f64::from(ride.distance_metres) / 1000.0,
-            offers_berths: ride.offers_berths,
-            train: &ride.train,
-            date: None,
-        }
+impl PriceBook {
+    /// Builds the book of the sources that the data files provide.
+    pub fn from_data(data: &FareData) -> Self {
+        let mut sources: Vec<Box<dyn TicketPriceSource>> = vec![Box::new(FreeTravel::LUXEMBOURG)];
+        sources.extend(
+            data.tariffs
+                .iter()
+                .map(|tariff| Box::new(tariff.clone()) as Box<dyn TicketPriceSource>),
+        );
+        sources.push(Box::new(NightTrainTickets(data.night_fares.clone())));
+        sources.push(Box::new(data.price_model.clone()));
+        Self { sources }
     }
 
-    /// Returns the facts of the rides of a run as a live price request describes it, with the
-    /// day of the first departure on every ride.
-    pub fn of_run(run: &'a RunDescription) -> Vec<Self> {
-        run.rides
+    /// Builds a book from the given sources. The last one has to price every run.
+    pub fn from_sources(sources: Vec<Box<dyn TicketPriceSource>>) -> Self {
+        Self { sources }
+    }
+
+    /// Returns the price of one ticket that covers the run, from the first source that knows it.
+    ///
+    /// # Panics
+    ///
+    /// Panics when no source prices the run, which the last source of a book never allows.
+    pub fn price_run(&self, run: &[RideFacts<'_>]) -> Price {
+        self.sources
             .iter()
-            .map(|ride| Self {
-                date: Some(run.local_departure.date()),
-                ..Self::of_description(ride)
-            })
-            .collect()
+            .find_map(|source| source.price_run(run))
+            .expect("the last source of a price book prices every run")
     }
-}
-
-/// Prices a run of consecutive rides that one ticket covers.
-pub trait TicketPriceSource: Send + Sync {
-    /// Returns the price of one ticket for the whole run, or `None` when the source does not
-    /// know the run, and the next source gets to try.
-    fn price_run(&self, run: &[RideFacts<'_>]) -> Option<Price>;
 }
 
 /// A country where trains inside the country cost nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FreeTravel {
+pub(crate) struct FreeTravel {
     /// The two-letter code of the country.
-    pub country: &'static str,
+    pub(crate) country: &'static str,
     /// What the traveller should know, for the price note.
-    pub note: &'static str,
+    pub(crate) note: &'static str,
 }
 
 impl FreeTravel {
     /// Public transport inside Luxembourg is free in second class.
-    pub const LUXEMBOURG: Self = Self {
+    pub(crate) const LUXEMBOURG: Self = Self {
         country: "LU",
         note: "Public transport inside Luxembourg is free in second class. First class needs a \
                ticket.",
@@ -101,48 +86,17 @@ impl TicketPriceSource for FreeTravel {
     }
 }
 
-/// The price sources in the order they are tried.
-pub struct PriceBook {
-    /// Sources from the most to the least exact. The last one prices every run.
-    sources: Vec<Box<dyn TicketPriceSource>>,
-}
-
-impl PriceBook {
-    /// Builds the book of the sources that the data files provide.
-    pub fn from_data(data: &FareData) -> Self {
-        let mut sources: Vec<Box<dyn TicketPriceSource>> = vec![Box::new(FreeTravel::LUXEMBOURG)];
-        sources.extend(
-            data.tariffs
-                .iter()
-                .map(|tariff| Box::new(tariff.clone()) as Box<dyn TicketPriceSource>),
-        );
-        sources.push(Box::new(crate::NightTrainTickets(data.night_fares.clone())));
-        sources.push(Box::new(data.price_model.clone()));
-        Self { sources }
-    }
-
-    /// Builds a book from the given sources. The last one has to price every run.
-    pub fn from_sources(sources: Vec<Box<dyn TicketPriceSource>>) -> Self {
-        Self { sources }
-    }
-
-    /// Returns the price of one ticket that covers the run, from the first source that knows it.
-    ///
-    /// # Panics
-    ///
-    /// Panics when no source prices the run, which the last source of a book never allows.
-    pub fn price_run(&self, run: &[RideFacts<'_>]) -> Price {
-        self.sources
-            .iter()
-            .find_map(|source| source.price_run(run))
-            .expect("the last source of a price book prices every run")
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::*;
+    //! Demonstrations for `PriceBook` and `FreeTravel`.
 
+    use btt_model::{EuroCents, PriceKind};
+
+    use crate::FareData;
+    use crate::price_book::{FreeTravel, PriceBook};
+    use crate::price_source::{RideFacts, TicketPriceSource};
+
+    /// Returns a regional ride of 30 km between two countries, or inside one country.
     fn ride<'a>(from: &'a str, to: &'a str) -> RideFacts<'a> {
         RideFacts {
             from_country: Some(from),
@@ -156,6 +110,18 @@ mod tests {
         }
     }
 
+    /// The book of the data files prices free rides as free and estimates other rides.
+    #[test]
+    fn the_book_takes_the_first_source_that_knows_the_run() {
+        let data = FareData::bundled().unwrap();
+        let book = PriceBook::from_data(&data);
+        assert_eq!(book.price_run(&[ride("LU", "LU")]).high, EuroCents::ZERO);
+        let across_the_border = book.price_run(&[ride("LU", "BE")]);
+        assert_eq!(across_the_border.kind, PriceKind::Range);
+        assert!(across_the_border.high > EuroCents::ZERO);
+    }
+
+    /// Trains inside Luxembourg are free, and a run that leaves the country is not.
     #[test]
     fn trains_inside_luxembourg_are_free() {
         let free = FreeTravel::LUXEMBOURG;

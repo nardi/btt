@@ -11,7 +11,7 @@ use reqwest::Client;
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
-use crate::QuoteError;
+use crate::error::QuoteError;
 use crate::site::{
     ConnectionSearch, ConnectionSource, SiteConnection, check_status, local_time, lowest,
 };
@@ -69,7 +69,7 @@ impl Snalltaget {
 /// # Errors
 ///
 /// Returns an error when the answer has no list of routes.
-pub fn parse_connections(response: &Value) -> Result<Vec<SiteConnection>, QuoteError> {
+pub(crate) fn parse_connections(response: &Value) -> Result<Vec<SiteConnection>, QuoteError> {
     let routes = response
         .pointer("/offer/travels/0/routes")
         .and_then(Value::as_array)
@@ -157,10 +157,16 @@ impl ConnectionSource for Snalltaget {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    //! Demonstrations for `Snalltaget`, on answers in the shape that the site sends.
 
-    #[test]
-    fn routes_take_the_lowest_bundle_of_each_class() {
+    use serde_json::json;
+
+    use crate::site_testing::{answer_from_store, planned_search};
+    use crate::snalltaget::{Snalltaget, parse_connections};
+
+    /// A route takes the price of the cheapest bundle of each class.
+    #[tokio::test]
+    async fn routes_take_the_lowest_bundle_of_each_class() {
         let response = json!({ "offer": {
             "productFamilies": [
                 { "id": "SPNF", "travelClass": "SECOND" },
@@ -185,5 +191,9 @@ mod tests {
         assert_eq!(connections[0].trains, ["Snälltåget 3943", "Snälltåget 301"]);
         assert_eq!(connections[0].second_class_price, Some(698.0));
         assert_eq!(connections[0].first_class_price, Some(1890.0));
+        // A service for Snälltåget answers the same search from its store.
+        let search = planned_search("740000001", "Berlin", "2026-11-19T16:25", 2);
+        let kept = answer_from_store(Snalltaget::default(), &search, &connections).await;
+        assert_eq!(kept, connections);
     }
 }

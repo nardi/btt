@@ -18,10 +18,10 @@ use smallvec::SmallVec;
 use smol_str::SmolStr;
 
 /// Largest number of results a local search returns.
-pub const LOCAL_RESULT_LIMIT: usize = 8;
+const LOCAL_RESULT_LIMIT: usize = 8;
 
 /// Largest number of results that an online search adds after the local results.
-pub const ONLINE_RESULT_LIMIT: usize = 5;
+const ONLINE_RESULT_LIMIT: usize = 5;
 
 /// Furthest a station may lie from a city for its context to name the city, in meters.
 const NEARBY_CITY_METERS: f64 = 25_000.0;
@@ -476,13 +476,23 @@ fn push_folded(folded: &mut String, character: char) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    //! Demonstrations for local place search among the cities of the link dictionary.
 
+    use std::sync::OnceLock;
+
+    use btt_geo::TimeZoneFinder;
+    use btt_model::{GeoCoordinates, PlaceSearchResult};
+    use smol_str::SmolStr;
+
+    use crate::place_search::{self, PlaceIndex};
+
+    /// Returns the index over the cities, which the tests share.
     fn index() -> &'static PlaceIndex {
         static INDEX: OnceLock<PlaceIndex> = OnceLock::new();
         INDEX.get_or_init(|| PlaceIndex::new(None, &TimeZoneFinder::new()))
     }
 
+    /// Returns a result as an online search would return it.
     fn result(name: &str, latitude: f64, longitude: f64) -> PlaceSearchResult {
         PlaceSearchResult {
             name: name.into(),
@@ -491,15 +501,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn folding_removes_case_diacritics_and_punctuation() {
-        assert_eq!(folded_words("Köln Hbf"), ["koln", "hbf"]);
-        assert_eq!(folded_words("'s-Hertogenbosch"), ["s", "hertogenbosch"]);
-        assert_eq!(folded_words("Gießen"), ["giessen"]);
-        assert_eq!(folded_words("Łódź Fabryczna"), ["lodz", "fabryczna"]);
-        assert_eq!(folded_words("İstanbul"), ["istanbul"]);
-    }
-
+    /// An English name finds the city, with its country as context.
     #[test]
     fn an_english_name_finds_the_city_with_its_country() {
         let results = index().search("vienna");
@@ -507,6 +509,7 @@ mod tests {
         assert_eq!(results[0].context, "Austria");
     }
 
+    /// A query without diacritics finds the local name and shows it with its diacritics.
     #[test]
     fn a_local_name_without_diacritics_shows_the_local_name() {
         let results = index().search("koln");
@@ -515,6 +518,7 @@ mod tests {
         assert_eq!(results[0].name, "Zürich");
     }
 
+    /// The bigger city comes first when a prefix matches several cities.
     #[test]
     fn a_prefix_finds_the_bigger_city_first() {
         let results = index().search("fra");
@@ -522,17 +526,14 @@ mod tests {
         assert_eq!(results[1].name, "Frankfurt (Oder)");
     }
 
+    /// Every word of the query has to match the name.
     #[test]
     fn every_query_word_has_to_match() {
         assert_ne!(index().search("frankfurt main"), Vec::new());
         assert_eq!(index().search("frankfurt nowhere"), Vec::new());
     }
 
-    #[test]
-    fn a_query_without_letters_finds_nothing() {
-        assert_eq!(index().search(" - "), Vec::new());
-    }
-
+    /// An online search adds only the places that the local search does not have.
     #[test]
     fn online_results_that_the_local_search_has_are_left_out() {
         let extras = index().online_extras(
@@ -546,12 +547,55 @@ mod tests {
         assert!(extras[0].coordinates.longitude.degrees() < 0.0);
     }
 
+    /// A search returns a limited number of local and of online results.
     #[test]
-    fn a_differently_named_result_at_the_same_point_is_the_same_place() {
-        let left = result("Wien Hbf", 48.1851, 16.3762);
-        let right = result("Wien Hauptbahnhof", 48.1852, 16.3763);
-        assert!(results_are_same_place(&left, &right));
-        let far = result("Wien Meidling", 48.1747, 16.3333);
-        assert!(!results_are_same_place(&left, &far));
+    fn a_search_limits_the_number_of_results() {
+        assert_eq!(index().search("b").len(), place_search::LOCAL_RESULT_LIMIT);
+        let online_results = (0..20).map(|number| {
+            // The results are about 111 km apart, so none is the same place as another.
+            result("Nowhere", f64::from(number) - 10.0, -150.0)
+        });
+        let extras = index().online_extras("nowhere", online_results);
+        assert_eq!(extras.len(), place_search::ONLINE_RESULT_LIMIT);
+    }
+
+    /// The comparison of names and places.
+    mod matching {
+        use super::{index, result};
+        use crate::place_search;
+
+        /// The comparison of names ignores case, diacritics and punctuation.
+        #[test]
+        fn folding_removes_case_diacritics_and_punctuation() {
+            assert_eq!(place_search::folded_words("Köln Hbf"), ["koln", "hbf"]);
+            assert_eq!(
+                place_search::folded_words("'s-Hertogenbosch"),
+                ["s", "hertogenbosch"]
+            );
+            assert_eq!(place_search::folded_words("Gießen"), ["giessen"]);
+            assert_eq!(
+                place_search::folded_words("Łódź Fabryczna"),
+                ["lodz", "fabryczna"]
+            );
+            assert_eq!(place_search::folded_words("İstanbul"), ["istanbul"]);
+        }
+
+        /// Two results at the same point are the same place, even with different names.
+        ///
+        /// Sources name some stations differently, such as "Wien Hbf" and "Wien Hauptbahnhof".
+        #[test]
+        fn a_differently_named_result_at_the_same_point_is_the_same_place() {
+            let left = result("Wien Hbf", 48.1851, 16.3762);
+            let right = result("Wien Hauptbahnhof", 48.1852, 16.3763);
+            assert!(place_search::results_are_same_place(&left, &right));
+            let far = result("Wien Meidling", 48.1747, 16.3333);
+            assert!(!place_search::results_are_same_place(&left, &far));
+        }
+
+        /// A query without letters or digits finds nothing.
+        #[test]
+        fn a_query_without_letters_finds_nothing() {
+            assert_eq!(index().search(" - "), Vec::new());
+        }
     }
 }

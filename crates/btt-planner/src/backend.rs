@@ -15,7 +15,7 @@ use crate::pricing::{JourneyPricer, NoPrice};
 #[cfg(test)]
 use crate::stub::StubBackend;
 
-/// Revision of the planner's results. Cached results are `postcard` bytes, which don't
+/// Revision of the planner's results. Cached results are `postcard` bytes, which do not
 /// survive a change to the layout of `LegPlanningResult`, and a change to the planning logic
 /// makes them stale. Either change raises this number, so the app drops the old results.
 const LEG_PLAN_REVISION: u64 = 22;
@@ -222,5 +222,111 @@ impl<P: JourneyPricer> LegPlanningBackend<P> {
             Self::Stub(_) => "stub",
             Self::TimetableBundle(_) => "timetable bundle",
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Demonstrations for the two backends on the only leg of a trip from Berlin to Hamburg.
+
+    use std::sync::Arc;
+
+    use btt_geo::TimeZoneFinder;
+    use btt_model::LegPlanningResult;
+    use chrono::NaiveDate;
+    use tokio_util::sync::CancellationToken;
+
+    use crate::backend::LegPlanningBackend;
+    use crate::bundle_router::TimetableBundleRouter;
+    use crate::bundle_testing::{BERLIN_AND_HAMBURG, berlin_hamburg_bundle};
+    use crate::input::{LegPlanningInput, leg_planning_inputs};
+    use crate::input_testing::trip_with_places;
+    use crate::pricing::NoPrice;
+    use crate::stub::StubBackend;
+
+    /// Returns a backend that searches the bundle of one train.
+    fn bundle_backend() -> LegPlanningBackend {
+        let router = TimetableBundleRouter::from_loaded(
+            berlin_hamburg_bundle(),
+            Arc::new(TimeZoneFinder::new()),
+            NoPrice,
+        );
+        LegPlanningBackend::TimetableBundle(Arc::new(router))
+    }
+
+    /// Returns the planning input of the leg from Berlin to Hamburg.
+    fn leg_input() -> LegPlanningInput {
+        leg_planning_inputs(&trip_with_places(&BERLIN_AND_HAMBURG))[0]
+            .input
+            .clone()
+    }
+
+    /// The bundle backend finds the train of the leg.
+    #[tokio::test]
+    async fn the_bundle_backend_plans_a_leg() {
+        let backend = bundle_backend();
+        let result = backend
+            .plan_leg(&leg_input(), &CancellationToken::new())
+            .await;
+        let LegPlanningResult::Found(plan) = &result else {
+            panic!("The leg has a journey, not {result:?}.");
+        };
+        assert_eq!(plan.chosen_journey.first_ride.train_label.category, "ICE");
+
+        // The explanation for a problem report contains the same plan.
+        let explanation = backend.explain_leg(&leg_input()).await;
+        assert_eq!(explanation.result, result);
+        assert!(!explanation.ranked_journeys.is_empty());
+    }
+
+    /// The backend describes the timetable that it plans with.
+    #[test]
+    fn the_bundle_backend_describes_its_timetable() {
+        let backend = bundle_backend();
+        let first_day = NaiveDate::from_ymd_opt(2026, 10, 1).unwrap();
+        let last_day = NaiveDate::from_ymd_opt(2026, 10, 7).unwrap();
+        assert_eq!(backend.validity_window(), Some((first_day, last_day)));
+        assert_eq!(backend.bundle_version(), 1);
+        assert!(backend.place_index().is_some());
+        assert!(backend.operator_ends().is_empty());
+        assert_eq!(backend.kind_name(), "timetable bundle");
+    }
+
+    /// The stub backend, which has no timetable.
+    mod without_timetable {
+        use std::sync::Arc;
+
+        use btt_geo::TimeZoneFinder;
+
+        use crate::backend::LegPlanningBackend;
+        use crate::pricing::NoPrice;
+        use crate::stub::StubBackend;
+
+        /// Returns a stub backend.
+        fn stub_backend() -> LegPlanningBackend<NoPrice> {
+            LegPlanningBackend::Stub(StubBackend::new(Arc::new(TimeZoneFinder::new())))
+        }
+
+        /// A backend without a timetable has no places, no operators and no validity window.
+        #[test]
+        fn it_has_nothing_to_describe() {
+            let backend = stub_backend();
+            assert_eq!(backend.validity_window(), None);
+            assert_eq!(backend.bundle_version(), 0);
+            assert!(backend.place_index().is_none());
+            assert!(backend.operator_ends().is_empty());
+            assert!(backend.feed_attributions().is_empty());
+            assert_eq!(backend.kind_name(), "stub");
+        }
+    }
+
+    /// Each backend has its own namespace in the result cache.
+    ///
+    /// The app never reads a result of one backend as a result of another.
+    #[test]
+    fn each_backend_has_its_own_cache_namespace() {
+        let stub: LegPlanningBackend =
+            LegPlanningBackend::Stub(StubBackend::new(Arc::new(TimeZoneFinder::new())));
+        assert_ne!(stub.cache_namespace(), bundle_backend().cache_namespace());
     }
 }

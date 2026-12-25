@@ -20,10 +20,10 @@ use btt_model::{
 use btt_planner::{FareSampleRide, LegPlanningBackend};
 use rustc_hash::FxHashMap;
 use smol_str::SmolStr;
-use tauri::{AppHandle, Manager as _};
+use tauri::{AppHandle, Manager as _, Runtime};
 
+use crate::live_quote_log::LiveQuoteOutcome;
 use crate::state::AppState;
-use crate::ticket_report::LiveQuoteOutcome;
 
 /// Environment variable that names the output file and starts the run.
 const OUTPUT_VARIABLE: &str = "BTT_PRICE_SEED_OUT";
@@ -86,17 +86,18 @@ const MAXIMUM_ATTEMPTS: u8 = 3;
 /// minutes after a failure.
 const PAUSE_WAIT: Duration = Duration::from_mins(16);
 
-/// Starts the seed run when `BTT_PRICE_SEED_OUT` is set.
-pub fn start(app: &AppHandle) {
+/// Starts the seed run when `BTT_PRICE_SEED_OUT` is set. Returns whether a run started.
+pub fn start<R: Runtime>(app: &AppHandle<R>) -> bool {
     let Some(path) = std::env::var_os(OUTPUT_VARIABLE) else {
-        return;
+        return false;
     };
     tauri::async_runtime::spawn(run_seed(app.clone(), path));
+    true
 }
 
 /// Picks the rides, looks up their prices one after the other and writes the prices, then
 /// exits the app.
-async fn run_seed(app: AppHandle, path: std::ffi::OsString) {
+async fn run_seed<R: Runtime>(app: AppHandle<R>, path: std::ffi::OsString) {
     let state = app.state::<AppState>();
     let backend = state.current_backend();
     let Some(LegPlanningBackend::TimetableBundle(router)) = backend.as_deref() else {
@@ -272,4 +273,21 @@ fn lookup_queue(
         }
     }
     queue
+}
+
+#[cfg(test)]
+mod tests {
+    //! Demonstrations of the seed run, which a normal start does not do.
+
+    use crate::app_testing::MockDesktopApp;
+    use crate::price_seed::start;
+
+    /// An app that starts without `BTT_PRICE_SEED_OUT` prices no rides.
+    #[test]
+    fn a_normal_start_runs_no_seed_run() {
+        assert!(std::env::var_os(super::OUTPUT_VARIABLE).is_none());
+        let app = MockDesktopApp::without_timetable("price-seed-normal-start");
+
+        assert!(!start(&app.handle()));
+    }
 }

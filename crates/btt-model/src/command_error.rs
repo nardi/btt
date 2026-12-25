@@ -68,3 +68,59 @@ pub enum CommandError {
         message: String,
     },
 }
+
+#[cfg(test)]
+mod tests {
+    //! The tests show the message of an error and the form in which the frontend receives it.
+
+    use std::num::NonZeroU32;
+
+    use chrono::NaiveDate;
+
+    use crate::command_error::CommandError;
+    use crate::edit::TripEditError;
+    use crate::itinerary::TripPlaceId;
+
+    /// The message of an error names what failed.
+    #[test]
+    fn the_message_names_what_failed() {
+        let error = CommandError::Storage {
+            message: "disk full".into(),
+        };
+        assert_eq!(error.to_string(), "storage failed: disk full");
+        let edit =
+            CommandError::InvalidEdit(TripEditError::PlaceHasNoStay(TripPlaceId(NonZeroU32::MIN)));
+        assert!(edit.to_string().starts_with("invalid edit: "));
+    }
+
+    /// The frontend receives an error as the name of its variant with its data.
+    ///
+    /// The frontend can then react to a variant without reading the message.
+    #[test]
+    fn an_error_serializes_as_its_variant() {
+        let error = CommandError::Storage {
+            message: "disk full".into(),
+        };
+        assert_eq!(
+            serde_json::to_value(error).unwrap(),
+            serde_json::json!({ "Storage": { "message": "disk full" } })
+        );
+        assert_eq!(
+            serde_json::to_value(CommandError::TripTooLargeForLink).unwrap(),
+            serde_json::json!("TripTooLargeForLink")
+        );
+    }
+
+    /// A start date outside the timetable names the days that the timetable covers.
+    #[test]
+    fn a_start_date_outside_the_timetable_names_the_covered_days() {
+        let error = CommandError::StartDateOutsideTimetable {
+            first: NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+            last: NaiveDate::from_ymd_opt(2026, 12, 12).unwrap(),
+        };
+        assert_eq!(
+            error.to_string(),
+            "the timetable covers 2026-01-01 to 2026-12-12"
+        );
+    }
+}

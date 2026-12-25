@@ -121,8 +121,27 @@ pub fn search_time(link: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    //! Demonstrations of reading booking links.
 
+    use crate::booking_links::{BookingSite, parameter, search_time};
+
+    /// The start of a booking link names its site.
+    ///
+    /// A link of another site has none, so the app reads no price from it.
+    #[test]
+    fn sites_are_told_apart_by_their_links() {
+        assert_eq!(
+            BookingSite::of("https://shop.oebbtickets.at/en/ticket?x"),
+            Some(BookingSite::Obb)
+        );
+        assert_eq!(
+            BookingSite::of("https://www.ns.nl/en/tickets"),
+            Some(BookingSite::Ns)
+        );
+        assert_eq!(BookingSite::of("https://www.thetrainline.com/"), None);
+    }
+
+    /// The search time and other parameters are read from the query or the fragment of a link.
     #[test]
     fn parameters_come_from_the_query_or_the_fragment() {
         let db = "https://int.bahn.de/en/buchung/fahrplan/suche#sts=true&so=Berlin%20Hbf&hd=2026-10-22T09:37:00";
@@ -141,18 +160,5 @@ mod tests {
             parameter(trenitalia, "departureTime").as_deref(),
             Some("13:00")
         );
-    }
-
-    #[test]
-    fn sites_are_told_apart_by_their_links() {
-        assert_eq!(
-            BookingSite::of("https://shop.oebbtickets.at/en/ticket?x"),
-            Some(BookingSite::Obb)
-        );
-        assert_eq!(
-            BookingSite::of("https://www.ns.nl/en/tickets"),
-            Some(BookingSite::Ns)
-        );
-        assert_eq!(BookingSite::of("https://www.thetrainline.com/"), None);
     }
 }

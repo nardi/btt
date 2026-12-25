@@ -8,7 +8,7 @@
 use reqwest::Client;
 use serde_json::{Value, json};
 
-use crate::QuoteError;
+use crate::error::QuoteError;
 use crate::site::{
     ConnectionSearch, ConnectionSource, SiteConnection, check_status, local_time, lowest,
 };
@@ -45,7 +45,7 @@ fn with_site_headers(request: reqwest::RequestBuilder) -> reqwest::RequestBuilde
 /// # Errors
 ///
 /// Returns an error when the answer has no list of departures.
-pub fn parse_departures(response: &Value) -> Result<Vec<(String, SiteConnection)>, QuoteError> {
+fn parse_departures(response: &Value) -> Result<Vec<(String, SiteConnection)>, QuoteError> {
     let departures = response
         .pointer("/travels/0/departures")
         .and_then(Value::as_array)
@@ -80,7 +80,7 @@ pub fn parse_departures(response: &Value) -> Result<Vec<(String, SiteConnection)
 }
 
 /// Adds the lowest available price of each class from the offers of a departure.
-pub fn add_offers(connection: &mut SiteConnection, offers: &Value) {
+pub(crate) fn add_offers(connection: &mut SiteConnection, offers: &Value) {
     let mut second = Vec::new();
     let mut first = Vec::new();
     for kind in ["seatOffers", "bedOffers"] {
@@ -178,10 +178,17 @@ impl ConnectionSource for Sj {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    //! Demonstrations for `Sj`, on offers in the shape that the site sends.
 
-    #[test]
-    fn offers_give_the_lowest_available_price_of_each_class() {
+    use serde_json::json;
+
+    use crate::site::{SiteConnection, local_time};
+    use crate::site_testing::{answer_from_store, planned_search};
+    use crate::sj::{Sj, add_offers};
+
+    /// The offers of a departure give the lowest available price of each class.
+    #[tokio::test]
+    async fn offers_give_the_lowest_available_price_of_each_class() {
         let mut connection = SiteConnection {
             departure: local_time("2026-11-20T06:04:00").unwrap(),
             trains: vec!["SJ Snabbtåg 421".to_owned()],
@@ -202,5 +209,9 @@ mod tests {
         assert_eq!(connection.second_class_price, Some(714.0));
         assert_eq!(connection.first_class_price, Some(884.0));
         assert!(!connection.not_for_sale);
+        // A service for SJ answers the same search from its store.
+        let search = planned_search("740000001", "740000003", "2026-11-20T06:04", 1);
+        let kept = answer_from_store(Sj, &search, std::slice::from_ref(&connection)).await;
+        assert_eq!(kept, [connection]);
     }
 }
