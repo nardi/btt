@@ -971,8 +971,8 @@ mod tests {
             session.trip_changed(trip.clone());
             events_of_next_run(&mut receiver).await;
 
-            // A newer run replaced the run of this leg before its extras were done, which leaves its
-            // result in memory without them.
+            // A newer run replaced the run of this leg before its extras were done, which leaves
+            // its result in memory without them.
             let vienna = place_id(&trip, 2);
             {
                 let namespace = stub_backend().cache_namespace();

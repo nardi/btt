@@ -283,7 +283,8 @@ impl TicketPriceSource for NightTrainTickets {
             EuroCents::from_euro(estimate.high),
         );
         // European Sleeper sells a ticket with its place, so the ticket of a night ride holds the
-        // bed and the ride has no accommodation to pay on top. See `NightFares::accommodation_price`.
+        // bed and the ride has no accommodation to pay on top. See
+        // `NightFares::accommodation_price`.
         let mut holds = "a seat";
         if operator == NightOperator::EuropeanSleeper
             && let Some(bed) = self.0.accommodation_price(

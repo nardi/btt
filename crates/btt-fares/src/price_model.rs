@@ -979,8 +979,8 @@ mod tests {
     //! Demonstrations for `PriceModel`: its estimates before it has live prices, the effect of a
     //! live price on later estimates, and the estimates for runs that share a train.
     //!
-    //! Most tests start from `prior_model`, which has no seed observations, so that the model learns
-    //! only from the observations in the test.
+    //! Most tests start from `prior_model`, which has no seed observations, so that the model
+    //! learns only from the observations in the test.
 
     use btt_model::{EuroCents, PriceKind, PriceObservation, RideDescription, RunDescription};
     use chrono::{NaiveDate, NaiveDateTime};
@@ -1279,8 +1279,8 @@ mod tests {
             let rare = ride("pkp-intercity", "TLK", "PL", "PL", 300.0);
             model.observe(&observation(&rare, median(&model, &rare) * 2.0, day(20)));
             let learned = median(&model, &rare);
-            // Prices of another operator that match the model exactly change no mean, and on the same
-            // day they make nothing older.
+            // Prices of another operator that match the model exactly change no mean, and on the
+            // same day they make nothing older.
             let busy = ride("sbb", "IC", "CH", "CH", 150.0);
             for _ in 0..50 {
                 let at_median = median(&model, &busy);
@@ -1369,8 +1369,8 @@ mod tests {
             (estimate.high / estimate.low).ln()
         }
 
-        /// A model that has seen a high price for a ride of a named train, and the same model with that
-        /// run forgotten, so the two differ only in the shared train term.
+        /// A model that has seen a high price for a ride of a named train, and the same model with
+        /// that run forgotten, so the two differ only in the shared train term.
         fn models_with_and_without_the_live_run() -> (PriceModel, PriceModel) {
             let mut with = prior_model();
             let seen = named_ride("ICE 848", 270.0, day(100));
