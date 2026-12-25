@@ -113,6 +113,7 @@ Run the checks that CI runs:
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner cargo test -p btt-web --lib --target wasm32-unknown-unknown
 npm run check
 npm test
 for directory in crates/*/ src-tauri/; do (cd "$directory" && presmod check); done
