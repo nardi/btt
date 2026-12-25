@@ -1,0 +1,23 @@
+[package]
+name = "otw-nostr"
+description = "Transport for `otw` that uses Nostr relays as stores"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license-file.workspace = true
+
+[dependencies]
+base64.workspace = true
+hex.workspace = true
+otw.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+getrandom.workspace = true
+nostr.workspace = true
+tungstenite = "0.30"
+
+[lints]
+workspace = true

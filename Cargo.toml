@@ -22,6 +22,7 @@ btt-builder = { path = "crates/btt-builder" }
 btt-ticketing = { path = "crates/btt-ticketing" }
 btt-timetable = { path = "crates/btt-timetable" }
 otw = { path = "crates/otw" }
+otw-nostr = { path = "crates/otw-nostr" }
 
 base64 = { version = "0.23.0", default-features = false, features = ["alloc"] }
 chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc"] }
@@ -35,6 +36,7 @@ futures-util = { version = "0.3.31", default-features = false, features = ["allo
 flate2 = { version = "1.1.10", default-features = false, features = ["rust_backend"] }
 duckdb = { version = "1.10505.0" }
 getrandom = "0.4"
+hex = "0.4.3"
 hkdf = "0.13.0"
 gloo-timers = "0.3.0"
 governor = "0.10.4"
