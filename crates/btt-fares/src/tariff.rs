@@ -354,6 +354,7 @@ mod tests {
             date: None,
             from_station: "",
             to_station: "",
+            from_region: "",
         };
         assert!(tariff.price_run(&[ride("CZ", "CZ")]).is_some());
         assert!(tariff.price_run(&[ride("CZ", "AT")]).is_none());
@@ -431,6 +432,7 @@ mod tests {
             date: None,
             from_station: "",
             to_station: "",
+            from_region: "",
         };
         let tariff = length_tariff("polish-regional-basic");
         assert_eq!(
@@ -454,6 +456,7 @@ mod tests {
             date: None,
             from_station: "",
             to_station: "",
+            from_region: "",
         };
         assert!(tariff.covers(&[ride("TLK", "PL")]));
         assert!(tariff.covers(&[ride("ic", "PL")]));

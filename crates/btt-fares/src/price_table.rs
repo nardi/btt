@@ -27,7 +27,8 @@ pub struct RouteClass {
 ///
 /// The row contains the prior of the class and its corrections, as in the model. It leaves out the
 /// border surcharge, because the search prices a ride by the station it boards at. It also leaves
-/// out the last prices of routes, because a class has many routes.
+/// out the last prices of routes and the regional offsets, because a class has many routes and can
+/// be in several regions.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PriceRow {
     /// The sum of the terms that do not depend on the distance.

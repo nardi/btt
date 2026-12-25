@@ -835,6 +835,7 @@ mod tests {
                     }),
                     offers_berths: false,
                     train: "".into(),
+                    from_region: "".into(),
                 }],
             },
             price: EuroCents(4210),

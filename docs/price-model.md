@@ -78,6 +78,7 @@ $$
 & + (a_k + b_k\,u) && \text{kind } k \\
 & + d_{c,k} && \text{kind } k \text{ in country } c \\
 & + g_{\text{op},\text{cat}} + h_{c,\text{cat}} && \text{category of the operator and of the country} \\
+& + j_{r,k} && \text{kind } k \text{ in region } r \\
 & + \textstyle\sum_i n_{\text{op},i}\,\phi_i + \sum_j y_{\text{op},j} && \text{knots and years of an operator with fixed fares} \\
 & + (s\,v + t_\text{op}) \cdot \text{border} + \varepsilon.
 \end{aligned}
@@ -129,6 +130,16 @@ A ride has no track length when the bundle has none for a pair of consecutive st
 
 No length tariff can give a price that depends on more than the distance. Several Polish voivodeships have their own PolRegio tariffs, and PKP Intercity sells promotional fares below its table.
 
+### Regional levels
+
+In Italy and France, each region sets the fares of its regional trains. In Spain, the prices of the seed also differ per region. The price levels therefore contain an offset $j_{r,k}$ per region and kind of train, for runs inside one of the `region_countries` in `price_model.toml`. These are Italy, France and Spain. The model learns the offset from prices, and its prior mean is 0. A region without prices therefore has the level of its country.
+
+The region of a run is the region of the boarding station of its longest ride, as a NUTS code. `data/fares/regions.geojson` contains the boundaries, from the NUTS 2021 file of GISCO at a scale of 1:20 million. The file has the French régions and the German states, which are NUTS 1 regions, and the Italian regioni and the Spanish comunidades autónomas, which are NUTS 2 regions. At this scale, a station on a coast or at a border can be outside every region. Its runs then have no regional offset.
+
+The GISCO terms do not permit commercial use of the boundaries, and they require an acknowledgement of the source. The notice is "© EuroGeographics for the administrative boundaries", and the About page of the app shows it.
+
+Germany is not in `region_countries`, because the offsets give no clear gain there. "Accuracy of the regional levels" gives the numbers. A stored live price whose rides have no `from_region` only updates the other terms.
+
 ### Priors
 
 Every weight has a normal prior, independent of the others:
@@ -151,6 +162,7 @@ Every weight has a normal prior, independent of the others:
 | Kind in a country $d_{c,k}$ | 0 | 0.2 |
 | Category of the operator $g_{\text{op},\text{cat}}$ | 0 | 0.14 |
 | Category of the country $h_{c,\text{cat}}$ | 0 | 0.4 |
+| Kind in a region $j_{r,k}$ | 0 | 0.15 |
 | Border base fare $s$ | 0 | 1.0 |
 | Border offset of the operator $t_\text{op}$ | 0 | 0.42 |
 | Knot of an operator with fixed fares $n_{\text{op},i}$ | 0 | 0.05 |
@@ -195,7 +207,7 @@ The planner's search prices millions of rides, and a full estimate for each woul
 
 A curve is as long as the longest route of its class and the longest route of its operator together. Two rides in a row on one ticket always fit on it. A longer run has the last price of the curve.
 
-The rows leave out the border surcharge, because the search prices a ride by the station it boards at. They also leave out the last prices of routes, because a class has many routes. Some prices in the search are therefore a little off. The ranking prices every journey the search returns with the exact cover, so the final order is still right.
+The rows leave out the border surcharge, because the search prices a ride by the station it boards at. They also leave out the last prices of routes and the regional offsets, because a class has many routes and can be in several regions. Some prices in the search are therefore a little off. The ranking prices every journey the search returns with the exact cover, so the final order is still right.
 
 The curves are a snapshot of the model. Prices the model learns later do not change them until the app loads a bundle again.
 
@@ -305,37 +317,38 @@ The example has a few modes. The mode `variants` compares the shipped priors wit
 
 Why does the objective include the folds by operator? A tuning on the folds by route alone lets the spreads grow wide and drops the kind terms. On the first 1198 prices of the seed, that lowers the error on unseen routes, but it raises the error on unseen operators from 0.344 to 0.399, with ranges that hold all their prices. The model then fits the operators it knows at the cost of the ones it does not. For the same reason the kind terms stay in, although the tuning drops them. Without them, a high-speed train in a country without prices is off by 0.553 instead of 0.470.
 
-The table below compares the shipped priors with a reference model on the 1545 prices of the seed. The reference has the same length tariffs but hand-set spreads. It leaves out the global and the country base fare, the curve and the category of the country, the knots and the years of an operator, and the border base fare and offset of the operator. It has a fixed border surcharge instead, and the noise of a kind of train in one country only. The error is the mean absolute error of the log price, and the range is the share of prices inside it.
+The table below compares the shipped priors with a reference model on the 1545 prices of the seed. The reference has the same length tariffs and the same regional levels, but hand-set spreads. It leaves out the global and the country base fare, the curve and the category of the country, the knots and the years of an operator, and the border base fare and offset of the operator. It has a fixed border surcharge instead, and the noise of a kind of train in one country only. The error is the mean absolute error of the log price, and the range is the share of prices inside it.
 
 | Folds | Median error, reference | Median error, shipped | Error, reference | Error, shipped | Range, reference | Range, shipped |
 |---|---|---|---|---|---|---|
-| By route | 1.092 | 1.077 | 0.182 | 0.171 | 86 percent | 81 percent |
-| By route, three other splits | 1.091 | 1.080 | 0.182 | 0.171 | 86 percent | 81 percent |
-| By operator | 1.264 | 1.126 | 0.309 | 0.226 | 88 percent | 94 percent |
-| By country | 1.387 | 1.243 | 0.385 | 0.301 | 92 percent | 95 percent |
+| By route | 1.087 | 1.072 | 0.177 | 0.166 | 86 percent | 82 percent |
+| By route, three other splits | 1.087 | 1.073 | 0.177 | 0.166 | 87 percent | 81 percent |
+| By operator | 1.263 | 1.126 | 0.310 | 0.226 | 88 percent | 94 percent |
+| By country | 1.386 | 1.243 | 0.384 | 0.301 | 92 percent | 95 percent |
 
-On unseen routes the error drops by 6 percent, and the range comes down to its target of 80 percent. On unseen operators the error drops by 27 percent, and on unseen countries by 22 percent. The three other splits never took part in the tuning, and they show the same gain, so the tuning has not just fitted the splits it saw.
+On unseen routes the error drops by 6 percent, and the range comes down to 82 percent, close to its target of 80. On unseen operators the error drops by 27 percent, and on unseen countries by 22 percent. The three other splits never took part in the tuning, and they show the same gain, so the tuning has not just fitted the splits it saw.
 
 Which terms earn their place? The next table leaves out one group of terms from the shipped priors at a time and shows the error on unseen routes and on unseen operators.
 
 | Without | Routes | Operators |
 |---|---|---|
-| Nothing | 0.171 | 0.226 |
-| The base fare of the country and the global one | 0.171 | 0.229 |
-| The curve of the country | 0.173 | 0.313 |
-| The category of the country | 0.175 | 0.245 |
-| The knots of the operators with fixed fares | 0.173 | 0.227 |
-| The corrections of a length tariff in its own year | 0.171 | 0.226 |
-| The border base fare and operator, with a fixed surcharge instead | 0.173 | 0.223 |
-| The noise of the kind and of the operator | 0.173, with 86 percent in the range | 0.225 |
+| Nothing | 0.166 | 0.226 |
+| The base fare of the country and the global one | 0.166 | 0.230 |
+| The curve of the country | 0.167 | 0.313 |
+| The category of the country | 0.170 | 0.245 |
+| The regional levels | 0.171 | 0.226 |
+| The knots of the operators with fixed fares | 0.168 | 0.227 |
+| The corrections of a length tariff in its own year | 0.166 | 0.226 |
+| The border base fare and operator, with a fixed surcharge instead | 0.168 | 0.223 |
+| The noise of the kind and of the operator | 0.168, with 87 percent in the range | 0.225 |
 
-The curve of the country matters most for unseen operators, and the category of the country matters most for unseen routes. The base fares barely move either score, but they cost little. The corrections of a length tariff in its own year change nothing here, because the live prices at the tariff match the published tables. They are there for a table with an error.
+The curve of the country matters most for unseen operators, and the regional levels and the category of the country matter most for unseen routes. The base fares barely move either score, but they cost little. The corrections of a length tariff in its own year change nothing here, because the live prices at the tariff match the published tables. They are there for a table with an error.
 
 The weak spot is the range for an unseen operator, which holds 94 percent of the prices where it aims for 80. The prior spreads of the operator terms set that width. Narrower spreads would narrow the range, but they would also pull the estimates for operators with prices towards their country. The tuning prefers the better estimate.
 
 ### Accuracy
 
-The experiments in this section and the next use the reference model of the previous section. The numbers are those of the reference, but the conclusions about which inputs help hold for the shipped model too.
+The experiments in this section and in "Other kinds of model" use the reference model of the previous section, without the regional levels. The numbers are those of the reference, but the conclusions about which inputs help hold for the shipped model too.
 
 `cargo run -p btt-fares --example price_experiments -- <prices.jsonl>` compares sets of terms by cross-validation in five folds by route. This example counts the two directions of a route as two routes, so its errors are lower than those on a route that is new in both directions. The error is the factor between the estimate and the live price. The median error is the factor that half the prices stay within, so a median error of 1.1 means that half the estimates lie within 10 percent of the price. The model learns online in each fold, as in the app.
 
@@ -350,7 +363,7 @@ The experiments in this section and the next use the reference model of the prev
 
 Dutch and Polish fares follow published tariffs, and the model learns them to within a few percent. The terms for the base fare and the price per kilometre of each operator matter most there, because each regional operator sets its own. Why does the Dutch range of this table hold 94 percent instead of 80? Most Dutch prices hit the tariff almost exactly, and a few lie well off it. A normal range that is wide enough for the few then holds more than 80 percent of the rest.
 
-Italian regional fares are set by each region. A short trip in Lazio costs about one euro, and the Cinque Terre line has a tourist fare of eight euro. The model can only learn such fares per operator. Danish saver fares vary a lot from train to train.
+Italian regional fares are set by each region. A short trip in Lazio costs about one euro, and the Cinque Terre line has a tourist fare of eight euro. The model learns an offset for each region and kind of train, but not the fare of a single line. Danish saver fares vary a lot from train to train.
 
 Swiss fares are harder to explain. We tried the days ahead, the time of day, the weekend, a curve in the distance, a shift of 0, 5 or 20 km, hinges in the distance curve at 5, 15 and 40 km, and an offset per station or per region of about 25 km. None of them moves the error by more than the noise. All land between 1.19 and 1.24, with mean errors of the log price between 0.238 and 0.262. A fit on all prices leaves a spread of about 0.3 on the log price within every group of distance, days ahead, hour, category and operator. The error therefore comes from what the model does not see. Short Swiss trips cost the fare of the zones of a local tariff network, which does not follow the distance. And a saver fare can halve the price of a train when the site has one left.
 
@@ -366,29 +379,44 @@ The first table compares the model with and without the pricing classes and what
 
 | Prices | Folds | Count | Median error, without | Median error, with | Inside, without | Inside, with | Width, without | Width, with |
 |---|---|---|---|---|---|---|---|---|
-| All | By route | 4635 | 1.092 | 1.077 | 82 percent | 81 percent | 0.548 | 0.517 |
-| Fixed | By route | 3858 | 1.070 | 1.054 | 84 percent | 82 percent | 0.448 | 0.395 |
-| Dynamic | By route | 777 | 1.333 | 1.335 | 74 percent | 78 percent | 1.047 | 1.126 |
-| Fixed | Repeated routes | 82 | 1.034 | 1.000 | 90 percent | 99 percent | 0.303 | 0.075 |
-| Dynamic | Repeated routes | 7 | 1.509 | 1.446 | 43 percent | 57 percent | 1.019 | 1.131 |
+| All | By route | 4635 | 1.086 | 1.072 | 82 percent | 82 percent | 0.544 | 0.510 |
+| Fixed | By route | 3858 | 1.066 | 1.049 | 84 percent | 82 percent | 0.443 | 0.385 |
+| Dynamic | By route | 777 | 1.336 | 1.328 | 74 percent | 78 percent | 1.044 | 1.127 |
+| Fixed | Repeated routes | 82 | 1.034 | 1.000 | 90 percent | 99 percent | 0.301 | 0.075 |
+| Dynamic | Repeated routes | 7 | 1.510 | 1.446 | 43 percent | 57 percent | 1.019 | 1.131 |
 
-On a route that the model has a live price of, a fixed fare shows as one amount in 95 percent of the tests. On any other route the range of a fixed fare is 12 percent narrower than without the classes, and none of these ranges is narrow enough for one amount.
+On a route that the model has a live price of, a fixed fare shows as one amount in 95 percent of the tests. On any other route the range of a fixed fare is 13 percent narrower than without the classes, and none of these ranges is narrow enough for one amount.
 
 The next table shows the same comparison for some countries and operators, with folds by route.
 
 | Prices by route | Median error, without | Median error, with | Width, without | Width, with |
 |---|---|---|---|---|
 | The Netherlands | 1.030 | 1.023 | 0.227 | 0.214 |
-| NS | 1.024 | 1.015 | 0.210 | 0.194 |
-| Poland | 1.109 | 1.056 | 0.546 | 0.489 |
-| Koleje Wielkopolskie | 1.049 | 1.001 | 0.271 | 0.203 |
-| PolRegio | 1.114 | 1.003 | 0.415 | 0.381 |
-| Hungary | 1.224 | 1.186 | 1.060 | 0.732 |
-| Italy | 1.211 | 1.213 | 0.784 | 0.743 |
-| Spain | 1.148 | 1.145 | 0.621 | 0.542 |
-| France | 1.201 | 1.206 | 0.719 | 0.727 |
+| NS | 1.024 | 1.015 | 0.209 | 0.194 |
+| Poland | 1.110 | 1.056 | 0.546 | 0.488 |
+| Koleje Wielkopolskie | 1.048 | 1.001 | 0.270 | 0.200 |
+| PolRegio | 1.115 | 1.003 | 0.415 | 0.378 |
+| Hungary | 1.223 | 1.188 | 1.058 | 0.730 |
+| Italy | 1.145 | 1.137 | 0.717 | 0.652 |
+| Spain | 1.125 | 1.115 | 0.623 | 0.506 |
+| France | 1.203 | 1.208 | 0.778 | 0.798 |
 
 The length tariffs give the gain in Poland and Hungary, and the knots give the gain for NS. In Hungary, the mean error of the log price rises from 0.316 to 0.333 with the table of MÁV, because a few live prices of MÁV are far below the published tariff.
+
+### Accuracy of the regional levels
+
+The table compares the model with and without the regional levels, with folds by route. Each price is on a route that the model has not learned from. The error is the mean absolute error of the log price.
+
+| Prices by route | Median error, without | Median error, with | Error, without | Error, with | Inside, without | Inside, with | Width, without | Width, with |
+|---|---|---|---|---|---|---|---|---|
+| All | 1.077 | 1.072 | 0.171 | 0.166 | 81 percent | 82 percent | 0.517 | 0.510 |
+| Italy | 1.213 | 1.137 | 0.231 | 0.183 | 81 percent | 84 percent | 0.743 | 0.652 |
+| Spain | 1.145 | 1.115 | 0.171 | 0.150 | 74 percent | 82 percent | 0.542 | 0.506 |
+| France | 1.206 | 1.208 | 0.304 | 0.302 | 75 percent | 75 percent | 0.727 | 0.798 |
+
+The gain is in Italy and Spain. In France, the errors stay almost the same and the range becomes 10 percent wider.
+
+With Germany in `region_countries`, the median error of the German prices rises from 1.251 to 1.272, and their mean error falls from 0.306 to 0.300. Their range becomes 6 percent wider. The seed has 35 German prices, so these differences depend on a few prices.
 
 ### Accuracy of the length tariffs
 
@@ -429,7 +457,7 @@ The table shows the result on the 1286 fixed fares of the seed. With folds by ro
 
 | Model | Exact, by route | Within 5 percent, by route | Exact, by station | Within 5 percent, by station |
 |---|---|---|---|---|
-| Shipped | 20 percent | 49 percent | 18 percent | 47 percent |
+| Shipped | 20 percent | 51 percent | 18 percent | 47 percent |
 | Nearest price | 25 percent | 38 percent | 24 percent | 37 percent |
 | Distance steps | 27 percent | 40 percent | 25 percent | 38 percent |
 
@@ -461,13 +489,13 @@ Perhaps the regression is too stiff, and a more flexible learner would find stru
 
 The trees read the distance, the country, the operator, the kind, the category, the days ahead, the hour, the weekday, the border and the estimate of the regression. The process reads the same numbers, with the operator and the country as one-hot columns. None of them beats the regression by more than 2.5 percent on the mean error, and the trees alone are only 7 percent worse. With these inputs the regression leaves about as much error as any of the learners. A better model would need an input that the seed does not record, such as how many saver fares a train has left.
 
-The same example also tests the range. The range is the low and the high price that the app shows for an estimate, and it aims to hold 80 percent of the live prices. Could ranges from the residuals of the regression do better than the posterior? The shipped range holds 85 percent of the prices at a mean width of 0.661 on the log scale. The 10th and the 90th percentile of the residuals, scaled by the spread of the operator, hold 80 percent at a width of 0.572. Here the spread of an operator shrinks towards the spread of all prices by the number of prices that the operator has. Cut to 80 percent, the shipped range would be about 0.59 wide, so the gain is only 3 percent.
+The same example also tests the range. The range is the low and the high price that the app shows for an estimate, and it aims to hold 80 percent of the live prices. Could ranges from the residuals of the regression do better than the posterior? The shipped range holds 82 percent of the prices at a mean width of 0.543 on the log scale. The 10th and the 90th percentile of the residuals, scaled by the spread of the operator, hold 80 percent at a width of 0.572. Here the spread of an operator shrinks towards the spread of all prices by the number of prices that the operator has. The shipped range is therefore narrower at about the same coverage.
 
-The ranges from residuals also fail for an operator without prices. With every operator in one fold only, the test part holds operators that the training part has no price of. The ranges from residuals then hold 50 percent of the prices, because they know no spread for the operator. The shipped range holds 88 percent at a width of 1.263. The posterior, scaled by the quantiles of the standardized residuals, holds 81 percent at a width of 1.136, which is no narrower than the shipped range cut to the same coverage. The shipped range therefore stays. With the noise of the kind and of the operator, it now holds 81 percent of the prices on unseen routes.
+The ranges from residuals also fail for an operator without prices. With every operator in one fold only, the test part holds operators that the training part has no price of. The ranges from residuals then hold 50 percent of the prices, because they know no spread for the operator. The shipped range holds 93 percent at a width of 1.527. The posterior, scaled by the quantiles of the standardized residuals, holds 81 percent at a width of 1.136. A normal range that is cut from 93 to 81 percent would be about 1.1 wide, so the scaled posterior gains nothing. The shipped range therefore stays.
 
 ## Cost
 
-A prediction is a few hash lookups and about a hundred multiplications over the nonzero entries of the feature vector. An observation costs one rank-one update of the $d \times d$ covariance, or two for a run that a length tariff covers. A day with observations costs one inversion of $\Lambda$. After the seed the model has 682 weights, and its two matrices take 7.4 megabytes. In a release build, the start of the model with the 1545 prices of the seed takes about 0.4 seconds, and the inversion takes about 33 milliseconds. An observation takes 0.1 to 0.3 milliseconds, or up to 2.4 milliseconds when it adds weights. The price book shares the model with the code that feeds it, behind a read-write lock, so planning tickets and learning from a lookup do not wait on each other for long.
+A prediction is a few hash lookups and about a hundred multiplications over the nonzero entries of the feature vector. An observation costs one rank-one update of the $d \times d$ covariance, or two for a run that a length tariff covers. A day with observations costs one inversion of $\Lambda$. After the seed the model has 818 weights, and its two matrices take 10.7 megabytes. In a release build, the start of the model with the 1545 prices of the seed takes about 0.6 seconds, and the inversion takes about 60 milliseconds. An observation takes 0.3 to 0.5 milliseconds, or 5 to 8 milliseconds when it adds weights. The price book shares the model with the code that feeds it, behind a read-write lock, so planning tickets and learning from a lookup do not wait on each other for long.
 
 ## Limitations
 

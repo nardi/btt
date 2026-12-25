@@ -333,6 +333,10 @@ pub struct RideDescription {
     /// kept it.
     #[serde(default)]
     pub train: SmolStr,
+    /// The NUTS code of the region of the boarding station, in the countries where regions set
+    /// the fares of regional trains. Empty in other countries and when not known.
+    #[serde(default)]
+    pub from_region: SmolStr,
 }
 
 /// Returns whether a train departs at peak time, by its departure on the local clock: from Monday

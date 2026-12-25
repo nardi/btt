@@ -130,6 +130,7 @@ mod tests {
                 offers_berths: false,
                 train: "ICE 501".into(),
                 track_length: None,
+                from_region: "".into(),
             }],
         };
         let first_estimates = FirstEstimates::default();

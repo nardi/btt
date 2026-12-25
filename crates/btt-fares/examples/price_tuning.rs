@@ -464,6 +464,7 @@ fn variants() -> Vec<(&'static str, Vec<(&'static str, f64)>)> {
             "without country category",
             vec![("spread.country_category", 0.0)],
         ),
+        ("without regional levels", vec![("spread.region_kind", 0.0)]),
         (
             "without operator knots",
             vec![("spread.operator_knot", 0.0)],
