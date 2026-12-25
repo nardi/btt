@@ -157,6 +157,8 @@ export const commands = {
 	 *  reads the trips and travellers again when it receives a status.
 	 */
 	watchSynchronization: (events: Channel<SynchronizationStatus>) => __TAURI_INVOKE<void>("watch_synchronization", { events }),
+	/**  Sends all queued uploads without their delay, because the user can close the app soon. */
+	flushUploads: () => __TAURI_INVOKE<void>("flush_uploads"),
 	/**  Changes the name that other people see next to the trips that this user edits. */
 	setEditorName: (name: string) => typedError<null, CommandError>(__TAURI_INVOKE("set_editor_name", { name })),
 	/**

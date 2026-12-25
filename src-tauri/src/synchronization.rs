@@ -58,9 +58,9 @@ struct ConnectedSession {
     watcher: Option<Channel<SynchronizationStatus>>,
     /// The status that the watcher received last.
     last_status: Option<SynchronizationStatus>,
-    /// The point from which the clock of the session counts.
+    /// The point from which the upload clock of the session counts.
     started_at: Instant,
-    /// The time at which the status of the session changes without an event.
+    /// The time at which the session has a message to send or a changed status.
     next_timer: watch::Sender<Option<Instant>>,
 }
 
@@ -180,6 +180,13 @@ impl Synchronizer {
             .map(|_| ())
     }
 
+    /// Sends all queued uploads as soon as the rate of each relay permits.
+    fn flush_uploads(&self) {
+        let mut connected_session = self.connected_session();
+        connected_session.session.flush_uploads();
+        connected_session.send_messages();
+    }
+
     /// Sends the status to a channel now and after each change.
     fn watch(&self, watcher: Channel<SynchronizationStatus>) {
         let mut connected_session = self.connected_session();
@@ -211,7 +218,7 @@ impl Synchronizer {
 }
 
 impl ConnectedSession {
-    /// Returns the time of the clock of the session.
+    /// Returns the time of the upload clock of the session.
     fn read_clock(&self) -> Duration {
         self.started_at.elapsed()
     }
@@ -264,7 +271,7 @@ pub fn start(app: &AppHandle) {
     tauri::async_runtime::spawn(async move { run_session_timer(&app).await });
 }
 
-/// Sends the status when a trip becomes overdue.
+/// Sends each delayed upload at its time, and sends the status when a trip becomes overdue.
 async fn run_session_timer(app: &AppHandle) {
     let state = app.state::<AppState>();
     let mut next_timer = state
@@ -362,8 +369,9 @@ async fn exchange_messages(
 
 /// Processes a message from a relay. Returns whether the connection must close.
 fn receive_message(state: &AppState, relay: ConnectionId, message: &str) -> bool {
+    let clock = state.synchronizer.connected_session().read_clock();
     let result = state.change_trips(|session, environment| {
-        let answer = session.receive_message(relay, message, environment);
+        let answer = session.receive_message(relay, message, clock, environment);
         Ok(((answer.messages, answer.is_closed), answer.change))
     });
     match result {
@@ -388,6 +396,13 @@ fn receive_message(state: &AppState, relay: ConnectionId, message: &str) -> bool
 #[specta::specta]
 pub fn watch_synchronization(state: State<'_, AppState>, events: Channel<SynchronizationStatus>) {
     state.synchronizer.watch(events);
+}
+
+/// Sends all queued uploads without their delay, because the user can close the app soon.
+#[tauri::command]
+#[specta::specta]
+pub fn flush_uploads(state: State<'_, AppState>) {
+    state.synchronizer.flush_uploads();
 }
 
 /// Changes the name that other people see next to the trips that this user edits.

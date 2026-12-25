@@ -180,7 +180,8 @@ pub fn receive_relay_message(relay: u32, message: &str) -> Result<bool, String> 
     Ok(backend()?.receive_relay_message(ConnectionId(relay), message))
 }
 
-/// Sends the status if a trip became overdue. The page calls this when its session timer ends.
+/// Sends the delayed uploads that are due, and the status if it changed. The page calls this when
+/// its session timer ends.
 ///
 /// # Errors
 ///

@@ -149,7 +149,7 @@ struct World {
     devices: Vec<Device>,
     now: u64,
     random_state: u64,
-    /// The time of the clock of the sessions.
+    /// The time for the upload delays.
     clock: Duration,
 }
 
@@ -282,7 +282,9 @@ impl World {
             if !device.is_online {
                 device.session.close_relay(RELAY);
                 device.inbox.clear();
-            } else if device.session.needs_relays() && device.session.relays.is_empty() {
+            } else if device.session.needs_relays()
+                && device.session.relays.list_relays().next().is_none()
+            {
                 device.session.open_relay(RELAY);
             }
         }
@@ -295,16 +297,15 @@ impl World {
                 let mut messages: Vec<String> = Vec::new();
                 for text in std::mem::take(&mut self.devices[index].inbox) {
                     is_quiet = false;
+                    let clock = self.clock;
                     self.act(index, |session, _, environment| {
-                        let answer = session.receive_message(RELAY, &text, environment);
+                        let answer = session.receive_message(RELAY, &text, clock, environment);
                         assert!(!answer.is_closed);
                         messages.extend(answer.messages);
                         Ok(answer.change)
                     });
                 }
-                let clock = self.clock;
-                let new_messages = self.devices[index].session.take_messages(clock);
-                messages.extend(new_messages.into_iter().map(|(_, message)| message));
+                messages.extend(self.take_all_messages(index));
                 for message in messages {
                     is_quiet = false;
                     let reply = self.relay.receive_message(&message);
@@ -321,6 +322,17 @@ impl World {
                 return;
             }
         }
+    }
+
+    /// Returns all messages of a device, and advances the clock over the delays of the uploads.
+    fn take_all_messages(&mut self, device: usize) -> Vec<String> {
+        let session = &mut self.devices[device].session;
+        let mut messages = session.take_messages(self.clock);
+        while let Some(time) = session.next_send_time() {
+            self.clock = self.clock.max(time);
+            messages.extend(session.take_messages(self.clock));
+        }
+        messages.into_iter().map(|(_, message)| message).collect()
     }
 
     fn create_trip(&mut self, device: usize, name: &str) -> TripId {
@@ -686,6 +698,31 @@ fn an_offline_device_without_edits_has_no_duplicates() {
     assert_eq!(world.list_names(1), ["Rome 3"]);
 }
 
+/// An edit of a trip waits for more edits, but the records for pairing do not wait.
+#[test]
+fn trip_uploads_wait_and_pairing_records_do_not() {
+    let mut world = World::new(1);
+    world.create_trip(0, "Rome");
+    world.show_pairing_code(0);
+    world.synchronize();
+
+    world.rename_trip(0, "Rome", "Paris");
+    let clock = world.clock;
+    assert_eq!(world.devices[0].session.take_messages(clock), []);
+    assert!(world.devices[0].session.next_send_time() > Some(clock));
+    world.devices[0].session.flush_uploads();
+    assert_eq!(world.devices[0].session.take_messages(clock).len(), 1);
+
+    // A new device name changes the record of the device, which other devices read.
+    world.act(0, |session, storage, environment| {
+        storage.use_content("Server", |content| {
+            session.synchronize_everything(content, environment)
+        })
+    });
+    assert_ne!(world.devices[0].session.take_messages(clock), []);
+    assert_eq!(world.devices[0].session.next_send_time(), None);
+}
+
 /// Returns whether a relay confirmed a trip in time, after the session ran at `clock`.
 fn read_delivery(world: &mut World, device: usize, name: &str, clock: Duration) -> TripDelivery {
     world.devices[device].session.take_messages(clock);
@@ -747,12 +784,16 @@ fn a_trip_that_the_relay_refuses_becomes_overdue() {
 
     world.rename_trip(0, "Rome", "Paris");
     let session = &mut world.devices[0].session;
+    session.take_messages(world.clock);
+    session.flush_uploads();
     let uploads = session.take_messages(world.clock);
     assert_eq!(uploads.len(), 1);
     let event: Value = serde_json::from_str(&uploads[0].1).unwrap();
     let refusal = json!(["OK", event[1]["id"], false, "blocked: not permitted"]).to_string();
     world.act(0, |session, _, environment| {
-        Ok(session.receive_message(RELAY, &refusal, environment).change)
+        Ok(session
+            .receive_message(RELAY, &refusal, Duration::ZERO, environment)
+            .change)
     });
 
     let end = world.clock + CONFIRMATION_TIMEOUT;

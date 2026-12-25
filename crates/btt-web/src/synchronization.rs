@@ -46,8 +46,8 @@ extern "C" {
     fn read_performance_clock() -> f64;
 }
 
-/// Returns the time of the clock of the session. A change of the system time has no effect on it.
-fn read_session_clock() -> Duration {
+/// Returns the time of the upload clock. A change of the system time has no effect on it.
+fn read_upload_clock() -> Duration {
     Duration::try_from_secs_f64(read_performance_clock() / 1000.0).unwrap_or_default()
 }
 
@@ -110,9 +110,9 @@ impl WebBackend {
         self.change(action).map(|_| ())
     }
 
-    /// Gives the messages of the session to the page.
+    /// Gives the messages of the session to the page, and sets the timer for the next one.
     fn send_messages(&self, connected_session: &mut ConnectedSession) {
-        let clock = read_session_clock();
+        let clock = read_upload_clock();
         for (relay, message) in connected_session.session.take_messages(clock) {
             self.host.send_relay_message(relay, &message);
         }
@@ -124,7 +124,7 @@ impl WebBackend {
         self.host.set_session_timer(delay);
     }
 
-    /// Sends the status if a trip became overdue.
+    /// Sends the delayed uploads that are due, and sends the status if a trip became overdue.
     pub(crate) fn run_session_timer(&self) {
         let mut connected_session = self.connected_session.borrow_mut();
         self.send_messages(&mut connected_session);
@@ -177,7 +177,7 @@ impl WebBackend {
         let mut messages = Vec::new();
         let mut is_closed = false;
         let result = self.change_trips(|session, environment| {
-            let answer = session.receive_message(relay, message, environment);
+            let answer = session.receive_message(relay, message, read_upload_clock(), environment);
             messages = answer.messages;
             is_closed = answer.is_closed;
             Ok(answer.change)
@@ -215,6 +215,12 @@ impl WebBackend {
     ) -> Option<Result<Value, Failure>> {
         Some(match command {
             "watch_synchronization" => self.watch_synchronization(arguments),
+            "flush_uploads" => {
+                let mut connected_session = self.connected_session.borrow_mut();
+                connected_session.session.flush_uploads();
+                self.send_messages(&mut connected_session);
+                Ok(Value::Null)
+            }
             "set_editor_name" => arguments.get("name").and_then(|name| {
                 self.save(|session, environment| session.set_editor_name(name, environment))?;
                 Ok(Value::Null)

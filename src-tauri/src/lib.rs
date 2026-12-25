@@ -59,6 +59,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             commands::fetch_live_quote,
             problem_report::export_problem_report,
             synchronization::watch_synchronization,
+            synchronization::flush_uploads,
             synchronization::set_editor_name,
             synchronization::unpair_device,
             synchronization::create_pairing_link,

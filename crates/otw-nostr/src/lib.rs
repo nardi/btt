@@ -1,8 +1,9 @@
 //! A transport for `otw` that uses Nostr relays as stores.
 //!
 //! Contains [`RelayConnection`], which converts the commands of `otw` to relay messages and relay
-//! messages to events of `otw`. It has no network access, because the desktop app and the web app
-//! open a `WebSocket` in different ways.
+//! messages to events of `otw`, and [`RelayPool`], which delays the uploads to a group of relays.
+//! Neither has network access, because the desktop app and the web app open a `WebSocket` in
+//! different ways.
 //!
 //! Each blob is in one addressable event, as defined in
 //! [NIP-01](https://github.com/nostr-protocol/nips/blob/master/01.md):
@@ -25,5 +26,9 @@
 
 mod event;
 mod relay_connection;
+mod relay_pool;
 
 pub use relay_connection::{KEEPALIVE_MESSAGE, RelayConnection, RelayOutput};
+pub use relay_pool::{
+    LONGEST_UPLOAD_DELAY, QUIET_PERIOD, RelayPool, UPLOAD_BURST, UPLOADS_PER_MINUTE, UploadPriority,
+};

@@ -627,6 +627,15 @@
   });
 </script>
 
+<svelte:document
+  onvisibilitychange={() => {
+    // The user can close a hidden app, so its uploads must not wait for more edits.
+    if (features.synchronization && document.visibilityState === "hidden") {
+      void commands.flushUploads();
+    }
+  }}
+/>
+
 <svelte:window
   onkeydown={handleHistoryShortcut}
   onhashchange={() => {
