@@ -1,0 +1,11 @@
+# The configuration of `nostr-relay` for the test in `relay.rs`.
+storage:
+  sqlalchemy.url: sqlite+aiosqlite:///nostr-test-relay.sqlite3
+  validators:
+    - nostr_relay.validators.is_not_too_large
+    - nostr_relay.validators.is_signed
+purple:
+  host: 127.0.0.1
+  port: 6969
+  workers: 1
+subscription_limit: 32
