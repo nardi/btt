@@ -927,78 +927,152 @@ async fn look_up_sbb(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    //! Demonstrations of live price lookups.
+    //!
+    //! The lookups that reach a booking site over the network have no test here.
 
-    #[test]
-    fn the_db_departure_has_the_offset_of_the_local_clock_in_the_link() {
-        // 10:18 UTC is 12:18 in Berlin on 2026-10-24.
-        let unix_seconds = 29_880_618 * 60;
-        let summer = db_departure(unix_seconds, Some("2026-10-24T12:18:00")).unwrap();
-        assert_eq!(summer.to_rfc3339(), "2026-10-24T12:18:00+02:00");
-        let without_link = db_departure(unix_seconds, None).unwrap();
-        assert_eq!(without_link.to_rfc3339(), "2026-10-24T10:18:00+00:00");
-        assert_eq!(summer.timestamp(), without_link.timestamp());
-    }
+    use btt_model::{EuroCents, LiveQuoteRequest, TravelClass, UnixTimeMinutes};
 
-    #[test]
-    fn the_range_of_an_accommodation_runs_from_the_couchette_to_the_berth() {
-        assert_eq!(
-            night_range(Some(60.0), Some(140.0), Some(5.0), true),
-            Some((60.0, 140.0))
-        );
-        // A train with one kind of bed has no range.
-        assert_eq!(
-            night_range(None, Some(140.0), None, false),
-            Some((140.0, 140.0))
-        );
-        // A pass holder on a train with seats only pays the reservation of a seat.
-        assert_eq!(night_range(None, None, Some(9.9), true), Some((9.9, 9.9)));
-        // Without a pass, the extra over a seat of a train without beds is nothing to show.
-        assert_eq!(night_range(None, None, Some(9.9), false), None);
-        // A range is never upside down.
-        assert_eq!(
-            night_range(Some(150.0), Some(90.0), None, true),
-            Some((90.0, 150.0))
-        );
-    }
+    use crate::app_testing::{MockDesktopApp, store_booking_page};
+    use crate::live_quote_log::LiveQuoteOutcome;
+    use crate::ticket_report::look_up;
 
-    /// The offers of the Nightjet from Amsterdam to Basel, which sells beds and no seats.
-    fn seatless_offers() -> btt_quotes::obb::NightOffers {
-        let bed = |kind: &str, non_flex: f64, semi_flex: f64| btt_quotes::obb::Accommodation {
-            kind: kind.to_owned(),
-            name: "Compartment".to_owned(),
-            prices: [
-                ("NON-FLEX".to_owned(), non_flex),
-                ("SEMI-FLEX".to_owned(), semi_flex),
-            ]
-            .into(),
-        };
-        btt_quotes::obb::NightOffers {
-            train: "NJ 403".to_owned(),
-            accommodations: vec![
-                bed("COUCHETTE", 94.9, 114.9),
-                bed("COUCHETTE", 114.9, 134.9),
-                bed("BERTH", 134.9, 174.9),
-            ],
+    /// A link of a PKP Intercity search at 10:00.
+    const PKP_LINK: &str = "https://ebilet.intercity.pl/wyszukiwanie?time=10:00";
+
+    /// Returns the request of a ticket for one train.
+    fn request(booking_link: &str, travel_class: TravelClass) -> LiveQuoteRequest {
+        LiveQuoteRequest {
+            booking_link: booking_link.into(),
+            first_departure_time: UnixTimeMinutes(0),
+            ride_count: 1,
+            train_labels: Vec::new(),
+            travel_class,
+            site_search: None,
+            run: None,
+            refresh: false,
+            accommodation: None,
         }
     }
 
-    #[test]
-    fn the_accommodation_of_a_train_without_seats_is_the_bed_less_a_seat() {
-        let offers = seatless_offers();
-        let couchette = accommodation_extra(&offers, "COUCHETTE", false, Some(35.0)).unwrap();
-        assert!((couchette - 59.9).abs() < 1e-9, "{couchette}");
-        let berth = accommodation_extra(&offers, "BERTH", false, Some(35.0)).unwrap();
-        assert!((berth - 99.9).abs() < 1e-9, "{berth}");
-        // Without an estimate of the seat the extra is unknown.
-        assert_eq!(accommodation_extra(&offers, "BERTH", false, None), None);
-        // A bed cheaper than the seat estimate is no extra.
-        assert_eq!(
-            accommodation_extra(&offers, "COUCHETTE", false, Some(120.0)),
-            None
-        );
-        // A pass holder pays the listed reservation and needs no estimate.
-        let pass = accommodation_extra(&offers, "COUCHETTE", true, None).unwrap();
-        assert!((pass - 94.9).abs() < 1e-9, "{pass}");
+    /// The price of a page in the hidden window is converted to EUR.
+    #[tokio::test]
+    async fn a_price_of_a_booking_page_is_quoted_in_euro() {
+        let app = MockDesktopApp::without_timetable("ticket-report-quoted");
+        store_booking_page(&app, PKP_LINK, 100.0, "PLN");
+        let request = request(PKP_LINK, TravelClass::Second);
+
+        let (outcome, answer) = look_up(&app.state(), &request).await;
+
+        let LiveQuoteOutcome::Quoted { price } = outcome else {
+            panic!("the page has a price");
+        };
+        assert_eq!(price.low, EuroCents(2500));
+        assert_eq!(price.original.unwrap().currency, "PLN");
+        assert!(answer.is_some());
+    }
+
+    /// A lookup that cannot lead to a price ends before it reaches a booking site.
+    #[tokio::test]
+    async fn a_link_or_class_without_a_live_price_is_reported() {
+        let app = MockDesktopApp::without_timetable("ticket-report-unsupported");
+        let other_site = request("https://www.thetrainline.com/", TravelClass::Second);
+        let first_class = request(PKP_LINK, TravelClass::First);
+
+        let (unsupported, _) = look_up(&app.state(), &other_site).await;
+        let (no_price, _) = look_up(&app.state(), &first_class).await;
+
+        assert!(matches!(unsupported, LiveQuoteOutcome::UnsupportedLink));
+        assert!(matches!(no_price, LiveQuoteOutcome::NoPriceForClass));
+    }
+
+    mod departure {
+        //! The departure time of a DB search.
+
+        use crate::ticket_report::db_departure;
+
+        /// The departure has the UTC offset of the local clock in the link.
+        ///
+        /// DB ignores the offset and reads the clock as local time.
+        #[test]
+        fn the_db_departure_has_the_offset_of_the_local_clock_in_the_link() {
+            // 10:18 UTC is 12:18 in Berlin on 2026-10-24.
+            let unix_seconds = 29_880_618 * 60;
+            let summer = db_departure(unix_seconds, Some("2026-10-24T12:18:00")).unwrap();
+            assert_eq!(summer.to_rfc3339(), "2026-10-24T12:18:00+02:00");
+            let without_link = db_departure(unix_seconds, None).unwrap();
+            assert_eq!(without_link.to_rfc3339(), "2026-10-24T10:18:00+00:00");
+            assert_eq!(summer.timestamp(), without_link.timestamp());
+        }
+    }
+
+    mod accommodation {
+        //! The prices of couchettes and berths on night trains.
+
+        use crate::ticket_report::{accommodation_extra, night_range};
+
+        /// The price range of an accommodation goes from the couchette to the berth.
+        #[test]
+        fn the_range_of_an_accommodation_runs_from_the_couchette_to_the_berth() {
+            assert_eq!(
+                night_range(Some(60.0), Some(140.0), Some(5.0), true),
+                Some((60.0, 140.0))
+            );
+            // A train with one kind of bed has no range.
+            assert_eq!(
+                night_range(None, Some(140.0), None, false),
+                Some((140.0, 140.0))
+            );
+            // A pass holder on a train with seats only pays the reservation of a seat.
+            assert_eq!(night_range(None, None, Some(9.9), true), Some((9.9, 9.9)));
+            // Without a pass, the extra over a seat of a train without beds is nothing to show.
+            assert_eq!(night_range(None, None, Some(9.9), false), None);
+            // A range is never upside down.
+            assert_eq!(
+                night_range(Some(150.0), Some(90.0), None, true),
+                Some((90.0, 150.0))
+            );
+        }
+
+        /// The offers of the Nightjet from Amsterdam to Basel, which sells beds and no seats.
+        fn seatless_offers() -> btt_quotes::obb::NightOffers {
+            let bed = |kind: &str, non_flex: f64, semi_flex: f64| btt_quotes::obb::Accommodation {
+                kind: kind.to_owned(),
+                name: "Compartment".to_owned(),
+                prices: [
+                    ("NON-FLEX".to_owned(), non_flex),
+                    ("SEMI-FLEX".to_owned(), semi_flex),
+                ]
+                .into(),
+            };
+            btt_quotes::obb::NightOffers {
+                train: "NJ 403".to_owned(),
+                accommodations: vec![
+                    bed("COUCHETTE", 94.9, 114.9),
+                    bed("COUCHETTE", 114.9, 134.9),
+                    bed("BERTH", 134.9, 174.9),
+                ],
+            }
+        }
+
+        /// On a train without seats, the extra for a bed is its price less the price of a seat.
+        #[test]
+        fn the_accommodation_of_a_train_without_seats_is_the_bed_less_a_seat() {
+            let offers = seatless_offers();
+            let couchette = accommodation_extra(&offers, "COUCHETTE", false, Some(35.0)).unwrap();
+            assert!((couchette - 59.9).abs() < 1e-9, "{couchette}");
+            let berth = accommodation_extra(&offers, "BERTH", false, Some(35.0)).unwrap();
+            assert!((berth - 99.9).abs() < 1e-9, "{berth}");
+            // Without an estimate of the seat the extra is unknown.
+            assert_eq!(accommodation_extra(&offers, "BERTH", false, None), None);
+            // A bed cheaper than the seat estimate is no extra.
+            assert_eq!(
+                accommodation_extra(&offers, "COUCHETTE", false, Some(120.0)),
+                None
+            );
+            // A pass holder pays the listed reservation and needs no estimate.
+            let pass = accommodation_extra(&offers, "COUCHETTE", true, None).unwrap();
+            assert!((pass - 94.9).abs() < 1e-9, "{pass}");
+        }
     }
 }

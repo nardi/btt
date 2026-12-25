@@ -298,6 +298,12 @@ impl TimetableUpdates {
         })
     }
 
+    /// Replaces the address of the manifest, so a test asks a local server.
+    #[cfg(test)]
+    pub(crate) fn set_manifest_url(&mut self, manifest_url: String) {
+        self.manifest_url = manifest_url;
+    }
+
     /// Returns the `bundles` folder.
     pub fn bundles_directory(&self) -> &Path {
         &self.bundles_directory
@@ -393,15 +399,24 @@ impl TimetableUpdates {
 
 #[cfg(test)]
 mod tests {
-    use std::io::Read;
+    //! Demonstrations of checking for, downloading and pruning timetable bundles, with a server on
+    //! a local port.
+
+    use std::fs::File;
+    use std::io::{Read, Write};
     use std::net::TcpListener;
+    use std::path::{Path, PathBuf};
 
-    use btt_timetable::BundleBuilder;
+    use btt_backend::timetable_status::{DownloadStage, StatusInputs};
     use btt_timetable::format::BUNDLE_FORMAT_VERSION;
-    use btt_timetable::manifest::MINIMUM_APP_VERSION;
+    use btt_timetable::manifest::{MINIMUM_APP_VERSION, ManifestEntry, TimetableManifest};
+    use btt_timetable::{BundleBuilder, LoadedTimetableBundle};
+    use chrono::NaiveDate;
+    use sha2::{Digest, Sha256};
 
-    use super::*;
+    use crate::timetable_updates::{TimetableUpdates, bundle_file_name, download_bundle};
 
+    /// Returns a date that exists.
     fn date(year: i32, month: u32, day: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(year, month, day).unwrap()
     }
@@ -415,6 +430,7 @@ mod tests {
         directory
     }
 
+    /// Returns a manifest entry of the current format without a file.
     fn entry(version: u32, valid_until: NaiveDate) -> ManifestEntry {
         ManifestEntry {
             version,
@@ -428,6 +444,7 @@ mod tests {
         }
     }
 
+    /// Returns the status inputs of an app of version 0.1.0 that has no error.
     fn inputs(today: NaiveDate) -> StatusInputs<'static> {
         StatusInputs {
             today,
@@ -435,129 +452,6 @@ mod tests {
             checks_enabled: true,
             check_error: None,
         }
-    }
-
-    #[test]
-    fn an_app_reads_a_bundle_of_its_format_from_the_minimum_version_on() {
-        let mut bundle = entry(1, date(2027, 1, 1));
-        bundle.minimum_app_version = "0.2.0".to_owned();
-        assert!(!app_can_read(&bundle, "0.1.9"));
-        assert!(app_can_read(&bundle, "0.2.0"));
-        assert!(app_can_read(&bundle, "1.0.0"));
-        bundle.minimum_app_version = "0.1.0".to_owned();
-        bundle.format_version = BUNDLE_FORMAT_VERSION + 1;
-        assert!(!app_can_read(&bundle, "1.0.0"));
-    }
-
-    #[test]
-    fn the_newest_entry_skips_expired_bundles() {
-        let manifest = TimetableManifest {
-            bundles: vec![
-                entry(3, date(2026, 10, 1)),
-                entry(2, date(2026, 12, 1)),
-                entry(1, date(2026, 11, 1)),
-            ],
-        };
-        assert_eq!(
-            newest_entry(&manifest, date(2026, 10, 18)).unwrap().version,
-            2
-        );
-        assert!(newest_entry(&manifest, date(2027, 1, 1)).is_none());
-    }
-
-    #[test]
-    fn the_status_warns_before_the_installed_bundle_expires() {
-        let installed = InstalledBundle {
-            version: 5,
-            valid_from: date(2026, 10, 1),
-            valid_until: date(2026, 10, 30),
-        };
-        let status = build_status(Some(&installed), None, inputs(date(2026, 10, 18)));
-        let installed_status = status.installed.unwrap();
-        assert_eq!(installed_status.days_left, 12);
-        assert!(installed_status.running_out);
-        let status = build_status(Some(&installed), None, inputs(date(2026, 10, 10)));
-        assert!(!status.installed.unwrap().running_out);
-        let status = build_status(Some(&installed), None, inputs(date(2026, 11, 2)));
-        assert_eq!(status.installed.unwrap().days_left, -3);
-    }
-
-    #[test]
-    fn the_status_offers_a_bundle_only_when_it_is_newer_or_none_is_installed() {
-        let manifest = TimetableManifest {
-            bundles: vec![entry(7, date(2027, 1, 1))],
-        };
-        let installed = InstalledBundle {
-            version: 7,
-            valid_from: date(2026, 10, 1),
-            valid_until: date(2027, 1, 1),
-        };
-        let today = date(2026, 10, 18);
-        let same = build_status(Some(&installed), Some(&manifest), inputs(today));
-        assert!(!same.available.unwrap().newer);
-        let older = InstalledBundle {
-            version: 6,
-            ..installed
-        };
-        let newer = build_status(Some(&older), Some(&manifest), inputs(today));
-        assert!(newer.available.unwrap().newer);
-        let none = build_status(None, Some(&manifest), inputs(today));
-        assert!(none.available.unwrap().newer);
-        assert!(none.installed.is_none());
-    }
-
-    #[test]
-    fn the_status_marks_a_bundle_the_app_is_too_old_for() {
-        let mut bundle = entry(7, date(2027, 1, 1));
-        bundle.minimum_app_version = "9.0.0".to_owned();
-        let manifest = TimetableManifest {
-            bundles: vec![bundle],
-        };
-        let status = build_status(None, Some(&manifest), inputs(date(2026, 10, 18)));
-        let available = status.available.unwrap();
-        assert!(!available.readable);
-        assert_eq!(available.minimum_app_version, "9.0.0");
-    }
-
-    #[test]
-    fn pruning_keeps_the_two_newest_bundles_and_removes_leftovers() {
-        let directory = test_directory("prune");
-        for name in [
-            "timetable-2026100101.bundle",
-            "timetable-2026101001.bundle",
-            "timetable-2026101801.bundle",
-            "timetable-2026101801.bundle.tmp",
-            "timetable-2026101801.zst.tmp",
-            "notes.txt",
-        ] {
-            std::fs::write(directory.join(name), b"x").unwrap();
-        }
-        prune_bundles(&directory, KEPT_BUNDLE_FILES).unwrap();
-        let mut left: Vec<String> = std::fs::read_dir(&directory)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-            .collect();
-        left.sort();
-        assert_eq!(
-            left,
-            [
-                "notes.txt",
-                "timetable-2026101001.bundle",
-                "timetable-2026101801.bundle"
-            ]
-        );
-        std::fs::remove_dir_all(&directory).unwrap();
-    }
-
-    #[test]
-    fn pruning_never_removes_the_last_bundle() {
-        let directory = test_directory("prune-last");
-        std::fs::write(directory.join("timetable-2026101801.bundle"), b"x").unwrap();
-        prune_bundles(&directory, 0).unwrap();
-        assert!(directory.join("timetable-2026101801.bundle").exists());
-        std::fs::remove_dir_all(&directory).unwrap();
-        // A folder that does not exist yet is fine.
-        prune_bundles(&directory, KEPT_BUNDLE_FILES).unwrap();
     }
 
     /// How the test server answers one path.
@@ -625,17 +519,19 @@ mod tests {
         compressed
     }
 
+    /// Returns a manifest entry for a compressed bundle at an address.
     fn entry_for(url: String, compressed: &[u8], version: u32) -> ManifestEntry {
         let mut hasher = Sha256::new();
         hasher.update(compressed);
         ManifestEntry {
             url,
             size_bytes: compressed.len() as u64,
-            sha256: hex_digest(hasher),
+            sha256: super::hex_digest(hasher),
             ..entry(version, date(2027, 1, 15))
         }
     }
 
+    /// Returns the sorted names of the files in a folder.
     fn files_in(directory: &Path) -> Vec<String> {
         let mut names: Vec<String> = std::fs::read_dir(directory)
             .unwrap()
@@ -645,152 +541,7 @@ mod tests {
         names
     }
 
-    #[tokio::test]
-    async fn a_download_is_checked_unpacked_and_given_its_final_name() {
-        let directory = test_directory("download");
-        let compressed = compressed_bundle(&directory, 2_026_101_801);
-        let base = serve(vec![Route {
-            path: "/bundle",
-            body: compressed.clone(),
-            status: 200,
-            missing_bytes: 0,
-        }]);
-        let entry = entry_for(format!("{base}/bundle"), &compressed, 2_026_101_801);
-        let bundles = directory.join("bundles");
-        let mut reports = Vec::new();
-
-        let path = download_bundle(&reqwest::Client::new(), &entry, &bundles, &mut |update| {
-            reports.push(update);
-        })
-        .await
-        .unwrap();
-
-        assert_eq!(path, bundles.join("timetable-2026101801.bundle"));
-        assert_eq!(files_in(&bundles), ["timetable-2026101801.bundle"]);
-        assert_eq!(
-            LoadedTimetableBundle::open(&path).unwrap().bundle_version(),
-            2_026_101_801
-        );
-        let last = reports.last().unwrap();
-        assert_eq!(last.stage, DownloadStage::Unpacking);
-        assert!(reports.iter().any(|report| {
-            report.stage == DownloadStage::Downloading
-                && report.received_bytes == report.total_bytes
-        }));
-        std::fs::remove_dir_all(&directory).unwrap();
-    }
-
-    #[tokio::test]
-    async fn a_download_with_the_wrong_checksum_leaves_nothing_behind() {
-        let directory = test_directory("checksum");
-        let compressed = compressed_bundle(&directory, 2_026_101_801);
-        let base = serve(vec![Route {
-            path: "/bundle",
-            body: compressed.clone(),
-            status: 200,
-            missing_bytes: 0,
-        }]);
-        let mut entry = entry_for(format!("{base}/bundle"), &compressed, 2_026_101_801);
-        entry.sha256 = "0".repeat(64);
-        let bundles = directory.join("bundles");
-
-        let error = download_bundle(&reqwest::Client::new(), &entry, &bundles, &mut |_| {})
-            .await
-            .unwrap_err();
-
-        assert!(matches!(error, TimetableUpdateError::ChecksumMismatch));
-        assert_eq!(files_in(&bundles), Vec::<String>::new());
-        std::fs::remove_dir_all(&directory).unwrap();
-    }
-
-    #[tokio::test]
-    async fn a_download_that_ends_early_leaves_nothing_behind() {
-        let directory = test_directory("truncated");
-        let compressed = compressed_bundle(&directory, 2_026_101_801);
-        let base = serve(vec![Route {
-            path: "/bundle",
-            body: compressed[..compressed.len() / 2].to_vec(),
-            status: 200,
-            missing_bytes: compressed.len() - compressed.len() / 2,
-        }]);
-        let entry = entry_for(format!("{base}/bundle"), &compressed, 2_026_101_801);
-        let bundles = directory.join("bundles");
-
-        let result = download_bundle(&reqwest::Client::new(), &entry, &bundles, &mut |_| {}).await;
-
-        assert!(result.is_err());
-        assert_eq!(files_in(&bundles), Vec::<String>::new());
-        std::fs::remove_dir_all(&directory).unwrap();
-    }
-
-    #[tokio::test]
-    async fn a_bundle_that_does_not_load_is_never_installed() {
-        let directory = test_directory("garbage");
-        let garbage = zstd::stream::encode_all(&b"this is not a bundle"[..], 3).unwrap();
-        let base = serve(vec![Route {
-            path: "/bundle",
-            body: garbage.clone(),
-            status: 200,
-            missing_bytes: 0,
-        }]);
-        let entry = entry_for(format!("{base}/bundle"), &garbage, 2_026_101_801);
-        let bundles = directory.join("bundles");
-
-        let error = download_bundle(&reqwest::Client::new(), &entry, &bundles, &mut |_| {})
-            .await
-            .unwrap_err();
-
-        assert!(matches!(error, TimetableUpdateError::Unusable(_)));
-        assert_eq!(files_in(&bundles), Vec::<String>::new());
-        std::fs::remove_dir_all(&directory).unwrap();
-    }
-
-    #[tokio::test]
-    async fn a_bundle_with_another_version_than_the_manifest_is_never_installed() {
-        let directory = test_directory("version");
-        let compressed = compressed_bundle(&directory, 2_026_101_802);
-        let base = serve(vec![Route {
-            path: "/bundle",
-            body: compressed.clone(),
-            status: 200,
-            missing_bytes: 0,
-        }]);
-        let entry = entry_for(format!("{base}/bundle"), &compressed, 2_026_101_801);
-        let bundles = directory.join("bundles");
-
-        let error = download_bundle(&reqwest::Client::new(), &entry, &bundles, &mut |_| {})
-            .await
-            .unwrap_err();
-
-        assert!(matches!(
-            error,
-            TimetableUpdateError::WrongVersion {
-                found: 2_026_101_802,
-                expected: 2_026_101_801
-            }
-        ));
-        assert_eq!(files_in(&bundles), Vec::<String>::new());
-        std::fs::remove_dir_all(&directory).unwrap();
-    }
-
-    #[tokio::test]
-    async fn a_missing_file_on_the_server_is_an_error_and_keeps_the_old_bundle() {
-        let directory = test_directory("missing");
-        let bundles = directory.join("bundles");
-        std::fs::create_dir_all(&bundles).unwrap();
-        std::fs::write(bundles.join("timetable-2026100101.bundle"), b"old").unwrap();
-        let base = serve(Vec::new());
-        let entry = entry_for(format!("{base}/bundle"), b"x", 2_026_101_801);
-
-        let error = download_bundle(&reqwest::Client::new(), &entry, &bundles, &mut |_| {})
-            .await
-            .unwrap_err();
-
-        assert!(matches!(error, TimetableUpdateError::Request(_)));
-        assert_eq!(files_in(&bundles), ["timetable-2026100101.bundle"]);
-        std::fs::remove_dir_all(&directory).unwrap();
-    }
-
+    /// A check lists the bundles of the server, and a download installs the newest one.
     #[tokio::test]
     async fn a_check_remembers_the_manifest_and_a_download_installs_its_newest_bundle() {
         let directory = test_directory("session");
@@ -843,10 +594,352 @@ mod tests {
         std::fs::remove_dir_all(&directory).unwrap();
     }
 
-    /// Downloads the bundle that a real manifest lists and opens it with the planner. It needs
-    /// a server, so it only runs on request:
+    /// A download is checked, unpacked and given the file name that the planner looks for.
     ///
-    /// `node tools/serve-timetable.js <builder output>`, then in another terminal
+    /// The progress reports end with the unpacking stage.
+    #[tokio::test]
+    async fn a_download_is_checked_unpacked_and_given_its_final_name() {
+        let directory = test_directory("download");
+        let compressed = compressed_bundle(&directory, 2_026_101_801);
+        let base = serve(vec![Route {
+            path: "/bundle",
+            body: compressed.clone(),
+            status: 200,
+            missing_bytes: 0,
+        }]);
+        let entry = entry_for(format!("{base}/bundle"), &compressed, 2_026_101_801);
+        let bundles = directory.join("bundles");
+        let mut reports = Vec::new();
+
+        let path = download_bundle(&reqwest::Client::new(), &entry, &bundles, &mut |update| {
+            reports.push(update);
+        })
+        .await
+        .unwrap();
+
+        assert_eq!(path, bundles.join("timetable-2026101801.bundle"));
+        assert_eq!(files_in(&bundles), ["timetable-2026101801.bundle"]);
+        assert_eq!(
+            LoadedTimetableBundle::open(&path).unwrap().bundle_version(),
+            2_026_101_801
+        );
+        let last = reports.last().unwrap();
+        assert_eq!(last.stage, DownloadStage::Unpacking);
+        assert!(reports.iter().any(|report| {
+            report.stage == DownloadStage::Downloading
+                && report.received_bytes == report.total_bytes
+        }));
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    /// The file name of a bundle has its version, so the newest file is found by its name.
+    #[test]
+    fn the_file_name_of_a_bundle_has_its_version() {
+        assert_eq!(
+            bundle_file_name(2_026_101_801),
+            "timetable-2026101801.bundle"
+        );
+    }
+
+    mod status {
+        //! What the app tells about the installed and the listed bundles.
+
+        use btt_backend::timetable_status::{
+            InstalledBundle, app_can_read, build_status, newest_entry,
+        };
+        use btt_timetable::format::BUNDLE_FORMAT_VERSION;
+        use btt_timetable::manifest::TimetableManifest;
+
+        use super::{date, entry, inputs};
+
+        /// A listed bundle is new when it is newer than the installed one or none is installed.
+        #[test]
+        fn the_status_offers_a_bundle_only_when_it_is_newer_or_none_is_installed() {
+            let manifest = TimetableManifest {
+                bundles: vec![entry(7, date(2027, 1, 1))],
+            };
+            let installed = InstalledBundle {
+                version: 7,
+                valid_from: date(2026, 10, 1),
+                valid_until: date(2027, 1, 1),
+            };
+            let today = date(2026, 10, 18);
+            let same = build_status(Some(&installed), Some(&manifest), inputs(today));
+            assert!(!same.available.unwrap().newer);
+            let older = InstalledBundle {
+                version: 6,
+                ..installed
+            };
+            let newer = build_status(Some(&older), Some(&manifest), inputs(today));
+            assert!(newer.available.unwrap().newer);
+            let none = build_status(None, Some(&manifest), inputs(today));
+            assert!(none.available.unwrap().newer);
+            assert!(none.installed.is_none());
+        }
+
+        /// The newest bundle of a manifest is the newest one that is still valid.
+        #[test]
+        fn the_newest_entry_skips_expired_bundles() {
+            let manifest = TimetableManifest {
+                bundles: vec![
+                    entry(3, date(2026, 10, 1)),
+                    entry(2, date(2026, 12, 1)),
+                    entry(1, date(2026, 11, 1)),
+                ],
+            };
+            assert_eq!(
+                newest_entry(&manifest, date(2026, 10, 18)).unwrap().version,
+                2
+            );
+            assert!(newest_entry(&manifest, date(2027, 1, 1)).is_none());
+        }
+
+        /// The status counts the days that are left and warns before the bundle expires.
+        #[test]
+        fn the_status_warns_before_the_installed_bundle_expires() {
+            let installed = InstalledBundle {
+                version: 5,
+                valid_from: date(2026, 10, 1),
+                valid_until: date(2026, 10, 30),
+            };
+            let status = build_status(Some(&installed), None, inputs(date(2026, 10, 18)));
+            let installed_status = status.installed.unwrap();
+            assert_eq!(installed_status.days_left, 12);
+            assert!(installed_status.running_out);
+            let status = build_status(Some(&installed), None, inputs(date(2026, 10, 10)));
+            assert!(!status.installed.unwrap().running_out);
+            let status = build_status(Some(&installed), None, inputs(date(2026, 11, 2)));
+            assert_eq!(status.installed.unwrap().days_left, -3);
+        }
+
+        /// An app reads a bundle of its format from the minimum app version of the bundle on.
+        #[test]
+        fn an_app_reads_a_bundle_of_its_format_from_the_minimum_version_on() {
+            let mut bundle = entry(1, date(2027, 1, 1));
+            bundle.minimum_app_version = "0.2.0".to_owned();
+            assert!(!app_can_read(&bundle, "0.1.9"));
+            assert!(app_can_read(&bundle, "0.2.0"));
+            assert!(app_can_read(&bundle, "1.0.0"));
+            bundle.minimum_app_version = "0.1.0".to_owned();
+            bundle.format_version = BUNDLE_FORMAT_VERSION + 1;
+            assert!(!app_can_read(&bundle, "1.0.0"));
+        }
+
+        /// A bundle that needs a newer app is listed with the version that it needs.
+        #[test]
+        fn the_status_marks_a_bundle_the_app_is_too_old_for() {
+            let mut bundle = entry(7, date(2027, 1, 1));
+            bundle.minimum_app_version = "9.0.0".to_owned();
+            let manifest = TimetableManifest {
+                bundles: vec![bundle],
+            };
+            let status = build_status(None, Some(&manifest), inputs(date(2026, 10, 18)));
+            let available = status.available.unwrap();
+            assert!(!available.readable);
+            assert_eq!(available.minimum_app_version, "9.0.0");
+        }
+    }
+
+    mod pruning {
+        //! The deletion of old bundle files.
+
+        use super::test_directory;
+        use crate::timetable_updates::{KEPT_BUNDLE_FILES, prune_bundles};
+
+        /// Only the two newest bundles stay, and leftovers of a download are deleted.
+        ///
+        /// Other files in the folder are not touched.
+        #[test]
+        fn pruning_keeps_the_two_newest_bundles_and_removes_leftovers() {
+            let directory = test_directory("prune");
+            for name in [
+                "timetable-2026100101.bundle",
+                "timetable-2026101001.bundle",
+                "timetable-2026101801.bundle",
+                "timetable-2026101801.bundle.tmp",
+                "timetable-2026101801.zst.tmp",
+                "notes.txt",
+            ] {
+                std::fs::write(directory.join(name), b"x").unwrap();
+            }
+            prune_bundles(&directory, KEPT_BUNDLE_FILES).unwrap();
+            let mut left: Vec<String> = std::fs::read_dir(&directory)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect();
+            left.sort();
+            assert_eq!(
+                left,
+                [
+                    "notes.txt",
+                    "timetable-2026101001.bundle",
+                    "timetable-2026101801.bundle"
+                ]
+            );
+            std::fs::remove_dir_all(&directory).unwrap();
+        }
+
+        /// The last bundle is never deleted, and a missing folder is not an error.
+        #[test]
+        fn pruning_never_removes_the_last_bundle() {
+            let directory = test_directory("prune-last");
+            std::fs::write(directory.join("timetable-2026101801.bundle"), b"x").unwrap();
+            prune_bundles(&directory, 0).unwrap();
+            assert!(directory.join("timetable-2026101801.bundle").exists());
+            std::fs::remove_dir_all(&directory).unwrap();
+            // A folder that does not exist yet is fine.
+            prune_bundles(&directory, KEPT_BUNDLE_FILES).unwrap();
+        }
+    }
+
+    mod failures {
+        //! Downloads and checks that fail.
+
+        use super::{Route, compressed_bundle, date, entry_for, files_in, serve, test_directory};
+        use crate::timetable_updates::{TimetableUpdateError, TimetableUpdates, download_bundle};
+
+        /// A failed check is part of the status, and there is nothing to download after it.
+        #[tokio::test]
+        async fn a_failed_check_is_reported_in_the_status() {
+            let directory = test_directory("failed-check");
+            let mut updates = TimetableUpdates::new(&directory, "test").unwrap();
+            updates.manifest_url = format!("{}/timetable.json", serve(Vec::new()));
+
+            updates.check().await;
+
+            let status = updates.status(None, true, date(2026, 10, 18));
+            assert!(status.check_error.is_some());
+            assert!(status.available.is_none());
+            let error = updates
+                .download_newest(date(2026, 10, 18), "0.1.0", &mut |_| {})
+                .await
+                .unwrap_err();
+            assert!(matches!(error, TimetableUpdateError::NothingToDownload));
+            std::fs::remove_dir_all(&directory).unwrap();
+        }
+
+        /// A file that the server does not have is an error, and the old bundle stays.
+        #[tokio::test]
+        async fn a_missing_file_on_the_server_is_an_error_and_keeps_the_old_bundle() {
+            let directory = test_directory("missing");
+            let bundles = directory.join("bundles");
+            std::fs::create_dir_all(&bundles).unwrap();
+            std::fs::write(bundles.join("timetable-2026100101.bundle"), b"old").unwrap();
+            let base = serve(Vec::new());
+            let entry = entry_for(format!("{base}/bundle"), b"x", 2_026_101_801);
+
+            let error = download_bundle(&reqwest::Client::new(), &entry, &bundles, &mut |_| {})
+                .await
+                .unwrap_err();
+
+            assert!(matches!(error, TimetableUpdateError::Request(_)));
+            assert_eq!(files_in(&bundles), ["timetable-2026100101.bundle"]);
+            std::fs::remove_dir_all(&directory).unwrap();
+        }
+
+        /// A download with the wrong checksum is deleted.
+        #[tokio::test]
+        async fn a_download_with_the_wrong_checksum_leaves_nothing_behind() {
+            let directory = test_directory("checksum");
+            let compressed = compressed_bundle(&directory, 2_026_101_801);
+            let base = serve(vec![Route {
+                path: "/bundle",
+                body: compressed.clone(),
+                status: 200,
+                missing_bytes: 0,
+            }]);
+            let mut entry = entry_for(format!("{base}/bundle"), &compressed, 2_026_101_801);
+            entry.sha256 = "0".repeat(64);
+            let bundles = directory.join("bundles");
+
+            let error = download_bundle(&reqwest::Client::new(), &entry, &bundles, &mut |_| {})
+                .await
+                .unwrap_err();
+
+            assert!(matches!(error, TimetableUpdateError::ChecksumMismatch));
+            assert_eq!(files_in(&bundles), Vec::<String>::new());
+            std::fs::remove_dir_all(&directory).unwrap();
+        }
+
+        /// A download that ends early is deleted.
+        #[tokio::test]
+        async fn a_download_that_ends_early_leaves_nothing_behind() {
+            let directory = test_directory("truncated");
+            let compressed = compressed_bundle(&directory, 2_026_101_801);
+            let base = serve(vec![Route {
+                path: "/bundle",
+                body: compressed[..compressed.len() / 2].to_vec(),
+                status: 200,
+                missing_bytes: compressed.len() - compressed.len() / 2,
+            }]);
+            let entry = entry_for(format!("{base}/bundle"), &compressed, 2_026_101_801);
+            let bundles = directory.join("bundles");
+
+            let result =
+                download_bundle(&reqwest::Client::new(), &entry, &bundles, &mut |_| {}).await;
+
+            assert!(result.is_err());
+            assert_eq!(files_in(&bundles), Vec::<String>::new());
+            std::fs::remove_dir_all(&directory).unwrap();
+        }
+
+        /// A download that is not a bundle gets no final name, even with the right checksum.
+        #[tokio::test]
+        async fn a_bundle_that_does_not_load_is_never_installed() {
+            let directory = test_directory("garbage");
+            let garbage = zstd::stream::encode_all(&b"this is not a bundle"[..], 3).unwrap();
+            let base = serve(vec![Route {
+                path: "/bundle",
+                body: garbage.clone(),
+                status: 200,
+                missing_bytes: 0,
+            }]);
+            let entry = entry_for(format!("{base}/bundle"), &garbage, 2_026_101_801);
+            let bundles = directory.join("bundles");
+
+            let error = download_bundle(&reqwest::Client::new(), &entry, &bundles, &mut |_| {})
+                .await
+                .unwrap_err();
+
+            assert!(matches!(error, TimetableUpdateError::Unusable(_)));
+            assert_eq!(files_in(&bundles), Vec::<String>::new());
+            std::fs::remove_dir_all(&directory).unwrap();
+        }
+
+        /// A bundle with another version than the manifest lists gets no final name.
+        #[tokio::test]
+        async fn a_bundle_with_another_version_than_the_manifest_is_never_installed() {
+            let directory = test_directory("version");
+            let compressed = compressed_bundle(&directory, 2_026_101_802);
+            let base = serve(vec![Route {
+                path: "/bundle",
+                body: compressed.clone(),
+                status: 200,
+                missing_bytes: 0,
+            }]);
+            let entry = entry_for(format!("{base}/bundle"), &compressed, 2_026_101_801);
+            let bundles = directory.join("bundles");
+
+            let error = download_bundle(&reqwest::Client::new(), &entry, &bundles, &mut |_| {})
+                .await
+                .unwrap_err();
+
+            assert!(matches!(
+                error,
+                TimetableUpdateError::WrongVersion {
+                    found: 2_026_101_802,
+                    expected: 2_026_101_801
+                }
+            ));
+            assert_eq!(files_in(&bundles), Vec::<String>::new());
+            std::fs::remove_dir_all(&directory).unwrap();
+        }
+    }
+
+    /// A bundle that a real manifest lists downloads and opens with the planner.
+    ///
+    /// The test needs a server, so it only runs on request. Run `node tools/serve-timetable.js
+    /// <builder output>`, then in another terminal
     /// `BTT_TIMETABLE_MANIFEST_URL=http://127.0.0.1:8787/timetable.json cargo test -p btt-app
     /// a_published_bundle -- --ignored`.
     #[tokio::test]
@@ -875,25 +968,6 @@ mod tests {
         )
         .unwrap();
         assert!(installed[0].contains(&router.bundle_version().to_string()));
-        std::fs::remove_dir_all(&directory).unwrap();
-    }
-
-    #[tokio::test]
-    async fn a_failed_check_is_reported_in_the_status() {
-        let directory = test_directory("failed-check");
-        let mut updates = TimetableUpdates::new(&directory, "test").unwrap();
-        updates.manifest_url = format!("{}/timetable.json", serve(Vec::new()));
-
-        updates.check().await;
-
-        let status = updates.status(None, true, date(2026, 10, 18));
-        assert!(status.check_error.is_some());
-        assert!(status.available.is_none());
-        let error = updates
-            .download_newest(date(2026, 10, 18), "0.1.0", &mut |_| {})
-            .await
-            .unwrap_err();
-        assert!(matches!(error, TimetableUpdateError::NothingToDownload));
         std::fs::remove_dir_all(&directory).unwrap();
     }
 }

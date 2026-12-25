@@ -114,10 +114,19 @@ pub fn class_price(connection: &SiteConnection, class: TravelClass) -> Option<f6
 
 #[cfg(test)]
 mod tests {
-    use btt_model::{SiteSearch, UnixTimeMinutes};
+    //! Demonstrations of the searches and prices of the booking sites that list their connections.
 
-    use super::*;
+    use std::sync::Arc;
 
+    use btt_model::{LiveQuoteRequest, SiteSearch, TravelClass, UnixTimeMinutes};
+    use btt_quotes::{MemoryStore, QuoteStore, SiteConnection};
+
+    use crate::booking_links::BookingSite;
+    use crate::site_quotes::{SiteServices, class_price, connection_search};
+
+    /// The search of a price request has the stations, time and train count of the request.
+    ///
+    /// Snälltåget matches any number of trains, and a request without a search gives none.
     #[test]
     fn a_request_turns_into_the_search_of_its_site() {
         let request = LiveQuoteRequest {
@@ -147,5 +156,39 @@ mod tests {
             ..request
         };
         assert!(connection_search(BookingSite::Dsb, &without_search).is_none());
+    }
+
+    /// The price of a connection is the price of the class that the traveller asks for.
+    #[test]
+    fn the_price_is_that_of_the_travel_class() {
+        let connection = SiteConnection {
+            departure: chrono::NaiveDateTime::default(),
+            trains: vec!["IC 835".to_owned()],
+            second_class_price: Some(195.0),
+            first_class_price: None,
+            currency: "SEK".to_owned(),
+            not_for_sale: false,
+        };
+
+        assert_eq!(class_price(&connection, TravelClass::Second), Some(195.0));
+        assert_eq!(class_price(&connection, TravelClass::First), None);
+    }
+
+    /// The services do not answer for a site that lists no connections, such as DB.
+    #[tokio::test]
+    async fn a_site_that_is_read_in_another_way_has_no_answer() {
+        let store: Arc<dyn QuoteStore> = Arc::new(MemoryStore::default());
+        let services = SiteServices::new(&store).unwrap();
+        let search = btt_quotes::ConnectionSearch {
+            origin: "8600626".to_owned(),
+            destination: "8600512".to_owned(),
+            departure: chrono::NaiveDateTime::default(),
+            departure_moment: chrono::DateTime::default(),
+            train_count: None,
+        };
+
+        let answer = services.connections(BookingSite::Db, &search).await;
+
+        assert!(answer.is_none());
     }
 }

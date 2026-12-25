@@ -7,7 +7,7 @@
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{AppHandle, Runtime, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 /// Marks the fragment of the address that carries a result back from the page.
 const RESULT_MARKER: &str = "BTTPROBE=";
@@ -199,19 +199,19 @@ fn percent_decode(text: &str) -> String {
 }
 
 /// Returns the result that the page in a window has reported, if it has.
-pub(crate) fn window_result(window: &WebviewWindow) -> Option<PageResult> {
+pub(crate) fn window_result<R: Runtime>(window: &WebviewWindow<R>) -> Option<PageResult> {
     window.url().ok().as_ref().and_then(result_in)
 }
 
 /// Creates a reading window with the script. `WebView2` can refuse for a moment with "the requested resource is
 /// in use" while processes of an earlier run of the app still hold its data folder, so the
 /// window is tried again a few times before giving up.
-pub(crate) fn create_window(
-    app: &AppHandle,
+pub(crate) fn create_window<R: Runtime>(
+    app: &AppHandle<R>,
     label: &str,
     first_url: &str,
     visible: bool,
-) -> Result<WebviewWindow, String> {
+) -> Result<WebviewWindow<R>, String> {
     let mut last_error = String::new();
     for attempt in 1..=CREATE_ATTEMPTS {
         let url = first_url.parse().map_err(|error| format!("{error}"))?;
@@ -235,18 +235,58 @@ pub(crate) fn create_window(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    //! Demonstrations of how the app reads a booking page.
+    //!
+    //! The mock runtime runs no scripts, so a link with a result in its fragment stands for a
+    //! page that the script has read.
 
+    use crate::app_testing::MockDesktopApp;
+    use crate::booking_page::{
+        INITIALIZATION_SCRIPT, PageCard, PageResult, create_window, result_in, window_result,
+    };
+
+    /// A link of a page that reported one connection.
+    const REPORTED_LINK: &str = "https://int.bahn.de/en/x#BTTPROBE=%7B%22cards%22%3A%5B%7B%22departure%22%3A%2213%3A37%22%2C%22arrival%22%3A%2216%3A41%22%2C%22trains%22%3A%5B%22ICE%20600%22%5D%2C%22price%22%3A160.96%7D%5D%2C%22milliseconds%22%3A3000%7D";
+
+    /// The connections of a page are read from the fragment of its address.
     #[test]
     fn a_result_is_read_from_the_fragment() {
-        let url: tauri::Url = "https://int.bahn.de/en/x#BTTPROBE=%7B%22cards%22%3A%5B%7B%22departure%22%3A%2213%3A37%22%2C%22arrival%22%3A%2216%3A41%22%2C%22trains%22%3A%5B%22ICE%20600%22%5D%2C%22price%22%3A160.96%7D%5D%2C%22milliseconds%22%3A3000%7D"
-            .parse()
-            .unwrap();
-        let result = result_in(&url).unwrap();
+        let url: tauri::Url = REPORTED_LINK.parse().unwrap();
+
+        let result: PageResult = result_in(&url).unwrap();
+
         let card: PageCard = serde_json::from_value(result.cards[0].clone()).unwrap();
         assert_eq!(card.trains, ["ICE 600"]);
         assert!((card.price.unwrap() - 160.96).abs() < 1e-9);
         let other: tauri::Url = "https://int.bahn.de/en/x#sts=true".parse().unwrap();
         assert!(result_in(&other).is_none());
+    }
+
+    /// The script of a reading window reports through the marker that the app looks for.
+    #[test]
+    fn the_script_writes_the_fragment_that_the_app_reads() {
+        assert!(INITIALIZATION_SCRIPT.contains("#BTTPROBE="));
+    }
+
+    /// A reading window opens on the link, and the app reads the result of its page.
+    #[test]
+    fn a_reading_window_shows_the_result_of_its_page() {
+        let app = MockDesktopApp::without_timetable("booking-page-window");
+
+        let window = create_window(&app.handle(), "reading", REPORTED_LINK, false).unwrap();
+
+        let result = window_result(&window).unwrap();
+        assert_eq!(result.milliseconds, 3000);
+        assert_eq!(result.cards.len(), 1);
+    }
+
+    /// A link that is not an address is an error, and no window opens.
+    #[test]
+    fn a_link_that_is_not_an_address_opens_no_window() {
+        let app = MockDesktopApp::without_timetable("booking-page-bad-link");
+
+        let window = create_window(&app.handle(), "reading", "not a link", false);
+
+        assert!(window.is_err());
     }
 }

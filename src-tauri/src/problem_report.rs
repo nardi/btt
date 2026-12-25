@@ -14,7 +14,7 @@ use btt_backend::problem_report::{
 };
 use btt_model::{Trip, TripId};
 use sha2::{Digest, Sha256};
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Runtime, State};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::state::AppState;
@@ -31,8 +31,8 @@ const REPORT_PATH_VARIABLE: &str = "BTT_PROBLEM_REPORT_PATH";
 /// Returns an error when the trip does not exist or the file cannot be written.
 #[tauri::command]
 #[specta::specta]
-pub async fn export_problem_report(
-    app: AppHandle,
+pub async fn export_problem_report<R: Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
     trip_id: TripId,
     note: String,
@@ -132,4 +132,41 @@ fn bundle_summary(path: &Path) -> Option<BundleSummary> {
         file_name: path.file_name()?.to_string_lossy().into_owned(),
         sha256,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    //! Demonstrations of problem reports.
+    //!
+    //! `export_problem_report` asks the traveller for a path with a dialog of the platform, so
+    //! the tests only cover the case that fails before the dialog.
+
+    use btt_backend::problem_report::ProblemReportView;
+    use btt_model::{CommandError, TripId};
+
+    use crate::app_testing::{MockDesktopApp, WARSAW, coordinates};
+    use crate::problem_report::export_problem_report;
+
+    /// A report needs a trip that is open or stored.
+    #[tokio::test]
+    async fn a_report_of_an_unknown_trip_is_an_error() {
+        let app = MockDesktopApp::without_timetable("problem-report-unknown");
+        let trip_id = TripId::new_v7();
+        let view = ProblemReportView {
+            selected_place_id: None,
+            map_center: coordinates(WARSAW),
+            map_zoom: 6.0,
+        };
+
+        let result = Box::pin(export_problem_report(
+            app.handle(),
+            app.state(),
+            trip_id,
+            String::new(),
+            view,
+        ))
+        .await;
+
+        assert!(matches!(result, Err(CommandError::TripNotFound(id)) if id == trip_id));
+    }
 }

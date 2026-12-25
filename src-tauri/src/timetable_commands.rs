@@ -130,3 +130,68 @@ pub fn set_timetable_checks(state: State<'_, AppState>, enabled: bool) -> Result
         .set_setting(CHECKS_SETTING_KEY, if enabled { "true" } else { "false" })?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    //! Demonstrations of the timetable commands.
+
+    use btt_model::CommandError;
+    use tauri::ipc::Channel;
+
+    use crate::app_testing::{MockDesktopApp, TIMETABLE_VERSION};
+    use crate::timetable_commands::{
+        check_timetable, download_timetable, operator_end_dates, set_timetable_checks,
+        timetable_feeds, timetable_status,
+    };
+
+    /// The status describes the installed bundle, and the check on startup is on at first.
+    #[test]
+    fn the_status_describes_the_installed_timetable() {
+        let app = MockDesktopApp::new("timetable-status");
+
+        let status = timetable_status(app.state());
+
+        assert_eq!(status.installed.unwrap().version, TIMETABLE_VERSION);
+        assert!(status.checks_enabled);
+        assert!(status.available.is_none());
+    }
+
+    /// A timetable without attributions and early ends lists neither.
+    #[test]
+    fn the_feeds_and_operator_ends_come_from_the_bundle() {
+        let app = MockDesktopApp::new("timetable-feeds");
+
+        assert!(timetable_feeds(app.state()).is_empty());
+        assert!(operator_end_dates(app.state()).is_empty());
+    }
+
+    /// The setting of the check on startup is kept.
+    #[test]
+    fn the_check_on_startup_can_be_turned_off() {
+        let app = MockDesktopApp::without_timetable("timetable-checks");
+
+        set_timetable_checks(app.state(), false).unwrap();
+
+        assert!(!timetable_status(app.state()).checks_enabled);
+    }
+
+    /// A check that cannot reach the server succeeds and puts the reason into the status.
+    #[tokio::test]
+    async fn a_failed_check_is_part_of_the_status() {
+        let app = MockDesktopApp::without_timetable("timetable-check");
+
+        let status = check_timetable(app.state()).await.unwrap();
+
+        assert!(status.check_error.is_some());
+    }
+
+    /// A download needs a successful check that listed a bundle.
+    #[tokio::test]
+    async fn a_download_without_a_check_is_an_error() {
+        let app = MockDesktopApp::without_timetable("timetable-download");
+
+        let result = download_timetable(app.state(), Channel::new(|_| Ok(()))).await;
+
+        assert!(matches!(result, Err(CommandError::Timetable { .. })));
+    }
+}

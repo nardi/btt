@@ -7,12 +7,12 @@
 use btt_backend::place_naming::has_provisional_name;
 use btt_model::{GeoCoordinates, Trip, TripEdit, TripId, TripPlaceId};
 use smol_str::SmolStr;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, Runtime};
 
 use crate::state::AppState;
 
 /// Starts reverse geocoding for every place of a trip that still has a provisional name.
-pub fn name_provisional_places(app: &AppHandle, trip: &Trip) {
+pub fn name_provisional_places<R: Runtime>(app: &AppHandle<R>, trip: &Trip) {
     for place in trip
         .itinerary
         .trip_places()
@@ -28,8 +28,8 @@ pub fn name_provisional_places(app: &AppHandle, trip: &Trip) {
 
 /// Looks up the town at a place and renames the place if it still has its provisional name and
 /// has not moved.
-async fn name_place(
-    app: &AppHandle,
+async fn name_place<R: Runtime>(
+    app: &AppHandle<R>,
     trip_id: TripId,
     place_id: TripPlaceId,
     coordinates: GeoCoordinates,
@@ -75,4 +75,51 @@ async fn reverse_geocoded_name(state: &AppState, coordinates: GeoCoordinates) ->
         tracing::warn!(%error, "could not write the geocoding cache");
     }
     results.into_iter().next().map(|result| result.name)
+}
+
+#[cfg(test)]
+mod tests {
+    //! Demonstrations of the names of places that were added on the map.
+
+    use btt_backend::place_naming::provisional_place_name;
+    use btt_model::{PlaceSearchResult, PlanningSessionEvent, Trip};
+
+    use crate::app_testing::{
+        MockDesktopApp, WARSAW, add_place, coordinates, event_channel, wait_for_event,
+    };
+    use crate::commands::today_utc;
+    use crate::place_naming::name_provisional_places;
+
+    /// A place with a provisional name takes the name of the town that the cache has for it.
+    #[tokio::test]
+    async fn a_provisional_place_is_renamed_to_its_town() {
+        let app = MockDesktopApp::new("place-naming");
+        let state = app.state();
+        let town = PlaceSearchResult {
+            name: "Warsaw".into(),
+            context: "Masovian Voivodeship, Poland".into(),
+            coordinates: coordinates(WARSAW),
+        };
+        state
+            .storage
+            .store_place_search("reverse:en:52.229:21.003", &[town])
+            .unwrap();
+        let trip = Trip::new("Poland".into(), today_utc());
+        let (channel, mut events) = event_channel();
+        state.open_trip(trip.clone(), channel).unwrap();
+        let provisional = provisional_place_name(coordinates(WARSAW));
+        let outcome = state
+            .apply_edit_from_frontend(trip.id, add_place(&provisional, WARSAW))
+            .unwrap();
+
+        name_provisional_places(&app.handle(), &outcome.trip);
+
+        let changed = wait_for_event(&mut events, |event| match event {
+            PlanningSessionEvent::TripChanged(trip) => Some(trip),
+            _ => None,
+        })
+        .await;
+        let place = changed.itinerary.trip_places().next().unwrap();
+        assert_eq!(place.name, "Warsaw");
+    }
 }
