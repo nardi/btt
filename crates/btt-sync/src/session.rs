@@ -16,10 +16,10 @@ use std::{
 use btt_model::{CommandError, Traveller, TravellerId, Trip, TripId};
 use otw::{
     Blob, ClientError, ConnectionId, Content, CopyId, Environment, ObjectId, SealError, SlotId,
-    SpaceAccess, SpaceId, SpaceSecret, StorageChange, StoredHead, TransportEvent,
+    SpaceAccess, SpaceId, SpaceSecret, StorageChange, StoredHead, TransportCommand, TransportEvent,
 };
 use otw_devices::{DeviceGroup, DeviceId, GroupChange, GroupError, KeyUpdate, MembershipUpdate};
-use otw_nostr::RelayConnection;
+use otw_nostr::{RelayPool, UploadPriority};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use uuid::Uuid;
@@ -47,7 +47,8 @@ pub const RELAY_URLS: [&str; 3] = [
     "wss://relay.primal.net",
 ];
 
-/// The time that a trip can wait for a relay before it is [`TripDelivery::Overdue`].
+/// The time that a trip can wait for a relay before it is [`TripDelivery::Overdue`]. It is longer
+/// than the longest delay of an upload.
 pub const CONFIRMATION_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// A head that the application saved.
@@ -329,7 +330,10 @@ pub struct Session {
     trips: BTreeMap<TripId, TripCopy>,
     /// The travellers in the open spaces, as the application knows them.
     travellers: BTreeMap<TravellerId, TravellerCopy>,
-    relays: BTreeMap<ConnectionId, RelayConnection>,
+    /// The connections to the relays, with their upload queues.
+    relays: RelayPool,
+    /// Whether the next call of [`Session::take_messages`] ends the wait of the queued uploads.
+    is_flush_due: bool,
     is_clock_wrong: bool,
     /// The trips that no relay confirmed, each with the time since which it waits.
     waiting_since: BTreeMap<TripId, Duration>,
@@ -748,8 +752,8 @@ impl Session {
     /// Discards the keys of the group, together with all spaces.
     fn discard_group(&mut self) {
         self.group = DeviceGroup::default();
-        for relay in self.relays.keys() {
-            self.group.client_mut().add_connection(*relay);
+        for relay in self.relays.list_relays() {
+            self.group.client_mut().add_connection(relay);
         }
     }
 
@@ -1047,7 +1051,8 @@ impl Session {
                 .chain(unnamed_devices)
                 .collect(),
             editor_name: self.find_user_name().text,
-            connected_relay_count: u32::try_from(self.relays.len()).unwrap_or(u32::MAX),
+            connected_relay_count: u32::try_from(self.relays.list_relays().count())
+                .unwrap_or(u32::MAX),
             is_uploaded: self.group.client().is_uploaded(),
             is_clock_wrong: self.is_clock_wrong,
             trips_that_need_newer_app,
@@ -1115,19 +1120,26 @@ impl Session {
     pub fn confirm_storage(&mut self, change: &SessionChange) {
         for head in &change.heads {
             self.group.client_mut().confirm_storage(head);
+            // Another device waits for this record, so the other uploads do not wait either.
+            if self
+                .group
+                .is_group_record(head.space, head.head.version.slot)
+            {
+                self.is_flush_due = true;
+            }
         }
     }
 
     /// Adds an open connection to a relay.
     pub fn open_relay(&mut self, relay: ConnectionId) {
-        self.relays.insert(relay, RelayConnection::default());
+        self.relays.open_relay(relay);
         self.group.client_mut().add_connection(relay);
         self.is_clock_wrong = false;
     }
 
     /// Removes a closed connection to a relay.
     pub fn close_relay(&mut self, relay: ConnectionId) {
-        self.relays.remove(&relay);
+        self.relays.close_relay(relay);
         let mut fill_random_bytes = |_: &mut [u8]| {};
         let mut environment = Environment {
             now: 0,
@@ -1143,17 +1155,17 @@ impl Session {
     ///
     /// Returns the change and the messages that the application sends to the same relay. The
     /// application can send these messages before it saves the change.
+    ///
+    /// `clock` is the time for the upload delays, as for [`Session::take_messages`].
     pub fn receive_message(
         &mut self,
         relay: ConnectionId,
         message: &str,
+        clock: Duration,
         environment: &mut Environment,
     ) -> RelayAnswer {
         let mut answer = RelayAnswer::default();
-        let Some(connection) = self.relays.get_mut(&relay) else {
-            return answer;
-        };
-        let output = connection.receive_message(message);
+        let output = self.relays.receive_message(relay, message, clock);
         answer.messages = output.messages;
         for event in output.events {
             self.receive_event(relay, &event, environment, &mut answer);
@@ -1202,39 +1214,67 @@ impl Session {
     /// Returns the messages that the application must send now, with the relay for each message. A
     /// message is returned only once for each connection.
     ///
-    /// `clock` is the time since a point that the application selects, and it must not decrease.
+    /// An upload of a trip or a traveller waits until it did not change for a short time, and the
+    /// uploads to each relay have a highest rate. Records for pairing have no such wait. `clock` is
+    /// the time since a point that the application selects, and it must not decrease.
     ///
     /// Call this after [`Session::open_relay`], [`Session::close_relay`],
-    /// [`Session::confirm_storage`] and [`Session::receive_message`], and at the time that
-    /// [`Session::next_timer_time`] returns.
+    /// [`Session::confirm_storage`], [`Session::receive_message`] and [`Session::flush_uploads`],
+    /// and at the time that [`Session::next_timer_time`] returns.
     pub fn take_messages(&mut self, clock: Duration) -> Vec<(ConnectionId, String)> {
-        let mut messages = Vec::new();
         for (relay, command) in self.group.client_mut().list_commands() {
-            let Some(connection) = self.relays.get_mut(&relay) else {
-                continue;
-            };
-            if let otw::TransportCommand::Publish { space, .. }
-            | otw::TransportCommand::Remove { space, .. } = &command
+            if let TransportCommand::Publish { space, .. } | TransportCommand::Remove { space, .. } =
+                &command
                 && let Some(SpaceAccess::Editor(secret)) = self.group.client().find_access(*space)
             {
-                connection.add_signing_key(secret.derive_signing_key());
+                self.relays
+                    .add_signing_key(relay, secret.derive_signing_key());
             }
-            let output = connection.send_command(command);
-            messages.extend(output.messages.into_iter().map(|message| (relay, message)));
+            let priority = match &command {
+                TransportCommand::Publish { space, slot, .. }
+                    if self.group.is_group_record(*space, *slot) =>
+                {
+                    UploadPriority::Immediate
+                }
+                _ => UploadPriority::AfterQuietPeriod,
+            };
+            self.relays.enqueue(relay, command, priority, clock);
         }
+        if std::mem::take(&mut self.is_flush_due) {
+            self.relays.flush();
+        }
+        let messages = self.relays.take_messages(clock);
         self.record_waiting_trips(clock);
         messages
     }
 
     /// Returns the next time at which the application must call [`Session::take_messages`] and
-    /// read the status again, or `None` if nothing changes without an event. A trip becomes
-    /// [`TripDelivery::Overdue`] then. The time uses the same point as the `clock` arguments.
+    /// read the status again, or `None` if nothing changes without an event. A queued upload is due
+    /// then, or a trip becomes [`TripDelivery::Overdue`]. The time uses the same point as the
+    /// `clock` arguments.
     pub fn next_timer_time(&self) -> Option<Duration> {
-        self.waiting_since
+        let next_overdue_time = self
+            .waiting_since
             .values()
             .map(|since| *since + CONFIRMATION_TIMEOUT)
             .filter(|time| *time > self.latest_clock)
+            .min();
+        [self.next_send_time(), next_overdue_time]
+            .into_iter()
+            .flatten()
             .min()
+    }
+
+    /// Returns the time at which the next queued upload is due, or `None` if no upload waits.
+    fn next_send_time(&self) -> Option<Duration> {
+        self.relays.next_send_time()
+    }
+
+    /// Ends the wait of all queued uploads. The highest rate of each relay still applies.
+    ///
+    /// Call this when the user can close the application soon.
+    pub fn flush_uploads(&mut self) {
+        self.relays.flush();
     }
 }
 

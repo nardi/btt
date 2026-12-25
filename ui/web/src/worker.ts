@@ -47,7 +47,7 @@ const stateWriter = new StateWriter(saveState, (changeCount) => backend.confirm_
 /** The connections to the relays, or `null` before the backend started. */
 let relays: RelayConnections | null = null;
 
-/** The session timer, which updates the status. */
+/** The timer for the next delayed upload or status. */
 let sessionTimer: ReturnType<typeof setTimeout> | undefined;
 
 /** Lets the backend run its session timer after `delay` milliseconds. */

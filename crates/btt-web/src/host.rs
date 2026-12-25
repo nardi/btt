@@ -40,7 +40,7 @@ pub(crate) struct Host {
     save_state: js_sys::Function,
     /// Sends a message to a relay.
     send_relay_message: js_sys::Function,
-    /// Sets the session timer.
+    /// Sets the timer for the delayed uploads.
     set_session_timer: js_sys::Function,
     /// Hands an exported file to the page.
     save_file: js_sys::Function,

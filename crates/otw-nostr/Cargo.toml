@@ -17,7 +17,9 @@ sha2.workspace = true
 [dev-dependencies]
 getrandom.workspace = true
 nostr.workspace = true
-tungstenite = "0.30"
+# The example `measure_upload_rate` connects to `wss` addresses, which needs a crypto provider.
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
 
 [lints]
 workspace = true

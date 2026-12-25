@@ -37,7 +37,33 @@ BTT shows a warning symbol on a trip that can differ between devices. The symbol
 - No relay confirmed the latest version of the trip for 30 seconds. This happens, for example, without an internet connection or when each relay refuses the upload. For a trip that you can only view, it means that BTT could not download the trip from a relay.
 - The device is paired, but this trip is not synchronized. A trip that is too large for a relay is an example.
 
-One relay is enough to remove the symbol, so it does not show whether another device received the trip. BTT shows no symbol for a removed trip or for a traveller that no relay confirmed.
+The symbol also appears on trips that wait longer than 30 seconds for the rate limit of BTT, for example after the first pairing with many trips. One relay is enough to remove the symbol, so it does not show whether another device received the trip. BTT shows no symbol for a removed trip or for a traveller that no relay confirmed.
+
+## Upload delays
+
+Public relays accept only a limited number of messages, so BTT delays and limits its uploads. Downloads have no delay.
+
+- An upload of a trip or a traveller waits until it did not change for 3 seconds. Continuous changes delay it for 15 seconds at most.
+- Records for pairing and unpairing have no delay, and they go before other uploads. The other queued uploads then have no delay either.
+- When BTT becomes hidden, the queued uploads have no delay.
+- Each relay receives 20 uploads at once at most, and then one upload per second. The first upload of many trips can therefore take several minutes.
+- A relay can refuse an upload for its rate, with a reason that starts with `rate-limit`. BTT then pauses the uploads to this relay for one minute, halves the rate and sends the upload again. Each further refusal doubles the pause, up to 10 minutes. The rate increases again while the relay stores the uploads.
+
+If a relay refuses a deletion request for its rate, BTT sends the request again only after the next connection. BTT can close before it sends a queued upload. It then sends the upload after its next start.
+
+The delay makes it more likely that two devices edit a trip before they receive the edit of each other.
+
+### Relay limits
+
+The table shows what each default relay accepted from one address in December 2026. The address was in a data center, so the limits for a home connection can differ. Each event was about 1 KiB. The program sent one event at a time, for 3 minutes at most and 400 events at most. After a refusal it waited 10 seconds.
+
+| Relay | Accepted events | First refusal |
+| --- | --- | --- |
+| `relay.damus.io` | 8 in the first minute, then 3 in each minute | After 6 events |
+| `nos.lol` | 322 in 3 minutes | None |
+| `relay.primal.net` | 400 in 138 seconds | None |
+
+`nos.lol` and `relay.primal.net` accept more than the 60 uploads per minute of BTT. `relay.damus.io` accepts less, so it can refuse uploads from BTT. BTT then pauses and lowers the rate for this relay. The other relays receive the uploads without this delay.
 
 ## Unpaired devices
 
@@ -74,7 +100,7 @@ The cookie has the path `/app/pairing/`, so the browser does not send it with ot
 
 - `otw` (One Train Working) contains the ownership rules and the encryption. It does not depend on BTT or on Nostr, so that another application or transport can use it.
 - `otw-devices` contains the pairing and unpairing of devices for any type of record. It depends on `otw` and not on BTT or Nostr.
-- `otw-nostr` contains the transport, which converts the commands of `otw` to Nostr messages.
+- `otw-nostr` contains the transport, which converts the commands of `otw` to Nostr messages and has the upload queue.
 - `btt-sync` connects these crates to the trips and travellers. `src-tauri` and `btt-web` save its changes and open the connections.
 
 ## Test builds
@@ -117,6 +143,12 @@ The tests with a relay use the Python program [`nostr-relay`](https://pypi.org/p
 pip install nostr-relay
 nostr-relay -c crates/otw-nostr/tests/relay.yaml serve
 OTW_TEST_RELAY=ws://127.0.0.1:6969 cargo test -p otw-nostr --test relay -- --ignored
+```
+
+The program `measure_upload_rate` reports how many events a relay accepts from one address. It writes events to the relay, asks the relay to delete them and reports how many the relay still returns:
+
+```bash
+cargo run -p otw-nostr --example measure_upload_rate -- <relay address>
 ```
 
 Then test two browsers. This test needs Chrome, or the path of another Chromium browser in `BROWSER_PATH`:
