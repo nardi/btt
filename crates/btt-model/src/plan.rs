@@ -1,4 +1,4 @@
-//! Planned journeys and the events that stream them to the frontend.
+//! Planned journeys.
 
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
@@ -7,10 +7,9 @@ use smol_str::SmolStr;
 use specta::Type;
 
 use crate::coordinates::GeoCoordinates;
-use crate::itinerary::TripPlaceId;
-use crate::tickets::{EuroCents, EuroRange};
+use crate::money::{EuroCents, EuroRange};
+use crate::pass_days::PassDays;
 use crate::time::{DurationMinutes, UnixTimeMinutes};
-use crate::trip::{PassDays, Trip};
 
 /// Points into `LegPlan::station_table`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
@@ -428,64 +427,4 @@ impl LegPlan {
         self.best_journey_cost = extras.best_journey_cost;
         self.pass_options = extras.pass_options;
     }
-}
-
-/// Counts planning runs within one session. A newer run replaces the results of older ones.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Type,
-)]
-#[serde(transparent)]
-pub struct PlanningRunId(pub u32);
-
-/// Messages from a planning session to the frontend.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub enum PlanningSessionEvent {
-    /// The trip changed outside the frontend, for example when reverse geocoding named a place.
-    TripChanged(Box<Trip>),
-    /// A run started. Legs it replans are pending until their `LegPlanned` event.
-    PlanningStarted {
-        /// Identifies the run.
-        run_id: PlanningRunId,
-        /// Places whose arriving legs this run replans.
-        replanned_arrival_place_ids: Vec<TripPlaceId>,
-    },
-    /// One leg of a run finished its main plan.
-    LegPlanned {
-        /// Identifies the run.
-        run_id: PlanningRunId,
-        /// Place at which the planned leg arrives.
-        arrival_place_id: TripPlaceId,
-        /// The planned journeys, or why there are none.
-        result: LegPlanningResult,
-        /// Whether a `LegExtrasPlanned` event for the leg is still to come, so the plan has no
-        /// cheaper or faster journey and no pass options yet.
-        #[serde(default)]
-        extras_pending: bool,
-    },
-    /// Every leg of a run finished its main plan. The searches for the extras of the legs
-    /// follow.
-    PlanningFinished {
-        /// Identifies the run.
-        run_id: PlanningRunId,
-    },
-    /// The searches after the main plan of a leg finished. Sent for a leg whose `LegPlanned`
-    /// event said they were pending, or whose plan from an earlier run still waited for them.
-    LegExtrasPlanned {
-        /// Identifies the run.
-        run_id: PlanningRunId,
-        /// Place at which the leg arrives.
-        arrival_place_id: TripPlaceId,
-        /// What the searches found.
-        extras: Box<LegExtras>,
-    },
-    /// A day before or after a leg's date is much better for the leg. Sent after the extras
-    /// of the legs, and a leg that is planned again loses its suggestion.
-    NearbyDaySuggested {
-        /// Identifies the run.
-        run_id: PlanningRunId,
-        /// Place at which the leg arrives.
-        arrival_place_id: TripPlaceId,
-        /// The better day.
-        suggestion: NearbyDaySuggestion,
-    },
 }

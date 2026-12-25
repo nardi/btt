@@ -655,7 +655,7 @@ fn least_added_distance_index(places: &[TripPlace], coordinates: GeoCoordinates)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::itinerary::tests::overnight;
+    use crate::itinerary_testing::overnight;
 
     fn new_place(name: &str, latitude: f64, longitude: f64) -> NewTripPlace {
         NewTripPlace {

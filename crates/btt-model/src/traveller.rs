@@ -4,16 +4,8 @@ use chrono::{Datelike, NaiveDate};
 use serde::{Deserialize, Serialize};
 use smol_str::SmolStr;
 use specta::Type;
-use uuid::Uuid;
 
 use crate::trip::{TravelClass, TravellerId};
-
-impl TravellerId {
-    /// Creates a new time-ordered traveller ID.
-    pub fn new_v7() -> Self {
-        Self(Uuid::now_v7())
-    }
-}
 
 /// A discount card that lowers the price of single tickets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]

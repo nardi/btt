@@ -3,19 +3,20 @@
 //! This crate has no I/O. Every public type derives `specta::Type`, so the Tauri app can export
 //! it to TypeScript.
 
-// Lets the fixtures of the integration tests, which name this crate, compile inside it.
-#[cfg(test)]
-extern crate self as btt_model;
-
 mod bounded;
 pub mod command_error;
 pub mod coordinates;
 pub mod edit;
 pub mod history;
 pub mod itinerary;
+#[cfg(test)]
+mod itinerary_testing;
 pub mod link;
+pub mod money;
+pub mod pass_days;
 pub mod place_search;
 pub mod plan;
+pub mod planning_events;
 pub mod snapshot;
 pub mod tickets;
 pub mod time;
@@ -38,23 +39,25 @@ pub use link::{
     LinkAlphabet, SnapshotLink, SnapshotLinkError, decode_snapshot_link, encode_snapshot_link,
     encode_snapshot_link_in,
 };
+pub use money::{EuroCents, EuroRange, UnorderedEuroRangeError};
+pub use pass_days::PassDays;
 pub use place_search::PlaceSearchResult;
 pub use plan::{
     AlternativeKind, ArrivalFootpath, Journey, JourneyChoice, JourneyCostParts, LayoutLink,
     LayoutLinkKind, LayoutLinkSource, LegExtras, LegPlan, LegPlanStation, LegPlanStationIndex,
-    LegPlanningResult, NearbyDaySuggestion, NoJourneyReason, PassJourneyOption, PlanningRunId,
-    PlanningSessionEvent, SearchedWindow, StationWay, TrainLabel, TrainRide, TransferAndRide,
-    WayToStationMode,
+    LegPlanningResult, NearbyDaySuggestion, NoJourneyReason, PassJourneyOption, SearchedWindow,
+    StationWay, TrainLabel, TrainRide, TransferAndRide, WayToStationMode,
 };
+pub use planning_events::{PlanningRunId, PlanningSessionEvent};
 pub use snapshot::{
     SNAPSHOT_SCHEMA_VERSION, SnapshotLeg, StoredSnapshot, TripFileError, TripSnapshot,
 };
 pub use tickets::{
-    AccommodationRequest, BookingLink, BookingLinkKind, EuroCents, EuroRange, ForeignAmount,
-    LiveQuote, LiveQuoteRequest, PassOptionSummary, PassScenario, PassScenarioLeg, Price,
-    PriceKind, PriceObservation, PriceSource, PriceTotal, RideDescription, RunDescription,
-    ScenarioPass, SimilarTrip, SiteSearch, StrategyKind, TicketItem, TicketLeg, TicketPlan,
-    TicketProduct, TicketRide, TicketStrategy, UnorderedEuroRangeError,
+    AccommodationRequest, BookingLink, BookingLinkKind, ForeignAmount, LiveQuote, LiveQuoteRequest,
+    PassOptionSummary, PassScenario, PassScenarioLeg, Price, PriceKind, PriceObservation,
+    PriceSource, PriceTotal, RideDescription, RunDescription, ScenarioPass, SimilarTrip,
+    SiteSearch, StrategyKind, TicketItem, TicketLeg, TicketPlan, TicketProduct, TicketRide,
+    TicketStrategy,
 };
 pub use time::{
     DailyTimeWindow, DailyWindowLength, DurationMinutes, LocalTimeOfDay, TravelDayWindows,
@@ -63,6 +66,6 @@ pub use time::{
 pub use traveller::{AgeGroup, DiscountCard, OwnedInterrailPass, Traveller};
 pub use trip::{
     CURRENT_TRIP_SCHEMA_VERSION, ChosenJourney, FareType, InterrailPassPolicy, LegTransferOverride,
-    PassDays, PriceWeight, StoredTrip, TicketPreferences, TransferAversion, TravelClass,
-    TravellerId, Trip, TripId, TripPreferences, TripSummary, TripSummaryStop,
+    PriceWeight, StoredTrip, TicketPreferences, TransferAversion, TravelClass, TravellerId, Trip,
+    TripId, TripPreferences, TripSummary, TripSummaryStop,
 };

@@ -368,23 +368,10 @@ fn add_days(date: NaiveDate, days: u64) -> NaiveDate {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
+    use crate::itinerary_testing::{overnight, place};
     use crate::time::LocalTimeOfDay;
-
-    pub(crate) fn place(id: u32, name: &str, latitude: f64, longitude: f64) -> TripPlace {
-        TripPlace {
-            id: TripPlaceId(NonZeroU32::new(id).unwrap()),
-            name: name.into(),
-            coordinates: GeoCoordinates::from_degrees(latitude, longitude).unwrap(),
-            station_search_radius: StationSearchRadius::DEFAULT,
-            window_override: None,
-        }
-    }
-
-    pub(crate) fn overnight() -> LegTravelMode {
-        LegTravelMode::Overnight(OvernightLegOptions::DEFAULT)
-    }
 
     fn nights(count: u8) -> PlaceStay {
         PlaceStay::Nights(NonZeroU8::new(count).unwrap())

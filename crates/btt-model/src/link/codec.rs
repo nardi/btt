@@ -29,13 +29,13 @@ use crate::itinerary::{
     Itinerary, ItineraryRoute, LegTravelMode, OvernightLegOptions, PlaceStay, StationSearchRadius,
     TripPlace, TripPlaceId, ViaPlace,
 };
+use crate::money::{EuroCents, EuroRange};
 use crate::plan::{
     AlternativeKind, ArrivalFootpath, Journey, JourneyCostParts, LegPlan, LegPlanStation,
     LegPlanStationIndex, LegPlanningResult, NoJourneyReason, StationWay, TrainLabel, TrainRide,
     TransferAndRide, WayToStationMode,
 };
 use crate::snapshot::{SNAPSHOT_SCHEMA_VERSION, SnapshotLeg, TripSnapshot};
-use crate::tickets::{EuroCents, EuroRange};
 use crate::time::{DurationMinutes, LocalTimeOfDay, UnixTimeMinutes};
 use crate::trip::{Trip, TripId, TripPreferences};
 

@@ -1,6 +1,6 @@
 //! Trips, their preferences and their stored form.
 
-use std::num::{NonZeroU8, NonZeroU32};
+use std::num::NonZeroU32;
 
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
@@ -36,6 +36,13 @@ impl TripId {
 )]
 #[serde(transparent)]
 pub struct TravellerId(pub Uuid);
+
+impl TravellerId {
+    /// Creates a new time-ordered traveller ID.
+    pub fn new_v7() -> Self {
+        Self(Uuid::now_v7())
+    }
+}
 
 /// How the planner treats trains the Interrail pass does not cover.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
@@ -163,81 +170,6 @@ impl PriceWeight {
     pub fn euro_per_hour(self) -> Option<f64> {
         (self.hundredths_of_minute_per_euro > 0)
             .then(|| 6000.0 / f64::from(self.hundredths_of_minute_per_euro))
-    }
-}
-
-/// The number of travel days a journey uses on a pass, from 1 to 3. A journey over midnight
-/// uses the day it leaves on and the morning after, and a long one takes a third day.
-///
-/// The field stays private, so the only ways to build a value are `new` and `TryFrom`.
-/// Deserialization goes through `new` as well, so a bad file cannot bypass the range.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, specta::Type)]
-#[specta(type = u8)]
-pub struct PassDays {
-    days: NonZeroU8,
-}
-
-impl PassDays {
-    /// Smallest allowed number of days.
-    pub const MINIMUM: u8 = 1;
-    /// Largest allowed number of days.
-    pub const MAXIMUM: u8 = 3;
-
-    /// Checks the range and wraps the value.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the value is outside `MINIMUM..=MAXIMUM`.
-    #[allow(unused_comparisons, clippy::cast_lossless)]
-    pub const fn new(days: u8) -> Result<Self, ValueOutOfRangeError> {
-        if days < Self::MINIMUM || days > Self::MAXIMUM {
-            return Err(ValueOutOfRangeError {
-                type_name: "PassDays",
-                value: days as i64,
-                minimum: Self::MINIMUM as i64,
-                maximum: Self::MAXIMUM as i64,
-            });
-        }
-        // The range check above keeps `days` away from zero.
-        Ok(Self {
-            days: match NonZeroU8::new(days) {
-                Some(days) => days,
-                None => std::unreachable!(),
-            },
-        })
-    }
-
-    /// Returns the number of travel days.
-    #[must_use]
-    pub const fn days(self) -> u8 {
-        self.days.get()
-    }
-}
-
-impl TryFrom<u8> for PassDays {
-    type Error = ValueOutOfRangeError;
-
-    fn try_from(days: u8) -> Result<Self, Self::Error> {
-        Self::new(days)
-    }
-}
-
-impl From<PassDays> for u8 {
-    fn from(days: PassDays) -> Self {
-        days.days.get()
-    }
-}
-
-impl serde::Serialize for PassDays {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serde::Serialize::serialize(&self.days.get(), serializer)
-    }
-}
-
-impl<'de> serde::Deserialize<'de> for PassDays {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let days = u8::deserialize(deserializer)?;
-        Self::new(days).map_err(serde::de::Error::custom)
     }
 }
 
@@ -434,87 +366,102 @@ pub struct TripSummaryStop {
 }
 
 #[cfg(test)]
-mod summary_route_tests {
-    use super::*;
-    use crate::itinerary::tests::{overnight, place};
-    use crate::itinerary::{ItineraryRoute, LegTravelMode, PlaceStay, ViaPlace};
+mod tests {
+    //! Demonstrations for the route in the trip list and for the weight of the price.
 
-    fn route_trip() -> Trip {
-        let mut trip = Trip::new("Test".into(), NaiveDate::from_ymd_opt(2026, 10, 1).unwrap());
-        trip.itinerary = Itinerary::Route(ItineraryRoute {
-            origin: place(1, "Amsterdam", 52.3789, 4.9003),
-            via_places: vec![ViaPlace {
-                arriving_leg_travel_mode: LegTravelMode::Daytime,
-                place: place(2, "Vienna", 48.1852, 16.3761),
-                stay: PlaceStay::Nights(NonZeroU8::new(2).unwrap()),
-            }],
-            final_leg_travel_mode: overnight(),
-            destination: place(3, "Rome", 41.901, 12.5007),
-        });
-        trip
+    /// The route that the trip list draws as a small map.
+    mod summary_route {
+        use std::num::NonZeroU8;
+
+        use chrono::NaiveDate;
+
+        use crate::coordinates::GeoCoordinates;
+        use crate::itinerary::{Itinerary, ItineraryRoute, LegTravelMode, PlaceStay, ViaPlace};
+        use crate::itinerary_testing::{overnight, place};
+        use crate::trip::Trip;
+
+        /// Returns a trip from Amsterdam by day to Vienna and by night to Rome.
+        fn route_trip() -> Trip {
+            let mut trip = Trip::new("Test".into(), NaiveDate::from_ymd_opt(2026, 10, 1).unwrap());
+            trip.itinerary = Itinerary::Route(ItineraryRoute {
+                origin: place(1, "Amsterdam", 52.3789, 4.9003),
+                via_places: vec![ViaPlace {
+                    arriving_leg_travel_mode: LegTravelMode::Daytime,
+                    place: place(2, "Vienna", 48.1852, 16.3761),
+                    stay: PlaceStay::Nights(NonZeroU8::new(2).unwrap()),
+                }],
+                final_leg_travel_mode: overnight(),
+                destination: place(3, "Rome", 41.901, 12.5007),
+            });
+            trip
+        }
+
+        /// The route has a stop for each place, and marks the stops that a night leg arrives at.
+        #[test]
+        fn the_route_lists_every_place_and_marks_the_night_legs() {
+            let route = route_trip().summary_route();
+            assert_eq!(route.len(), 3);
+            assert_eq!(
+                route
+                    .iter()
+                    .map(|stop| stop.arrives_by_night)
+                    .collect::<Vec<_>>(),
+                [false, false, true]
+            );
+            assert_eq!(
+                route[0].coordinates,
+                GeoCoordinates::from_degrees(52.3789, 4.9003).unwrap()
+            );
+        }
+
+        /// A trip with one place has a route of one stop, and an empty trip has an empty route.
+        #[test]
+        fn a_trip_with_one_place_has_a_route_of_one_stop() {
+            let mut trip = route_trip();
+            trip.itinerary = Itinerary::OriginOnly(place(1, "Amsterdam", 52.3789, 4.9003));
+            assert_eq!(trip.summary_route().len(), 1);
+            trip.itinerary = Itinerary::Empty;
+            assert_eq!(trip.summary_route(), Vec::new());
+        }
     }
 
-    #[test]
-    fn the_route_lists_every_place_and_marks_the_night_legs() {
-        let route = route_trip().summary_route();
-        assert_eq!(route.len(), 3);
-        assert_eq!(
-            route
-                .iter()
-                .map(|stop| stop.arrives_by_night)
-                .collect::<Vec<_>>(),
-            [false, false, true]
-        );
-        assert_eq!(
-            route[0].coordinates,
-            GeoCoordinates::from_degrees(52.3789, 4.9003).unwrap()
-        );
-    }
+    /// The conversion between the value of an hour and the weight of the price.
+    mod price_weight {
+        use crate::trip::PriceWeight;
 
-    #[test]
-    fn a_trip_with_one_place_has_a_route_of_one_stop() {
-        let mut trip = route_trip();
-        trip.itinerary = Itinerary::OriginOnly(place(1, "Amsterdam", 52.3789, 4.9003));
-        assert_eq!(trip.summary_route().len(), 1);
-        trip.itinerary = Itinerary::Empty;
-        assert_eq!(trip.summary_route(), Vec::new());
-    }
-}
+        /// Each preset has the weight that its docs state as the value of an hour.
+        #[test]
+        fn the_presets_hold_the_weight_of_an_hour() {
+            assert_eq!(PriceWeight::TIME_FIRST.hundredths_of_minute_per_euro(), 0);
+            assert_eq!(PriceWeight::BALANCED.hundredths_of_minute_per_euro(), 100);
+            assert_eq!(PriceWeight::FRUGAL.hundredths_of_minute_per_euro(), 300);
+            assert_eq!(PriceWeight::CHEAPEST.hundredths_of_minute_per_euro(), 800);
+        }
 
-#[cfg(test)]
-mod price_weight_tests {
-    use super::*;
-
-    #[test]
-    fn the_presets_hold_the_weight_of_an_hour() {
-        assert_eq!(PriceWeight::TIME_FIRST.hundredths_of_minute_per_euro(), 0);
-        assert_eq!(PriceWeight::BALANCED.hundredths_of_minute_per_euro(), 100);
-        assert_eq!(PriceWeight::FRUGAL.hundredths_of_minute_per_euro(), 300);
-        assert_eq!(PriceWeight::CHEAPEST.hundredths_of_minute_per_euro(), 800);
-    }
-
-    #[test]
-    fn the_weight_follows_the_value_of_an_hour() {
-        assert_eq!(
-            PriceWeight::of_euro_per_hour(60.0).unwrap(),
-            PriceWeight::BALANCED
-        );
-        assert_eq!(
-            PriceWeight::of_euro_per_hour(20.0).unwrap(),
-            PriceWeight::FRUGAL
-        );
-        assert_eq!(
-            PriceWeight::of_euro_per_hour(7.5).unwrap(),
-            PriceWeight::CHEAPEST
-        );
-        assert!(PriceWeight::of_euro_per_hour(-1.0).is_err());
-        assert!(PriceWeight::of_euro_per_hour(f64::NAN).is_err());
-        assert!(PriceWeight::of_euro_per_hour(0.001).is_err());
-        assert_eq!(
-            PriceWeight::BALANCED.euro_per_hour(),
-            Some(60.0),
-            "the value of an hour follows from the weight"
-        );
-        assert_eq!(PriceWeight::TIME_FIRST.euro_per_hour(), None);
+        /// A value of an hour in euro converts to a weight and back.
+        #[test]
+        fn the_weight_follows_the_value_of_an_hour() {
+            assert_eq!(
+                PriceWeight::of_euro_per_hour(60.0).unwrap(),
+                PriceWeight::BALANCED
+            );
+            assert_eq!(
+                PriceWeight::of_euro_per_hour(20.0).unwrap(),
+                PriceWeight::FRUGAL
+            );
+            assert_eq!(
+                PriceWeight::of_euro_per_hour(7.5).unwrap(),
+                PriceWeight::CHEAPEST
+            );
+            assert!(PriceWeight::of_euro_per_hour(-1.0).is_err());
+            assert!(PriceWeight::of_euro_per_hour(f64::NAN).is_err());
+            assert!(PriceWeight::of_euro_per_hour(0.001).is_err());
+            assert_eq!(
+                PriceWeight::BALANCED.euro_per_hour(),
+                Some(60.0),
+                "the value of an hour follows from the weight"
+            );
+            assert_eq!(PriceWeight::TIME_FIRST.euro_per_hour(), None);
+        }
     }
 }
