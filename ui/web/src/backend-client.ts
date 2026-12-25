@@ -5,7 +5,8 @@ type WorkerAnswer =
   | { kind: "result"; id: number; json: string }
   | { kind: "failure"; id: number; message: string }
   | { kind: "channel"; channelId: number; json: string }
-  | { kind: "file"; name: string; contents: string | Uint8Array<ArrayBuffer> };
+  | { kind: "file"; name: string; contents: string | Uint8Array<ArrayBuffer> }
+  | { kind: "released" };
 
 /** A command that waits for its answer. */
 interface PendingCommand {
@@ -19,15 +20,27 @@ class BackendClient {
   private readonly pending = new Map<number, PendingCommand>();
   private nextCommandId = 1;
   private channelListener: (channelId: number, json: string) => void = () => {};
+  private releaseListener: () => void = () => {};
 
   constructor() {
     this.worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
     this.worker.onmessage = (event: MessageEvent<WorkerAnswer>) => this.receive(event.data);
+    // iOS closes the connections of a page in the background.
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") {
+        this.worker.postMessage({ kind: "shown" });
+      }
+    });
   }
 
   /** Sets the function that receives the messages of channels. */
   onChannelMessage(listener: (channelId: number, json: string) => void): void {
     this.channelListener = listener;
+  }
+
+  /** Sets the function that runs when another tab has stopped this worker. */
+  onRelease(listener: () => void): void {
+    this.releaseListener = listener;
   }
 
   /** Runs a command in the worker. */
@@ -58,6 +71,9 @@ class BackendClient {
         break;
       case "file":
         offerDownload(answer.name, answer.contents);
+        break;
+      case "released":
+        this.releaseListener();
         break;
     }
   }

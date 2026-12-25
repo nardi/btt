@@ -18,6 +18,7 @@ btt-planner = { path = "crates/btt-planner" }
 btt-quotes = { path = "crates/btt-quotes" }
 btt-router = { path = "crates/btt-router" }
 btt-storage = { path = "crates/btt-storage" }
+btt-sync = { path = "crates/btt-sync" }
 btt-builder = { path = "crates/btt-builder" }
 btt-ticketing = { path = "crates/btt-ticketing" }
 btt-timetable = { path = "crates/btt-timetable" }
@@ -70,6 +71,7 @@ thiserror = "2.0.21"
 # The multi-threaded runtime is not available in the browser, so the programs that need it ask
 # for it themselves.
 tokio = { version = "1.53.1", features = ["rt", "macros", "sync", "time"] }
+tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-native-roots"] }
 tokio-util = "0.7.19"
 toml = "1.1.6"
 tracing = "0.1"

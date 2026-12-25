@@ -7,10 +7,12 @@
 mod host;
 mod state;
 mod storage;
+mod synchronization;
 
 use std::rc::Rc;
 
 use btt_model::CommandError;
+use btt_sync::ConnectionId;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 use wasm_bindgen::prelude::*;
@@ -26,10 +28,13 @@ thread_local! {
 /// Starts the backend.
 ///
 /// `send_message` receives the events of a channel as `(channel_id, json)`. `save_state` receives
-/// the whole stored state as JSON whenever it changes, and `save_file` receives the name and the
+/// the whole stored state as JSON and a number whenever the state changes. After the state is saved,
+/// the page passes the number to `confirm_state`. `save_file` receives the name and the
 /// text of a file the traveller exports. `save_leg` receives the timetable namespace, the cache key
-/// and the JSON of each planned leg. `stored_state` is the text `save_state` received last, or
-/// `undefined` on the first start.
+/// and the JSON of each planned leg. `send_relay_message` receives the index of a relay in
+/// `relay_urls` and a text. `set_session_timer` receives the number of milliseconds after which the
+/// page calls `run_session_timer`, or `undefined` when the page needs no timer. `stored_state` is
+/// the text `save_state` received last, or `undefined` on the first start.
 ///
 /// # Errors
 ///
@@ -42,10 +47,19 @@ pub fn start(
     save_state: js_sys::Function,
     save_file: js_sys::Function,
     save_leg: js_sys::Function,
+    send_relay_message: js_sys::Function,
+    set_session_timer: js_sys::Function,
     stored_state: Option<String>,
 ) -> Result<(), String> {
     console_error_panic_hook::set_once();
-    let host = Host::new(send_message, save_state, save_file, save_leg);
+    let host = Host::new(
+        send_message,
+        save_state,
+        save_file,
+        save_leg,
+        send_relay_message,
+        set_session_timer,
+    );
     let backend = WebBackend::new(host, stored_state.as_deref())?;
     BACKEND.with(|slot| *slot.borrow_mut() = Some(Rc::new(backend)));
     Ok(())
@@ -97,30 +111,96 @@ pub fn record_manifest(
     backend()?.record_manifest(manifest_json.as_deref(), check_error)
 }
 
-/// Lists the places of a trip that still have the name made from their coordinates, as JSON.
-/// The page looks up the town of each and names the place with it.
+/// Lists the places of an open trip that still have the name made from their coordinates, as
+/// JSON. The page looks up the town of each and names the place with it. The list does not contain
+/// the places that another device added.
 ///
 /// # Errors
 ///
-/// Returns a message when the text is not a trip.
+/// Returns a message when the backend has not started or the ID is not a trip ID.
 #[wasm_bindgen]
-pub fn provisional_places(trip_json: &str) -> Result<String, String> {
-    let trip: btt_model::Trip =
-        serde_json::from_str(trip_json).map_err(|error| error.to_string())?;
-    let places: Vec<serde_json::Value> = trip
-        .itinerary
-        .trip_places()
-        .filter(|place| btt_backend::place_naming::has_provisional_name(place))
-        .map(|place| {
-            serde_json::json!({
-                "placeId": place.id,
-                "coordinates": place.coordinates,
-                "latitude": place.coordinates.latitude.degrees(),
-                "longitude": place.coordinates.longitude.degrees(),
-            })
-        })
-        .collect();
-    Ok(serde_json::Value::Array(places).to_string())
+pub fn provisional_places(trip_id: &str) -> Result<String, String> {
+    let trip_id: btt_model::TripId =
+        serde_json::from_value(Value::from(trip_id)).map_err(|error| error.to_string())?;
+    Ok(backend()?.list_places_to_name(trip_id).to_string())
+}
+
+/// Returns the addresses of the relays. The other functions identify a relay by its index in this
+/// list.
+#[wasm_bindgen]
+pub fn relay_urls() -> Vec<String> {
+    btt_sync::RELAY_URLS.map(str::to_owned).to_vec()
+}
+
+/// Returns the message that tests whether a connection to a relay still works.
+#[wasm_bindgen]
+pub fn keepalive_message() -> String {
+    btt_sync::KEEPALIVE_MESSAGE.to_owned()
+}
+
+/// Returns whether the page must connect to the relays.
+///
+/// # Errors
+///
+/// Returns a message when the backend has not started.
+#[wasm_bindgen]
+pub fn needs_relays() -> Result<bool, String> {
+    Ok(backend()?.needs_relays())
+}
+
+/// Registers an open connection to a relay.
+///
+/// # Errors
+///
+/// Returns a message when the backend has not started.
+#[wasm_bindgen]
+pub fn open_relay(relay: u32) -> Result<(), String> {
+    backend()?.open_relay(ConnectionId(relay));
+    Ok(())
+}
+
+/// Removes a closed connection to a relay.
+///
+/// # Errors
+///
+/// Returns a message when the backend has not started.
+#[wasm_bindgen]
+pub fn close_relay(relay: u32) -> Result<(), String> {
+    backend()?.close_relay(ConnectionId(relay));
+    Ok(())
+}
+
+/// Processes a message from a relay. Returns whether the page must close the connection.
+///
+/// # Errors
+///
+/// Returns a message when the backend has not started.
+#[wasm_bindgen]
+pub fn receive_relay_message(relay: u32, message: &str) -> Result<bool, String> {
+    Ok(backend()?.receive_relay_message(ConnectionId(relay), message))
+}
+
+/// Sends the status if a trip became overdue. The page calls this when its session timer ends.
+///
+/// # Errors
+///
+/// Returns a message when the backend has not started.
+#[wasm_bindgen]
+pub fn run_session_timer() -> Result<(), String> {
+    backend()?.run_session_timer();
+    Ok(())
+}
+
+/// Records that the page saved the state with this number. The backend then sends the changes in it
+/// to the relays.
+///
+/// # Errors
+///
+/// Returns a message when the backend has not started.
+#[wasm_bindgen]
+pub fn confirm_state(change_count: u32) -> Result<(), String> {
+    backend()?.confirm_state(change_count);
+    Ok(())
 }
 
 /// Returns the address of a Photon name search, or `None` for a query that makes no address.

@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use btt_backend::editing::{PreparedEdit, prepare_edit};
+use btt_backend::place_naming::PlacesFromElsewhere;
 use btt_backend::pricing::PriceBookJourneyPricer;
 use btt_backend::timetable_status::{InstalledBundle, installed_bundle_of};
 use btt_fares::{FareData, PriceBook};
@@ -19,12 +20,14 @@ use btt_planner::{
 use btt_quotes::QuoteStore;
 use btt_quotes::sbb::SbbService;
 use btt_storage::Storage;
+use btt_sync::{Environment, Session, SessionChange, SyncError};
 use chrono::NaiveDate;
 use rustc_hash::FxHashMap;
 use smol_str::SmolStr;
 use tauri::ipc::Channel;
 
 use crate::log_buffer::RecentLogLines;
+use crate::synchronization::Synchronizer;
 use crate::ticket_report::LiveQuoteLogEntry;
 use crate::timetable_updates::{
     KEPT_BUNDLE_FILES, TimetableUpdates, bundle_file_name, prune_bundles,
@@ -91,7 +94,7 @@ impl QuoteStore for StorageQuoteStore {
     }
 }
 
-/// A trip the frontend has open, with the session that plans it.
+/// A trip that the frontend has open, with the session that plans it.
 pub struct OpenTrip {
     /// The current state of the trip, which every edit starts from.
     pub trip: Trip,
@@ -101,6 +104,8 @@ pub struct OpenTrip {
     /// Earlier and undone states of the trip, for undo and redo. Kept in memory only, so it
     /// ends when the trip closes.
     pub history: TripHistory,
+    /// The places that another device added while the trip was open.
+    pub places_from_elsewhere: PlacesFromElsewhere,
 }
 
 /// The timetable bundle the planner uses, with the backend that plans on it.
@@ -119,6 +124,8 @@ struct ActiveTimetable {
 pub struct AppState {
     /// The app's database, shared with the planning sessions.
     pub storage: Arc<Storage>,
+    /// Saves trips and travellers, and synchronizes them with other devices.
+    pub synchronizer: Synchronizer,
     /// The timetable the planner uses. A download replaces it while the app runs.
     active_timetable: Mutex<ActiveTimetable>,
     /// Finds the time zone of places, shared by every router the app loads.
@@ -258,6 +265,7 @@ impl AppState {
             european_sleeper_service,
             site_services,
             exchange_rate_service,
+            synchronizer: Synchronizer::open(Arc::clone(&storage)),
             storage,
             active_timetable: Mutex::new(ActiveTimetable {
                 backend: planning_backend,
@@ -434,9 +442,42 @@ impl AppState {
                 trip,
                 planning_session,
                 history: TripHistory::default(),
+                places_from_elsewhere: PlacesFromElsewhere::default(),
             },
         );
         Ok(())
+    }
+
+    /// Performs an action that can change several trips, saves the result and shows it in the
+    /// open trips. Must be called from within a Tokio runtime, because open trips are replanned.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the action or the storage fails.
+    pub fn change_trips<T>(
+        &self,
+        action: impl FnOnce(&mut Session, &mut Environment) -> Result<(T, SessionChange), SyncError>,
+    ) -> Result<T, CommandError> {
+        // The lock keeps an edit of the user from starting on a version that this action replaces.
+        let mut open_trips = self.open_trips();
+        let (answer, change) = self.synchronizer.change(action)?;
+        for trip_id in &change.removed_trips {
+            open_trips.remove(trip_id);
+        }
+        for saved in &change.saved_trips {
+            if let Some(open_trip) = open_trips.get_mut(&saved.trip.id)
+                && open_trip.trip != saved.trip
+            {
+                open_trip
+                    .places_from_elsewhere
+                    .record_replacement(&open_trip.trip, &saved.trip);
+                open_trip.trip = saved.trip.clone();
+                // An undo would also revert the edit of the other person.
+                open_trip.history = TripHistory::default();
+                open_trip.planning_session.trip_replaced(saved.trip.clone());
+            }
+        }
+        Ok(answer)
     }
 
     /// Applies an edit from the frontend to an open trip, saves it and replans.
@@ -465,7 +506,7 @@ impl AppState {
             description,
         } = prepare_edit(&open_trip.trip, edit)?;
         // Saving under the lock keeps the stored order of edits the same as the applied order.
-        self.storage.save_trip(&trip)?;
+        self.synchronizer.save_trip(&trip)?;
         let before = std::mem::replace(&mut open_trip.trip, trip.clone());
         open_trip.history.record(before, &trip, description);
         open_trip.planning_session.trip_changed(trip.clone());
@@ -511,7 +552,7 @@ impl AppState {
         let Some(trip) = step(&mut open_trip.history, open_trip.trip.clone()) else {
             return Ok(None);
         };
-        self.storage.save_trip(&trip)?;
+        self.synchronizer.save_trip(&trip)?;
         open_trip.trip = trip.clone();
         open_trip.planning_session.trip_changed(trip.clone());
         Ok(Some(TripEditOutcome {
@@ -545,7 +586,7 @@ impl AppState {
         }
         let mut trip = open_trip.trip.clone();
         trip.apply_edit(edit).map_err(CommandError::InvalidEdit)?;
-        self.storage.save_trip(&trip)?;
+        self.synchronizer.save_trip(&trip)?;
         open_trip.trip = trip.clone();
         open_trip.planning_session.trip_changed_elsewhere(trip);
         Ok(())

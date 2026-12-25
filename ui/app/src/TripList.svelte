@@ -2,24 +2,35 @@
   // Lists stored trips and creates new ones.
   import { confirmPress } from "@btt/shared/confirm-press";
   import { stackIn, stackOut, staggerDelay } from "@btt/shared/motion";
-  import type { TripId, TripSummary } from "@btt/shared/bindings";
+  import type { SynchronizationStatus, TripId, TripSummary } from "@btt/shared/bindings";
   import { formatDate } from "@btt/shared/format";
   import Icon from "@btt/shared/components/Icon.svelte";
   import TripRouteMap from "@btt/shared/components/TripRouteMap.svelte";
   import ThemeSwitch from "@btt/shared/components/ThemeSwitch.svelte";
   import Logo from "@btt/shared/components/Logo.svelte";
 
+  import {
+    describeAuthors,
+    describeSharing,
+    describeSynchronizationProblem,
+    findTripSynchronization,
+  } from "./synchronization";
+
   let {
     trips,
+    synchronizationStatus,
     firstDate,
     lastDate,
     onCreate,
     onOpen,
     onDelete,
     onImport,
+    onPair,
     onAbout,
   }: {
     trips: TripSummary[];
+    /** The connection to other devices, or `null` when the app does not have this feature. */
+    synchronizationStatus: SynchronizationStatus | null;
     /** The first day the timetable covers as `YYYY-MM-DD`, or `null` when the app has none. */
     firstDate: string | null;
     /** The last day the timetable covers as `YYYY-MM-DD`, or `null` when the app has none. */
@@ -29,6 +40,8 @@
     onDelete: (tripId: TripId) => void;
     /** Stores the text of a `.btt` file as a new trip. */
     onImport: (contents: string) => void;
+    /** Opens the dialog that lists the paired devices and pairs another one. */
+    onPair: () => void;
     /** Opens the about screen. */
     onAbout: () => void;
   } = $props();
@@ -49,6 +62,12 @@
       return firstDate;
     }
     return date;
+  }
+
+  /** Returns whether other people keep a trip when the user removes it. */
+  function isShared(tripId: TripId): boolean {
+    const connection = findTripSynchronization(synchronizationStatus, tripId);
+    return connection !== null && connection.sharing !== "Private";
   }
 
   let newTripName = $state("");
@@ -94,6 +113,11 @@
         hidden
         onchange={(event) => void importPickedFile(event.currentTarget)}
       />
+      {#if synchronizationStatus !== null}
+        <button type="button" onclick={onPair}>
+          {synchronizationStatus.paired_devices.length > 0 ? "Paired devices" : "Pair a device"}
+        </button>
+      {/if}
       <button type="button" onclick={onAbout}>About</button>
       <ThemeSwitch />
     </div>
@@ -118,25 +142,41 @@
   {:else}
     <ul>
       {#each trips as trip, position (trip.trip_id)}
+        {@const connection = findTripSynchronization(synchronizationStatus, trip.trip_id)}
+        {@const sharing = connection === null ? null : describeSharing(connection)}
+        {@const shared = isShared(trip.trip_id)}
+        {@const problem = describeSynchronizationProblem(synchronizationStatus, trip.trip_id)}
         <li class="ticket" in:stackIn|global={{ delay: staggerDelay(position) }} out:stackOut>
           <!-- The map and the name open the trip too, as the larger target. -->
           <button type="button" class="open-area" onclick={() => onOpen(trip.trip_id)}>
             <TripRouteMap route={trip.route} />
             <span class="text">
-              <span class="name">{trip.name}</span>
+              <span class="name">
+                {trip.name}
+                {#if problem !== null}
+                  <span class="problem" role="img" aria-label={problem} title={problem}>
+                    <Icon name="warning" size={18} />
+                  </span>
+                {/if}
+              </span>
               <span class="details numbers">
                 from {formatDate(trip.start_date)} · {trip.place_count}
-                {trip.place_count === 1 ? "place" : "places"}
+                {trip.place_count === 1 ? "place" : "places"}{sharing === null ? "" : ` · ${sharing}`}
               </span>
+              {#if connection !== null}
+                <span class="details">{describeAuthors(connection)}</span>
+              {/if}
             </span>
           </button>
           <button type="button" class="open-button" onclick={() => onOpen(trip.trip_id)}>Open</button>
           <button
             type="button"
             class="icon-button danger-hover"
-            aria-label="Delete trip"
-            {@attach confirmPress("Press again to delete")}
-            title="Delete trip"
+            aria-label={shared ? "Leave trip" : "Delete trip"}
+            {@attach confirmPress(
+              shared ? "Press again to leave. Other people keep the trip." : "Press again to delete",
+            )}
+            title={shared ? "Leave trip" : "Delete trip"}
             onclick={() => onDelete(trip.trip_id)}
           >
             <Icon name="trash" />
@@ -231,6 +271,12 @@
 
   .name {
     overflow-wrap: anywhere;
+  }
+
+  .problem {
+    display: inline-flex;
+    color: var(--color-notice);
+    vertical-align: middle;
   }
 
   .details,

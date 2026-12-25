@@ -28,14 +28,23 @@ export interface QrCodeMatrix {
  * alphanumeric characters, which only has to hold the characters of the QR alphabet.
  */
 export function qrCodeOf(address: string, payload: string): QrCodeMatrix | null {
+  // The library takes the text of a segment as it is, though its types only name bytes.
+  return createMatrix([
+    { data: address, mode: "byte" },
+    { data: payload, mode: "alphanumeric" },
+  ] as unknown as QRCodeSegment[]);
+}
+
+/** Returns the QR code of a text, or `null` when it needs a bigger code than `maximumQrVersion`. */
+export function qrCodeOfText(text: string): QrCodeMatrix | null {
+  return createMatrix(text);
+}
+
+/** Creates a QR code, or returns `null` when it is bigger than `maximumQrVersion`. */
+function createMatrix(content: string | QRCodeSegment[]): QrCodeMatrix | null {
   let code;
   try {
-    // The library takes the text of a segment as it is, though its types only name bytes.
-    const segments = [
-      { data: address, mode: "byte" },
-      { data: payload, mode: "alphanumeric" },
-    ] as unknown as QRCodeSegment[];
-    code = create(segments, { errorCorrectionLevel: "M" });
+    code = create(content, { errorCorrectionLevel: "M" });
   } catch {
     return null;
   }

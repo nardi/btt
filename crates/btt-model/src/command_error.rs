@@ -67,4 +67,22 @@ pub enum CommandError {
         /// Description of the failure.
         message: String,
     },
+    /// The user cannot edit the trip, because it was shared for viewing or a newer app saved it.
+    #[error("the trip can only be viewed")]
+    ReadOnlyTrip,
+    /// The text is not a complete link to a shared trip or a pairing code.
+    #[error("the link is not complete, or it is not a BTT link")]
+    InvalidInvitation,
+    /// The user entered the pairing code on the device that created it.
+    #[error("the pairing code is from this device")]
+    OwnPairingCode,
+    /// The user unpaired the device that created the pairing code.
+    #[error("the pairing code is from a device that the user unpaired")]
+    UnpairedDevice,
+    /// A trip or traveller could not be prepared for the relays.
+    #[error("synchronization failed: {message}")]
+    Synchronization {
+        /// Description of the failure.
+        message: String,
+    },
 }

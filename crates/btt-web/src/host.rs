@@ -1,5 +1,6 @@
 //! What the page provides to the module: messages, saved state, saved files and saved legs.
 
+use btt_sync::ConnectionId;
 use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use futures_util::StreamExt;
 use wasm_bindgen::JsValue;
@@ -37,6 +38,10 @@ pub(crate) enum FileContents<'a> {
 pub(crate) struct Host {
     /// Writes the stored state.
     save_state: js_sys::Function,
+    /// Sends a message to a relay.
+    send_relay_message: js_sys::Function,
+    /// Sets the session timer.
+    set_session_timer: js_sys::Function,
     /// Hands an exported file to the page.
     save_file: js_sys::Function,
     /// Sends the outgoing messages. Cheap to clone for each planning session.
@@ -53,11 +58,15 @@ impl Host {
         save_state: js_sys::Function,
         save_file: js_sys::Function,
         save_leg: js_sys::Function,
+        send_relay_message: js_sys::Function,
+        set_session_timer: js_sys::Function,
     ) -> Self {
         let (outbox, inbox) = unbounded();
         wasm_bindgen_futures::spawn_local(deliver_messages(inbox, send_message, save_leg));
         Self {
             save_state,
+            send_relay_message,
+            set_session_timer,
             save_file,
             outbox,
         }
@@ -68,13 +77,35 @@ impl Host {
         self.outbox.clone()
     }
 
-    /// Gives the page the new stored state.
-    pub(crate) fn save_state(&self, json: &str) {
-        if let Err(error) = self
-            .save_state
-            .call1(&JsValue::NULL, &JsValue::from_str(json))
-        {
+    /// Gives the page the new stored state and the number of changes in it. The page confirms this
+    /// number after it has saved the state.
+    pub(crate) fn save_state(&self, json: &str, change_count: u32) {
+        if let Err(error) = self.save_state.call2(
+            &JsValue::NULL,
+            &JsValue::from_str(json),
+            &JsValue::from(change_count),
+        ) {
             tracing::warn!(?error, "the page could not save the state");
+        }
+    }
+
+    /// Gives the page a message for a relay.
+    pub(crate) fn send_relay_message(&self, relay: ConnectionId, message: &str) {
+        if let Err(error) = self.send_relay_message.call2(
+            &JsValue::NULL,
+            &JsValue::from(relay.0),
+            &JsValue::from_str(message),
+        ) {
+            tracing::warn!(?error, "the page could not send a message to a relay");
+        }
+    }
+
+    /// Tells the page in how many milliseconds it must call `run_session_timer`. `None` stops
+    /// the timer.
+    pub(crate) fn set_session_timer(&self, delay: Option<u32>) {
+        let delay = delay.map_or(JsValue::UNDEFINED, JsValue::from);
+        if let Err(error) = self.set_session_timer.call1(&JsValue::NULL, &delay) {
+            tracing::warn!(?error, "the page could not set the session timer");
         }
     }
 

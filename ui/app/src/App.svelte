@@ -7,6 +7,7 @@
     type TravellerId,
     type LiveQuote,
     type OperatorEndDate,
+    type SynchronizationStatus,
     type TicketItem,
     type TicketLeg,
     type TicketPlan,
@@ -25,14 +26,25 @@
   import { operatorGaps, tripLastDate } from "@btt/shared/timetable-coverage";
   import { arrivalPlaceOfTicket, journeyOfSimilarTrip } from "@btt/shared/similar-trip";
   import { liveQuoteKey, similarTripOf } from "@btt/shared/tickets";
-  import { legViewState, plannedArrivalDates } from "@btt/shared/trip-source";
+  import { legViewState, plannedArrivalDates, type TripSource } from "@btt/shared/trip-source";
   import { appFeatures } from "@btt/shared/app-features";
+  import { suggestedDeviceName } from "@btt/shared/device-name";
   import type { PlaceFocusRequest } from "@btt/shared/map-features";
+  import { Channel } from "@tauri-apps/api/core";
   import { openUrl } from "@tauri-apps/plugin-opener";
   import { onMount } from "svelte";
 
   import { commandErrorMessage, TauriTripSource } from "./tauri-trip-source.svelte";
+  import {
+    describeLastEdit,
+    describeSynchronizationProblem,
+    findTripSynchronization,
+    takeInvitationLink,
+  } from "./synchronization";
   import AboutDialog from "./AboutDialog.svelte";
+  import HomeScreenNotice from "./HomeScreenNotice.svelte";
+  import PairingConfirmation from "./PairingConfirmation.svelte";
+  import PairingDialog from "./PairingDialog.svelte";
   import ProblemReportDialog from "./ProblemReportDialog.svelte";
   import ShareDialog from "./ShareDialog.svelte";
   import PortableModeDialog from "./PortableModeDialog.svelte";
@@ -55,6 +67,35 @@
   let showTimetable = $state(false);
   /** Whether the About dialog is open, above the trip list or the open trip. */
   let showAbout = $state(false);
+
+  /** The connection to other devices, or `null` when the app does not have this feature. */
+  let synchronizationStatus: SynchronizationStatus | null = $state(null);
+  let showPairing = $state(false);
+  /** The pairing link that waits for the confirmation of the user. */
+  let pairingLink: string | null = $state(null);
+  /** The trips that the list had when the user opened a trip link, until the new trip arrives. */
+  let tripsBeforeInvitation: ReadonlySet<TripId> | null = $state(null);
+  /** The name of this device in the dialogs for pairing. */
+  let deviceName = $state(suggestedDeviceName());
+  /** The connection of the open trip to other devices, or `null` for a trip without one. */
+  const openTripConnection = $derived.by(() => {
+    const source = openSource;
+    return source === null ? null : findTripSynchronization(synchronizationStatus, source.trip.id);
+  });
+  /** The warning for an open trip that can differ on other devices, or `null`. */
+  const openTripProblem = $derived.by(() => {
+    const source = openSource;
+    return source === null
+      ? null
+      : describeSynchronizationProblem(synchronizationStatus, source.trip.id);
+  });
+  const isReadOnly = $derived(
+    openTripConnection !== null && openTripConnection.editability !== "Editable",
+  );
+  /** The open trip as the views use it, without edit functions when the user can only view it. */
+  const viewSource: TripSource | null = $derived(
+    openSource !== null && isReadOnly ? { kind: "readonly", viewState: openSource } : openSource,
+  );
 
   /** Whether the first-launch question about the data location is open. */
   let showPortableQuestion = $state(false);
@@ -125,17 +166,147 @@
   /** Where the map of the open trip looks, for problem reports. */
   let mapView: { center: GeoCoordinates; zoom: number } | null = $state(null);
 
+  /** Counts the requests for the trip list, so that a late answer to an older one is dropped. */
+  let tripsRequestNumber = 0;
+
   async function refreshTrips() {
+    tripsRequestNumber += 1;
+    const requestNumber = tripsRequestNumber;
+    const sourceBefore = openSource;
     const result = await commands.listTrips();
+    if (requestNumber !== tripsRequestNumber) {
+      return;
+    }
+    if (result.status === "error") {
+      errorMessage = commandErrorMessage(result.error);
+      return;
+    }
+    trips = result.data;
+    if (
+      sourceBefore !== null &&
+      sourceBefore === openSource &&
+      !trips.some((trip) => trip.trip_id === sourceBefore.trip.id)
+    ) {
+      await closeTrip();
+      errorMessage = "The open trip was deleted.";
+    }
+    await openArrivedTrip();
+  }
+
+  /** Opens the trip of a link when the trip has arrived and the timetable is installed. */
+  async function openArrivedTrip() {
+    if (timetableStatus === null || timetableStatus.installed === null) {
+      return;
+    }
+    const known = tripsBeforeInvitation;
+    const arrived = known === null ? undefined : trips.find((trip) => !known.has(trip.trip_id));
+    if (arrived !== undefined && openSource === null) {
+      tripsBeforeInvitation = null;
+      await openTrip(arrived.trip_id);
+    }
+  }
+
+  /** Receives the status of the synchronization, which also reports each changed trip. */
+  function watchSynchronization() {
+    const events = new Channel<SynchronizationStatus>();
+    events.onmessage = (status) => {
+      synchronizationStatus = status;
+      void refreshTrips();
+      void refreshTravellers();
+    };
+    void commands.watchSynchronization(events);
+  }
+
+  /** Opens a code or link of another device. Returns the message of a failure, or `null`. */
+  async function openInvitation(link: string): Promise<string | null> {
+    const kind = await commands.readInvitation(link);
+    if (kind.status === "error") {
+      return commandErrorMessage(kind.error);
+    }
+    if (kind.data === "Pairing") {
+      showPairing = false;
+      pairingLink = link;
+      restoreDeviceName();
+      return null;
+    }
+    // The request is newer than the list that the app shows, which can be empty after the start.
+    const known = await commands.listTrips();
+    if (openSource !== null) {
+      await closeTrip();
+    }
+    tripsBeforeInvitation = new Set(
+      known.status === "ok" ? known.data.map((trip) => trip.trip_id) : [],
+    );
+    if (synchronizationStatus?.editor_name === "" && suggestedName !== "") {
+      await commands.setEditorName(suggestedName);
+    }
+    const message = await acceptInvitation(link);
+    showPairing = message !== null && showPairing;
+    if (message !== null) {
+      tripsBeforeInvitation = null;
+    }
+    return message;
+  }
+
+  /** Shows the saved name of this device. Without a saved name, the entered name stays. */
+  function restoreDeviceName() {
+    deviceName = synchronizationStatus?.device_name || deviceName;
+  }
+
+  function openPairing() {
+    restoreDeviceName();
+    showPairing = true;
+  }
+
+  /** Accepts an invitation. Returns the message of a failure, or `null`. */
+  async function acceptInvitation(link: string): Promise<string | null> {
+    const result = await commands.acceptInvitation(link, deviceName.trim() || suggestedDeviceName());
+    return result.status === "error" ? commandErrorMessage(result.error) : null;
+  }
+
+  /** Pairs with the device of the link that the user confirmed. */
+  async function confirmPairing() {
+    const link = pairingLink;
+    pairingLink = null;
+    if (link !== null) {
+      errorMessage = await acceptInvitation(link);
+    }
+  }
+
+  /** Opens the invitation in the address of the page. */
+  async function openInvitationInAddress() {
+    const link = takeInvitationLink();
+    if (link !== null) {
+      errorMessage = await openInvitation(link);
+    }
+  }
+
+  /** Saves a private copy of the open trip and opens it. */
+  async function copyOpenTrip() {
+    if (openSource === null) {
+      return;
+    }
+    const result = await commands.copyTrip(openSource.trip.id);
     if (result.status === "ok") {
-      trips = result.data;
+      await closeTrip();
+      await openTrip(result.data.id);
     } else {
       errorMessage = commandErrorMessage(result.error);
     }
   }
 
+  /** Counts the changes of travellers here, so that a list from before a change is dropped. */
+  let travellerChangeNumber = 0;
+
+  /** The name that the app proposes for the user, which is the name of the first traveller. */
+  const suggestedName = $derived(travellers[0]?.name ?? "");
+
   async function refreshTravellers() {
+    const changeNumber = travellerChangeNumber;
     const result = await commands.listTravellers();
+    if (changeNumber !== travellerChangeNumber) {
+      return;
+    }
     if (result.status === "ok") {
       travellers = result.data;
     } else {
@@ -145,6 +316,7 @@
 
   /** Saves a traveller profile and shows it in the list at once. */
   async function saveTraveller(traveller: Traveller) {
+    travellerChangeNumber += 1;
     const known = travellers.some((existing) => existing.id === traveller.id);
     travellers = known
       ? travellers.map((existing) => (existing.id === traveller.id ? traveller : existing))
@@ -206,6 +378,8 @@
   async function closeTrip() {
     await openSource?.close();
     openSource = null;
+    showShare = false;
+    showProblemReport = false;
     selectedPlaceId = null;
     focusRequest = null;
     await refreshTrips();
@@ -236,7 +410,7 @@
    * typing, so the shortcuts only act when the focus is elsewhere.
    */
   function handleHistoryShortcut(event: KeyboardEvent) {
-    if (openSource === null || !(event.ctrlKey || event.metaKey) || event.altKey) {
+    if (openSource === null || isReadOnly || !(event.ctrlKey || event.metaKey) || event.altKey) {
       return;
     }
     const target = event.target;
@@ -405,6 +579,7 @@
     if (changed) {
       operatorEnds = await commands.operatorEndDates();
     }
+    await openArrivedTrip();
   }
 
   /**
@@ -413,6 +588,7 @@
    */
   async function startTimetableUpdates() {
     timetableStatus = await commands.timetableStatus();
+    await openArrivedTrip();
     operatorEnds = await commands.operatorEndDates();
     // Without a timetable the app cannot plan, so it looks for one even when checks are off.
     if (!timetableStatus.checks_enabled && timetableStatus.installed !== null) {
@@ -444,10 +620,21 @@
     void refreshTravellers();
     void startTimetableUpdates();
     void checkPortableQuestion();
+    if (features.synchronization) {
+      watchSynchronization();
+      void openInvitationInAddress();
+    }
   });
 </script>
 
-<svelte:window onkeydown={handleHistoryShortcut} />
+<svelte:window
+  onkeydown={handleHistoryShortcut}
+  onhashchange={() => {
+    if (features.synchronization) {
+      void openInvitationInAddress();
+    }
+  }}
+/>
 
 <main class:trip-open={openSource !== null}>
   {#if showPortableQuestion}
@@ -470,7 +657,45 @@
     <AboutDialog onClose={() => (showAbout = false)} />
   {/if}
 
-  {#if openSource === null}
+  {#if showPairing && synchronizationStatus !== null}
+    <PairingDialog
+      status={synchronizationStatus}
+      bind:deviceName
+      onEnterCode={openInvitation}
+      onClose={() => (showPairing = false)}
+    />
+  {/if}
+  {#if pairingLink !== null}
+    <PairingConfirmation
+      bind:deviceName
+      onPair={() => void confirmPairing()}
+      onClose={() => (pairingLink = null)}
+    />
+  {/if}
+
+  {#if openSource === null || viewSource === null}
+    {#if synchronizationStatus !== null}
+      <HomeScreenNotice
+        status={synchronizationStatus}
+        hasTrips={trips.length > 0}
+        deviceName={synchronizationStatus.device_name || deviceName}
+        onEnterCode={openPairing}
+      />
+      {#if tripsBeforeInvitation !== null}
+        <p class="notice" role="status">
+          Waiting for the shared trip. If the trip is already in the list, you can open it there.
+          <button type="button" onclick={() => (tripsBeforeInvitation = null)}>Hide</button>
+        </p>
+      {/if}
+      {#if synchronizationStatus.trips_that_need_newer_app > 0}
+        <p class="notice" role="status">Update the app to see all your trips.</p>
+      {/if}
+      {#if synchronizationStatus.is_clock_wrong}
+        <p class="notice" role="status">
+          Your changes are not synchronized. Check the date and time of this device.
+        </p>
+      {/if}
+    {/if}
     {#if timetableStatus !== null && !showTimetable && timetableStatus.installed?.running_out}
       <p class="notice">
         {#if timetableStatus.installed !== null && timetableStatus.installed.days_left < 0}
@@ -483,6 +708,8 @@
     {/if}
     <TripList
       {trips}
+      {synchronizationStatus}
+      onPair={openPairing}
       firstDate={timetableStatus?.installed?.valid_from ?? null}
       lastDate={timetableStatus?.installed?.valid_until ?? null}
       onCreate={createTrip} onOpen={openTrip} onDelete={deleteTrip} onImport={importTrip} onAbout={() => (showAbout = true)} />
@@ -497,6 +724,7 @@
         type="text"
         value={openSource.trip.name}
         aria-label="Trip name"
+        readonly={isReadOnly}
         onchange={(event) => renameTrip(event.currentTarget.value)}
       />
       <label class="start-date">
@@ -505,6 +733,7 @@
           type="date"
           class="numbers"
           aria-label="Start date"
+          disabled={isReadOnly}
           value={openSource.trip.start_date}
           min={timetableStatus?.installed?.valid_from}
           max={timetableStatus?.installed?.valid_until}
@@ -527,7 +756,7 @@
         <button
           type="button"
           class="icon-button large"
-          disabled={openSource.history.undo_description === null}
+          disabled={isReadOnly || openSource.history.undo_description === null}
           aria-label="Undo"
           title={openSource.history.undo_description === null
             ? "Nothing to undo"
@@ -539,7 +768,7 @@
         <button
           type="button"
           class="icon-button large"
-          disabled={openSource.history.redo_description === null}
+          disabled={isReadOnly || openSource.history.redo_description === null}
           aria-label="Redo"
           title={openSource.history.redo_description === null
             ? "Nothing to redo"
@@ -572,10 +801,36 @@
       <!-- On a phone the header has two rows, and this element starts the second one. -->
       <span class="header-break" aria-hidden="true"></span>
     </header>
+    {#if isReadOnly}
+      <p class="notice">
+        {#if openTripConnection?.editability === "NeedsNewerApp"}
+          A newer version of the app saved this trip. Update the app to edit it.
+        {:else}
+          You can only view this trip.
+          <button type="button" onclick={copyOpenTrip}>Save a private copy</button>
+        {/if}
+      </p>
+    {/if}
+    {#if openTripConnection !== null}
+      <p class="notice last-edit">{describeLastEdit(openTripConnection)}</p>
+    {/if}
+    {#if openTripProblem !== null}
+      <p class="notice synchronization-problem" role="status">
+        <Icon name="warning" size={18} />
+        {openTripProblem}
+      </p>
+    {/if}
+    {#if openTripConnection?.has_other_copies}
+      <p class="notice" role="status">
+        Two people edited this trip at the same time. The trip list shows both versions.
+      </p>
+    {/if}
     {#if showShare}
       <ShareDialog
         tripId={openSource.trip.id}
         viewState={openSource.viewState}
+        {synchronizationStatus}
+        {suggestedName}
         onClose={() => (showShare = false)}
       />
     {/if}
@@ -615,7 +870,7 @@
       >
         {#if screen === "setup"}
           <SetupView
-            source={openSource}
+            source={viewSource}
             {travellers}
             onSaveTraveller={saveTraveller}
             onDeleteTraveller={deleteTraveller}
@@ -631,7 +886,7 @@
             {unplannedLegs}
             onOpenLink={openBookingLink}
             onRetryLivePrice={retryLivePrice}
-            canSwitchToSimilar={(item) => similarJourneyOf(item) !== null}
+            canSwitchToSimilar={(item) => !isReadOnly && similarJourneyOf(item) !== null}
             onSwitchToSimilar={switchToSimilarTrip}
           />
         {:else}
@@ -665,7 +920,7 @@
           <div class="workspace" class:shows-map={phoneShowsMap} class:switched={viewSwitched}>
             <div class="itinerary-column">
               <ItineraryView
-                source={openSource}
+                source={viewSource}
                 {selectedPlaceId}
                 onSelect={(placeId) => (selectedPlaceId = placeId)}
                 onFocus={focusPlace}
@@ -674,7 +929,7 @@
             </div>
             <div class="map-column">
               <TripMap
-                source={openSource}
+                source={viewSource}
                 {selectedPlaceId}
                 {focusRequest}
                 onSelect={(placeId) => (selectedPlaceId = placeId)}
@@ -1037,5 +1292,14 @@
     gap: var(--space-2);
     margin: 0;
     color: var(--color-text-muted);
+  }
+
+  .synchronization-problem :global(svg) {
+    flex: none;
+    color: var(--color-notice);
+  }
+
+  .last-edit {
+    font-size: var(--text-small);
   }
 </style>

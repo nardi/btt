@@ -37,6 +37,18 @@ export function commandErrorMessage(error: CommandError): string {
   if (error === "TripTooLargeForLink") {
     return "This trip is too big for a link.";
   }
+  if (error === "ReadOnlyTrip") {
+    return "You can only view this trip. Save a private copy to change it.";
+  }
+  if (error === "InvalidInvitation") {
+    return "This is not a link or code of BigTrainTrip.";
+  }
+  if (error === "OwnPairingCode") {
+    return "This is the code of this device. Enter the code of the other device.";
+  }
+  if (error === "UnpairedDevice") {
+    return "You unpaired the other device. Connect it to the internet, then use a new code.";
+  }
   if (error.TripNotFound !== undefined) {
     return "This trip no longer exists.";
   }
@@ -64,6 +76,9 @@ export function commandErrorMessage(error: CommandError): string {
   }
   if (error.DataLocation !== undefined) {
     return `Changing the data location failed: ${error.DataLocation.message}`;
+  }
+  if (error.Synchronization !== undefined) {
+    return `The connection to other devices failed: ${error.Synchronization.message}`;
   }
   return `Place search failed: ${error.PlaceSearch.message}`;
 }
@@ -207,6 +222,12 @@ export class TauriTripSource implements TripViewState {
   private handleEvent(event: PlanningSessionEvent): void {
     if (event.TripChanged !== undefined) {
       this.trip = event.TripChanged;
+      this.forgetRemovedLegs();
+    } else if (event.TripReplaced !== undefined) {
+      this.trip = event.TripReplaced;
+      this.notices = [];
+      // The backend forgets the history, because an undo would revert the edit of someone else.
+      this.history = { undo_description: null, redo_description: null };
       this.forgetRemovedLegs();
     } else if (event.PlanningStarted !== undefined) {
       if (event.PlanningStarted.run_id < this.latestRunId) {

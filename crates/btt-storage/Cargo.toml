@@ -9,6 +9,7 @@ license-file.workspace = true
 
 [dependencies]
 btt-model.workspace = true
+btt-sync.workspace = true
 chrono.workspace = true
 postcard.workspace = true
 rusqlite.workspace = true

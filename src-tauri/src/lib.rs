@@ -14,6 +14,7 @@ mod quote_refresh;
 mod sharing;
 mod site_quotes;
 mod state;
+mod synchronization;
 mod ticket_report;
 mod timetable_updates;
 mod webview_quotes;
@@ -57,6 +58,16 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             commands::live_journey_price,
             commands::fetch_live_quote,
             problem_report::export_problem_report,
+            synchronization::watch_synchronization,
+            synchronization::set_editor_name,
+            synchronization::unpair_device,
+            synchronization::create_pairing_link,
+            synchronization::create_trip_link,
+            synchronization::read_invitation,
+            synchronization::accept_invitation,
+            synchronization::delete_trip_for_everyone,
+            synchronization::stop_sharing_trip,
+            synchronization::copy_trip,
             sharing::share_trip,
             sharing::export_trip_file,
             sharing::import_trip_file,
@@ -140,6 +151,7 @@ pub fn run() {
             )?;
             price_learning::replay_observations(&state);
             app.manage(state);
+            synchronization::start(app.handle());
             probe::start(app.handle());
             price_seed::start(app.handle());
             Ok(())
