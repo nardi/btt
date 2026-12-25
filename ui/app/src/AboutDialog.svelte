@@ -1,8 +1,8 @@
 <script lang="ts">
   // A dialog that says what the app is, which requests it makes and where its data comes from.
+  import CloseButton from "@btt/shared/components/CloseButton.svelte";
   import { commands, type DataLocationStatus, type FeedCredit } from "@btt/shared/bindings";
   import { appFeatures } from "@btt/shared/app-features";
-  import Icon from "@btt/shared/components/Icon.svelte";
   import { backdropTransition, emerge } from "@btt/shared/motion";
   import { onMount } from "svelte";
   import { fade } from "svelte/transition";
@@ -91,12 +91,8 @@
   aria-modal="true"
   aria-labelledby="about-title"
 >
-  <div class="heading">
-    <h1 id="about-title">About BigTrainTrip</h1>
-    <button type="button" class="icon-button" aria-label="Close" onclick={onClose}>
-      <Icon name="close" />
-    </button>
-  </div>
+  <CloseButton {onClose} />
+  <h1 id="about-title">About BigTrainTrip</h1>
   {#if features.runsInBrowser}
     <p>
       BigTrainTrip plans long train trips across Europe and estimates what their tickets cost. Your
@@ -221,6 +217,7 @@
 
   /* The dialog scrolls when the text is taller than the screen. */
   .dialog {
+    --close-button-gap: 0px;
     box-sizing: border-box;
     width: min(640px, calc(100vw - 2 * var(--space-4)));
     max-height: calc(100dvh - 2 * var(--space-4));
@@ -231,18 +228,9 @@
     background: var(--color-surface);
   }
 
-  /* The title and the close button share the top row. */
-  .heading {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--space-3);
-    margin-bottom: var(--space-3);
-  }
-
   h1 {
     font-size: var(--text-title);
-    margin: 0;
+    margin: 0 0 var(--space-3);
   }
 
   @media (max-width: 719px) {

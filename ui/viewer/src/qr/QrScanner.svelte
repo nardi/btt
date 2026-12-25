@@ -1,6 +1,7 @@
 <script lang="ts">
   // Scans a QR code with the camera. The frames never leave the page: each one is drawn on a
   // canvas and read here, and the stream stops when the dialog closes.
+  import CloseButton from "@btt/shared/components/CloseButton.svelte";
   import { onMount } from "svelte";
 
   import { readQrCode, tripPayloadOfQr } from "./qr-reader";
@@ -103,6 +104,7 @@
 
 <div class="backdrop" role="presentation">
   <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="scan-title">
+    <CloseButton {onClose} />
     <h2 id="scan-title">Scan a QR code</h2>
     <div class="viewfinder">
       <!-- svelte-ignore a11y_media_has_caption -->
@@ -126,9 +128,6 @@
     {:else}
       <p class="message">The camera did not start. Load a picture of the QR code instead.</p>
     {/if}
-    <div class="actions">
-      <button type="button" onclick={onClose}>Close</button>
-    </div>
   </div>
 </div>
 
@@ -175,10 +174,5 @@
   .message {
     margin: 0;
     color: var(--color-text-muted);
-  }
-
-  .actions {
-    display: flex;
-    justify-content: flex-end;
   }
 </style>
