@@ -12,7 +12,7 @@ function here(path: string): string {
 // backend as WebAssembly. The aliases below are the only places where the two differ.
 export default defineConfig(({ command }) => ({
   // The viewer owns the root of the site, so the app lives in a folder beside it.
-  base: command === "build" ? "/btt/app/" : "/",
+  base: command === "build" ? "/app/" : "/",
   plugins: [svelte()],
   resolve: {
     alias: {

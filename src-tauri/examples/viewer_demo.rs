@@ -22,7 +22,7 @@ use btt_timetable::LoadedTimetableBundle;
 use chrono::NaiveDate;
 
 /// Address the preview server of the viewer serves the built site at.
-const DEFAULT_VIEWER_ADDRESS: &str = "http://127.0.0.1:4173/btt/";
+const DEFAULT_VIEWER_ADDRESS: &str = "http://127.0.0.1:4173/";
 
 /// Returns a place at a position, which the planner looks for stations around.
 fn place(id: u32, name: &str, latitude: f64, longitude: f64) -> TripPlace {

@@ -1,4 +1,4 @@
-// Serves the built viewer under `/btt/`, the way GitHub Pages serves it, for trying the site on
+// Serves the built viewer from the root, the way GitHub Pages serves it, for trying the site on
 // this machine. Run `npm run demo` to build the viewer and start this server.
 
 import { createReadStream, existsSync, statSync } from "node:fs";
@@ -7,7 +7,6 @@ import { extname, join, normalize, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(fileURLToPath(new URL("../dist", import.meta.url)));
-const base = "/btt/";
 const port = Number(process.env.PORT ?? 4173);
 
 const contentTypes = {
@@ -23,13 +22,7 @@ const contentTypes = {
 
 const server = createServer((request, response) => {
   const path = decodeURIComponent(new URL(request.url ?? "/", "http://localhost").pathname);
-  if (!path.startsWith(base)) {
-    response.writeHead(302, { location: base });
-    response.end();
-    return;
-  }
-  const relative = normalize(path.slice(base.length)) || "index.html";
-  let file = join(root, relative);
+  let file = join(root, normalize(path));
   // A path that climbs out of the folder is never a file of the site.
   if (!file.startsWith(root) || !existsSync(file) || statSync(file).isDirectory()) {
     file = join(root, "index.html");
@@ -39,5 +32,5 @@ const server = createServer((request, response) => {
 });
 
 server.listen(port, "127.0.0.1", () => {
-  console.log(`The viewer is at http://127.0.0.1:${port}${base}`);
+  console.log(`The viewer is at http://127.0.0.1:${port}/`);
 });
