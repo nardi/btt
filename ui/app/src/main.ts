@@ -13,6 +13,6 @@ if (target === null) {
   throw new Error("index.html has no #app element");
 }
 
-setAppFeatures({ synchronization: import.meta.env.VITE_SYNCHRONIZATION === "true" });
+setAppFeatures({ synchronization: import.meta.env.VITE_SYNCHRONIZATION !== "false" });
 
 export default mount(App, { target });

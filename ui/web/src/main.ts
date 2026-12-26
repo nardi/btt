@@ -27,7 +27,7 @@ function detectIosContext(): IosContext {
   return isStandalone ? "HomeScreen" : "BrowserTab";
 }
 
-const synchronization = import.meta.env.VITE_SYNCHRONIZATION === "true";
+const synchronization = import.meta.env.VITE_SYNCHRONIZATION !== "false";
 const iosContext = detectIosContext();
 
 // The web app has no backend for live prices or the data location. The interface leaves these

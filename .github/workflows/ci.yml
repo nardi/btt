@@ -105,7 +105,6 @@ jobs:
       - run: cargo run -p btt-timetable --example small_bundle -- target/test.bundle
       - run: npm run build --workspace ui/web
         env:
-          VITE_SYNCHRONIZATION: "true"
           VITE_RELAY_URLS: ws://127.0.0.1:6969
       - run: npm run test:browser --workspace ui/web
         env:
@@ -126,8 +125,6 @@ jobs:
     env:
       CARGO_PROFILE_RELEASE_LTO: "off"
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
-      # A pull request uploads this build for tests, with synchronization on.
-      VITE_SYNCHRONIZATION: ${{ github.event_name == 'pull_request' }}
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/tauri-libraries
@@ -157,14 +154,12 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  # The web app with synchronization on, to test a pull request without a deployment.
+  # The web app, to test a pull request without a deployment.
   web-test-build:
     name: Web app test build
     if: github.event_name == 'pull_request'
     needs: [rust, builder, frontend]
     runs-on: ubuntu-latest
-    env:
-      VITE_SYNCHRONIZATION: "true"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

@@ -1,8 +1,8 @@
 // Tests pairing and trip sharing between browsers, with the built web app and a local relay.
 //
-// `docs/synchronization.md` contains the commands. The app needs a build with these variables:
+// `docs/synchronization.md` contains the commands. The app needs a build with this variable:
 //
-//   VITE_SYNCHRONIZATION=true VITE_RELAY_URLS=ws://127.0.0.1:6969
+//   VITE_RELAY_URLS=ws://127.0.0.1:6969
 //
 // `BUNDLE_PATH` is the path of a timetable that the example `small_bundle` wrote.
 // `BROWSER_PATH` can contain the path of a Chromium browser. Without it, the test starts Chrome.
