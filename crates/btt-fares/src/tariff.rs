@@ -280,6 +280,10 @@ pub struct ExchangeRates {
     pub dkk_to_eur: f64,
     /// Euro for one Hungarian forint.
     pub huf_to_eur: f64,
+    /// Euro for one United States dollar.
+    pub usd_to_eur: f64,
+    /// Euro for one Canadian dollar.
+    pub cad_to_eur: f64,
 }
 
 impl ExchangeRates {
@@ -293,6 +297,8 @@ impl ExchangeRates {
             "SEK" => Some(self.sek_to_eur),
             "DKK" => Some(self.dkk_to_eur),
             "HUF" => Some(self.huf_to_eur),
+            "USD" => Some(self.usd_to_eur),
+            "CAD" => Some(self.cad_to_eur),
             _ => None,
         }
     }
@@ -355,6 +361,8 @@ mod tests {
             from_station: "",
             to_station: "",
             from_region: "",
+            from_coordinates: None,
+            to_coordinates: None,
         };
         assert!(tariff.price_run(&[ride("CZ", "CZ")]).is_some());
         assert!(tariff.price_run(&[ride("CZ", "AT")]).is_none());
@@ -433,6 +441,8 @@ mod tests {
             from_station: "",
             to_station: "",
             from_region: "",
+            from_coordinates: None,
+            to_coordinates: None,
         };
         let tariff = length_tariff("polish-regional-basic");
         assert_eq!(
@@ -457,6 +467,8 @@ mod tests {
             from_station: "",
             to_station: "",
             from_region: "",
+            from_coordinates: None,
+            to_coordinates: None,
         };
         assert!(tariff.covers(&[ride("TLK", "PL")]));
         assert!(tariff.covers(&[ride("ic", "PL")]));

@@ -39,6 +39,8 @@ fn ride<'a>(
         from_station: "",
         to_station: "",
         from_region: "",
+        from_coordinates: None,
+        to_coordinates: None,
     }
 }
 
@@ -400,6 +402,8 @@ fn the_table_prices_single_rides_as_the_model_estimates_them() {
                 from_station: "",
                 to_station: "",
                 from_region: "",
+                from_coordinates: None,
+                to_coordinates: None,
             }];
             let estimate = model.estimate(&facts).unwrap().median;
             let tabled = row.price_euro(kilometres);

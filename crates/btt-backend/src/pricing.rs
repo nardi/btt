@@ -84,8 +84,12 @@ impl JourneyPricer for PriceBookJourneyPricer {
                 .iter()
                 .zip(table.rows())
                 .map(|(request, row)| {
+                    let operator = &request.class.operator;
                     RidePriceCurve::new(request.longest_kilometres, |kilometres| {
-                        row.price_euro(kilometres)
+                        self.data
+                            .commuter_fares
+                            .typical_price_euro(operator, kilometres)
+                            .unwrap_or_else(|| row.price_euro(kilometres))
                     })
                 })
                 .collect(),

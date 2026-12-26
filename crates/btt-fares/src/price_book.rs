@@ -1,7 +1,8 @@
 //! The sources that price a single ticket, tried from the most to the least exact.
 
 use btt_model::{
-    EuroCents, Price, PriceKind, PriceSource, RideDescription, RideTrackLength, RunDescription,
+    EuroCents, GeoCoordinates, Price, PriceKind, PriceSource, RideDescription, RideTrackLength,
+    RunDescription,
 };
 use chrono::NaiveDate;
 
@@ -35,6 +36,10 @@ pub struct RideFacts<'a> {
     /// The NUTS code of the region of the boarding station, as `region_at` returns it. Empty
     /// when not known.
     pub from_region: &'a str,
+    /// Position of the boarding station, if known.
+    pub from_coordinates: Option<GeoCoordinates>,
+    /// Position of the alighting station, if known.
+    pub to_coordinates: Option<GeoCoordinates>,
 }
 
 impl<'a> RideFacts<'a> {
@@ -54,6 +59,8 @@ impl<'a> RideFacts<'a> {
             from_station: "",
             to_station: "",
             from_region: &ride.from_region,
+            from_coordinates: None,
+            to_coordinates: None,
         }
     }
 
@@ -145,6 +152,7 @@ impl PriceBook {
                 .iter()
                 .map(|tariff| Box::new(tariff.clone()) as Box<dyn TicketPriceSource>),
         );
+        sources.push(Box::new(data.commuter_fares.clone()));
         sources.push(Box::new(crate::NightTrainTickets(data.night_fares.clone())));
         sources.push(Box::new(data.price_model.clone()));
         Self { sources }
@@ -186,6 +194,8 @@ mod tests {
             from_station: "",
             to_station: "",
             from_region: "",
+            from_coordinates: None,
+            to_coordinates: None,
         }
     }
 

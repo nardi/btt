@@ -279,6 +279,8 @@ impl StoredRide {
             from_station: "",
             to_station: "",
             from_region: &self.from_region,
+            from_coordinates: None,
+            to_coordinates: None,
         }
     }
 }

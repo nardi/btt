@@ -159,6 +159,8 @@ fn only_night_trains_of_the_shop_are_priced() {
         from_station: "",
         to_station: "",
         from_region: "",
+        from_coordinates: None,
+        to_coordinates: None,
     };
     assert!(source.price_run(&[ride("NJ", 800.0, true)]).is_some());
     // A feeder before the night train does not change who sets the price.
@@ -265,6 +267,8 @@ fn each_operator_is_fitted_to_its_own_offers() {
             from_station: "",
             to_station: "",
             from_region: "",
+            from_coordinates: None,
+            to_coordinates: None,
         }])
         .unwrap();
     assert_eq!(price.source.name, "European Sleeper offers");
