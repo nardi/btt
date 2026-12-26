@@ -13,16 +13,44 @@ import type {
   TicketRide,
   TicketStrategy,
 } from "./bindings";
+import { convertFromEuro, currency, formatMainAmount } from "./currency.svelte";
 
-/** Formats an amount in euro cents, such as `€12.50`, and `€12` for whole euros. */
-export function formatEuro(cents: EuroCents): string {
-  const euro = cents / 100;
-  return Number.isInteger(euro) ? `€${euro}` : `€${euro.toFixed(2)}`;
+/** Formats an amount in euro cents in the main currency. */
+export function formatAmount(cents: EuroCents): string {
+  return formatMainAmount(convertFromEuro(cents));
 }
 
-/** Formats a range, such as `€70 to €200`, or one amount when both ends are the same. */
-export function formatPriceRange(low: EuroCents, high: EuroCents): string {
-  return low === high ? formatEuro(low) : `${formatEuro(low)} to ${formatEuro(high)}`;
+/**
+ * Formats an estimated amount in the main currency. A converted estimate is rounded to whole
+ * units, because decimals would claim precision.
+ */
+export function formatEstimatedAmount(cents: EuroCents): string {
+  return currency.code === "EUR"
+    ? formatAmount(cents)
+    : formatMainAmount(Math.round(convertFromEuro(cents) / 100) * 100);
+}
+
+/**
+ * Formats a range, such as `€70 to €200`, or one amount when both ends are the same. `format`
+ * formats each end.
+ */
+export function formatPriceRange(
+  low: EuroCents,
+  high: EuroCents,
+  format: (cents: EuroCents) => string = formatAmount,
+): string {
+  const lowText = format(low);
+  const highText = format(high);
+  return lowText === highText ? lowText : `${lowText} to ${highText}`;
+}
+
+/**
+ * Formats the difference between two prices. An estimated difference is rounded to whole units of
+ * the main currency and carries a tilde, because decimals would claim precision.
+ */
+export function formatDifference(cents: EuroCents, exact: boolean): string {
+  const hundredths = convertFromEuro(cents);
+  return exact ? formatMainAmount(hundredths) : `~${formatMainAmount(Math.round(hundredths / 100) * 100)}`;
 }
 
 /** The largest ratio of the high end to the low end of an estimate that shows as one amount. */
@@ -35,14 +63,14 @@ export const NARROW_RANGE_MINIMUM_CENTS = 20;
 export const NARROW_RANGE_MAXIMUM_CENTS = 400;
 
 /**
- * Returns the one amount that an estimate with a narrow range shows, or `null` when the range is
- * too wide or its low end is not positive. A range is narrow when its width is at most 6 percent
- * of its low end, bounded below by `NARROW_RANGE_MINIMUM_CENTS` and above by
- * `NARROW_RANGE_MAXIMUM_CENTS`. The amount is the whole euro inside the range that is nearest to
- * the median. When no whole euro lies inside the range, the amount is the median rounded to the
- * nearest 10 cents.
+ * Returns the one amount that an estimate with a narrow range shows, in hundredths of the main
+ * currency, or `null` when the range is too wide or its low end is not positive. A range is narrow
+ * when its width is at most 6 percent of its low end, bounded below by
+ * `NARROW_RANGE_MINIMUM_CENTS` and above by `NARROW_RANGE_MAXIMUM_CENTS`, which are both amounts
+ * in euro. The amount is the whole unit inside the range that is nearest to the median. When no
+ * whole unit is inside the range, the amount is the median rounded to the nearest tenth of a unit.
  */
-export function roundEstimate(range: EuroRange): EuroCents | null {
+export function roundEstimate(range: EuroRange): number | null {
   const largestWidth = Math.min(
     Math.max((NARROW_RANGE_RATIO - 1) * range.low, NARROW_RANGE_MINIMUM_CENTS),
     NARROW_RANGE_MAXIMUM_CENTS,
@@ -50,16 +78,17 @@ export function roundEstimate(range: EuroRange): EuroCents | null {
   if (range.low <= 0 || range.high - range.low > largestWidth) {
     return null;
   }
-  // Whole euros are the multiples of 100 cents, so the first and the last one inside the range
-  // are the rounded-up low end and the rounded-down high end.
-  const lowestWholeEuro = Math.ceil(range.low / 100) * 100;
-  const highestWholeEuro = Math.floor(range.high / 100) * 100;
-  if (lowestWholeEuro <= highestWholeEuro) {
-    const nearestWholeEuro = Math.round(range.median / 100) * 100;
-    // The median can round to a whole euro outside the range, so the result is clamped to the range.
-    return Math.min(Math.max(nearestWholeEuro, lowestWholeEuro), highestWholeEuro);
+  // Whole units are the multiples of 100 hundredths, so the first and the last one inside the
+  // range are the rounded-up low end and the rounded-down high end.
+  const lowestWholeUnit = Math.ceil(convertFromEuro(range.low) / 100) * 100;
+  const highestWholeUnit = Math.floor(convertFromEuro(range.high) / 100) * 100;
+  const median = convertFromEuro(range.median);
+  if (lowestWholeUnit <= highestWholeUnit) {
+    const nearestWholeUnit = Math.round(median / 100) * 100;
+    // The median can round to a whole unit outside the range, so the result is clamped to the range.
+    return Math.min(Math.max(nearestWholeUnit, lowestWholeUnit), highestWholeUnit);
   }
-  return Math.round(range.median / 10) * 10;
+  return Math.round(median / 10) * 10;
 }
 
 /**
@@ -71,13 +100,13 @@ function formatKnownPrice(low: EuroCents, high: EuroCents, kind: PriceKind): str
   if (kind === "Range") {
     const roundedAmount = roundEstimate({ low, median: Math.round((low + high) / 2), high });
     if (roundedAmount !== null) {
-      return `~${formatEuro(roundedAmount)}`;
+      return `~${formatMainAmount(roundedAmount)}`;
     }
     if (low === high) {
-      return `~${formatEuro(low)}`;
+      return `~${formatEstimatedAmount(low)}`;
     }
   }
-  return formatPriceRange(low, high);
+  return formatPriceRange(low, high, kind === "Range" ? formatEstimatedAmount : formatAmount);
 }
 
 /**
@@ -86,15 +115,16 @@ function formatKnownPrice(low: EuroCents, high: EuroCents, kind: PriceKind): str
  * tilde, such as `~€48`, as `roundEstimate` gives it. An estimate is never written as an exact
  * amount.
  */
-export function formatEuroRange(range: EuroRange): string {
+export function formatEstimateWithMedian(range: EuroRange): string {
   const roundedAmount = roundEstimate(range);
   if (roundedAmount !== null) {
-    return `~${formatEuro(roundedAmount)}`;
+    return `~${formatMainAmount(roundedAmount)}`;
   }
   if (range.low === range.high) {
-    return `~${formatEuro(range.median)}`;
+    return `~${formatEstimatedAmount(range.median)}`;
   }
-  return `about ${formatEuro(range.median)} (${formatEuro(range.low)} to ${formatEuro(range.high)})`;
+  const [median, low, high] = [range.median, range.low, range.high].map(formatEstimatedAmount);
+  return `about ${median} (${low} to ${high})`;
 }
 
 /**
@@ -105,12 +135,12 @@ export function formatEuroRange(range: EuroRange): string {
 export function formatEstimate(range: EuroRange): string {
   const roundedAmount = roundEstimate(range);
   if (roundedAmount !== null) {
-    return `~${formatEuro(roundedAmount)}`;
+    return `~${formatMainAmount(roundedAmount)}`;
   }
   if (range.low === range.high) {
-    return `~${formatEuro(range.median)}`;
+    return `~${formatEstimatedAmount(range.median)}`;
   }
-  return formatPriceRange(range.low, range.high);
+  return formatPriceRange(range.low, range.high, formatEstimatedAmount);
 }
 
 /**
@@ -123,13 +153,13 @@ export function formatJourneyPrice(price: EuroRange | null | undefined, live: bo
   if (price === null || price === undefined) {
     return null;
   }
-  return live && price.low === price.high ? formatEuro(price.median) : formatEstimate(price);
+  return live && price.low === price.high ? formatAmount(price.median) : formatEstimate(price);
 }
 
 /** Says where the price of a planned journey comes from, for the tooltip of its slot. */
 export function describeJourneyPrice(price: EuroRange, live: boolean): string {
   if (!live) {
-    return `An estimate from the price model, about ${formatEuro(price.median)}.`;
+    return `An estimate from the price model, about ${formatEstimatedAmount(price.median)}.`;
   }
   return price.low === price.high
     ? "A live price from the booking site."
@@ -137,18 +167,23 @@ export function describeJourneyPrice(price: EuroRange, live: boolean): string {
 }
 
 /**
- * Formats a price as its range in euro, followed by the amount in the currency the source gave
- * it in when that is not the euro, such as `€52 (50 CHF)`.
+ * Formats a price of a ticket in the main currency, followed by the amount in the currency of the
+ * source when the two currencies differ, such as `€52 (50 CHF)`. When the source gave the price
+ * in the main currency, only its own amount shows, so the conversion to euro and back cannot
+ * change it.
  */
 export function formatPrice(price: Price): string {
-  const euro = formatKnownPrice(price.low, price.high, price.kind);
   const original = price.original ?? null;
-  if (original === null) {
-    return euro;
+  if (original !== null && original.currency === currency.code) {
+    return formatMainAmount(original.hundredths);
   }
-  const units = original.hundredths / 100;
-  const amount = Number.isInteger(units) ? String(units) : units.toFixed(2);
-  return `${euro} (${amount} ${original.currency})`;
+  const converted = formatKnownPrice(price.low, price.high, price.kind);
+  if (original !== null) {
+    const units = original.hundredths / 100;
+    const amount = Number.isInteger(units) ? String(units) : units.toFixed(2);
+    return `${converted} (${amount} ${original.currency})`;
+  }
+  return converted;
 }
 
 /**

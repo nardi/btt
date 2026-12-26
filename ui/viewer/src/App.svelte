@@ -3,6 +3,7 @@
   // from the camera, and shows it read-only.
   import type { TripSnapshot } from "@btt/shared/bindings";
   import Logo from "@btt/shared/components/Logo.svelte";
+  import CurrencySelect from "@btt/shared/components/CurrencySelect.svelte";
   import ThemeSwitch from "@btt/shared/components/ThemeSwitch.svelte";
   import { onMount } from "svelte";
 
@@ -157,6 +158,7 @@
         <button type="button" onclick={() => fileInput?.click()}>Open a file</button>
       {/if}
       <button type="button" onclick={() => (showAbout = !showAbout)} aria-pressed={showAbout}>About</button>
+      <CurrencySelect />
       <ThemeSwitch />
     </div>
     <input
@@ -238,6 +240,7 @@
 
   .actions {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: var(--space-2);
   }

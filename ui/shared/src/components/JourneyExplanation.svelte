@@ -14,7 +14,7 @@
     partCosts,
   } from "../explanation";
   import { formatDuration } from "../format";
-  import { formatEuroRange } from "../tickets";
+  import { formatEstimateWithMedian } from "../tickets";
 
   let {
     legPlan,
@@ -33,7 +33,7 @@
   /** Returns a journey's estimated price, or `null` when none is known. */
   function priceText(parts: JourneyCostParts | null | undefined): string | null {
     const price = parts?.price ?? null;
-    return price === null ? null : formatEuroRange(price);
+    return price === null ? null : formatEstimateWithMedian(price);
   }
 
   /** Returns the rows of the details table: each part of the chosen journey and another. */

@@ -5,7 +5,7 @@
 
 import type { Journey, JourneyCostParts, LegPlan, NearbyDaySuggestion } from "./bindings";
 import { formatDuration, formatTimeInZone } from "./format";
-import { formatEuro } from "./tickets";
+import { formatEstimatedAmount } from "./tickets";
 
 /** The parts of a cost, as the planner adds them up. */
 export type CostPartName =
@@ -121,7 +121,7 @@ function partPhrase(part: CostPartName, own: JourneyCostParts, other: JourneyCos
         return "a price the planner cannot estimate";
       }
       const difference = ownPrice - otherPrice;
-      return `${formatEuro(Math.abs(difference))} ${more(difference, "more expensive", "cheaper")}`;
+      return `${formatEstimatedAmount(Math.abs(difference))} ${more(difference, "more expensive", "cheaper")}`;
     }
     case "restOfChain": {
       const difference = own.rest_of_chain_cost - other.rest_of_chain_cost;

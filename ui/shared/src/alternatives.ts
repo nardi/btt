@@ -2,7 +2,7 @@
 
 import type { AlternativeKind, Journey, LegPlan, NearbyDaySuggestion } from "./bindings";
 import { formatDuration } from "./format";
-import { formatEuro } from "./tickets";
+import { formatEstimatedAmount } from "./tickets";
 
 /** Prices closer than this, in euro cents, count as the same. */
 const SAME_PRICE_CENTS = 100;
@@ -51,7 +51,7 @@ export function describeDifference(candidate: Journey, chosen: Journey): string 
     return `${time}, same price`;
   }
   // The difference of two estimates is an estimate too, so the amount carries a tilde.
-  return cents < 0 ? `${time}, ~${formatEuro(-cents)} cheaper` : `${time}, ~${formatEuro(cents)} more`;
+  return cents < 0 ? `${time}, ~${formatEstimatedAmount(-cents)} cheaper` : `${time}, ~${formatEstimatedAmount(cents)} more`;
 }
 
 /** Returns the alternatives that a search at another weight found, of a kind. */

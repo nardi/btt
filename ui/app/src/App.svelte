@@ -20,6 +20,7 @@
   import SetupView from "@btt/shared/components/SetupView.svelte";
   import TicketsView from "@btt/shared/components/TicketsView.svelte";
   import TripMap from "@btt/shared/components/TripMap.svelte";
+  import CurrencySelect from "@btt/shared/components/CurrencySelect.svelte";
   import ThemeSwitch from "@btt/shared/components/ThemeSwitch.svelte";
   import Icon from "@btt/shared/components/Icon.svelte";
   import { itineraryRows, journeyRides, legLine, type LegLine } from "@btt/shared/itinerary";
@@ -28,6 +29,7 @@
   import { liveQuoteKey, similarTripOf } from "@btt/shared/tickets";
   import { legViewState, plannedArrivalDates, type TripSource } from "@btt/shared/trip-source";
   import { appFeatures } from "@btt/shared/app-features";
+  import { CURRENCY_CODES, updateExchangeRates } from "@btt/shared/currency.svelte";
   import { suggestedDeviceName } from "@btt/shared/device-name";
   import type { PlaceFocusRequest } from "@btt/shared/map-features";
   import { Channel } from "@tauri-apps/api/core";
@@ -615,11 +617,23 @@
     }
   }
 
+  /** Replaces the bundled exchange rates with the latest ones. The bundled ones stay on failure. */
+  async function refreshExchangeRates() {
+    const result = await commands.exchangeRates([...CURRENCY_CODES]);
+    if (result.status === "ok") {
+      updateExchangeRates(result.data);
+    }
+  }
+
   onMount(() => {
     void refreshTrips();
     void refreshTravellers();
     void startTimetableUpdates();
     void checkPortableQuestion();
+    // The web app keeps the bundled rates, because the ECB file cannot be read from a web page.
+    if (!features.runsInBrowser) {
+      void refreshExchangeRates();
+    }
     if (features.synchronization) {
       watchSynchronization();
       void openInvitationInAddress();
@@ -787,6 +801,7 @@
           <Icon name="redo" />
         </button>
       </div>
+      <CurrencySelect />
       <ThemeSwitch />
       <button type="button" class="share-button" onclick={() => (showShare = true)}>Share</button>
       <button
