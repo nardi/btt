@@ -22,9 +22,9 @@ BigTrainTrip (BTT) is an app for planning a train trip that visits several place
 
 ### Web app and desktop app
 
-The [website](https://nardi.github.io/btt/) links to both versions.
+The [website](https://btt.nardilam.nl/) links to both versions.
 
-- The [web app](https://nardi.github.io/btt/app/) runs in the browser on a computer, a tablet or a phone, and needs no installation. All prices in the web app are estimates. See [Web app](#web-app) for the other differences.
+- The [web app](https://btt.nardilam.nl/app/) runs in the browser on a computer, a tablet or a phone, and needs no installation. All prices in the web app are estimates. See [Web app](#web-app) for the other differences.
 - The desktop app is on the [releases page](https://github.com/nardi/btt/releases). There are installers for Windows, macOS and Linux. They are not signed, so Windows and macOS will ask you to confirm that you want to open them.
 
 To move a trip from one version to the other, save it as a file and import it. See [Sharing a trip](#sharing-a-trip).
@@ -55,7 +55,7 @@ The tickets screen shows what you need to buy. It groups the rides that one tick
 
 ### Sharing a trip
 
-The share dialog turns a trip into a link, a QR code or a file. Anyone who opens a link or scans the code sees the trip in the [web viewer](https://nardi.github.io/btt/), without installing anything. Without a trip in the link, the same page is the website of BTT. The link holds the whole trip after the `#` sign, so no server ever receives it. Travellers' names and ages are never included.
+The share dialog turns a trip into a link, a QR code or a file. Anyone who opens a link or scans the code sees the trip in the [web viewer](https://btt.nardilam.nl/), without installing anything. Without a trip in the link, the same page is the website of BTT. The link holds the whole trip after the `#` sign, so no server ever receives it. Travellers' names and ages are never included.
 
 Long trips make long links. The dialog lets you leave out the alternatives, the price estimates and the names of places to keep the link and the QR code short, and it can write the link in a compact alphabet that halves its length. A file always holds the complete trip.
 

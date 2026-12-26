@@ -8,7 +8,7 @@ use serde::Serialize;
 use specta::Type;
 
 /// Web address of the viewer, which GitHub Pages serves from the repository.
-const VIEWER_URL: &str = "https://nardi.github.io/btt/";
+const VIEWER_URL: &str = "https://btt.nardilam.nl/";
 
 /// Link length in characters above which some messengers cut the link.
 const LONG_LINK_CHARACTERS: usize = 8 * 1024;
