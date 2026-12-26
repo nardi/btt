@@ -31,7 +31,7 @@ const desktopFeatures: AppFeatures = {
   livePrices: true,
   dataLocation: true,
   runsInBrowser: false,
-  synchronization: false,
+  synchronization: true,
   iosContext: "NotIos",
 };
 

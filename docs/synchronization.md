@@ -2,8 +2,6 @@
 
 BTT can show the same trips on several devices, and two people can edit one trip. The devices exchange encrypted data through [Nostr](https://github.com/nostr-protocol/nostr) relays, which are public servers that store and forward messages. BTT has no server or account of its own for this.
 
-The published builds do not show the dialogs for synchronization yet. See [Builds with synchronization](#builds-with-synchronization).
-
 ## User actions
 
 | Action | Steps | Result |
@@ -105,7 +103,7 @@ The cookie has the path `/app/pairing/`, so the browser does not send it with ot
 
 ## Test builds
 
-CI uploads builds with synchronization for each pull request. Download them under "Artifacts" on the summary page of the CI run. You must sign in to GitHub. GitHub deletes the files after 14 days.
+CI uploads test builds for each pull request. Download them under "Artifacts" on the summary page of the CI run. You must sign in to GitHub. GitHub deletes the files after 14 days.
 
 | Artifact | Content |
 | --- | --- |
@@ -122,15 +120,15 @@ python3 -m http.server 8080 --bind 127.0.0.1 -d <folder>
 
 Then open `http://127.0.0.1:8080/app/`. A phone needs an HTTPS address, for example from `tailscale serve 8080`.
 
-A share link contains the address of the published web app, where synchronization is off. With a test build, select "Pair a device" and paste the link into the dialog.
+A share link contains the address of the published web app and not of a test build. To open a link in a test build, select "Pair a device" and paste the link into the dialog.
 
-## Builds with synchronization
+## Build settings
 
-Set `VITE_SYNCHRONIZATION=true` for the build or the dev server. This applies to the desktop app and to the web app:
+Synchronization is on in all builds. To build the desktop app or the web app without its dialogs, set `VITE_SYNCHRONIZATION=false` for the build or the dev server. These commands start the two dev servers, and the first one does not use the data of an installed app:
 
 ```bash
-BTT_DATA_DIRECTORY=/tmp/btt-test VITE_SYNCHRONIZATION=true npm run dev
-VITE_SYNCHRONIZATION=true npm run dev --workspace ui/web
+BTT_DATA_DIRECTORY=/tmp/btt-test npm run dev
+npm run dev --workspace ui/web
 ```
 
 A desktop app from this code changes the format of the database, and a released app cannot open a database with a newer format. Set `BTT_DATA_DIRECTORY`, or add `--config src-tauri/test-build.conf.json` to `tauri build`, to keep the data of an installed app.
@@ -156,6 +154,6 @@ Then test two browsers. This test needs Chrome, or the path of another Chromium 
 ```bash
 cargo run -p btt-timetable --example small_bundle -- target/test.bundle
 npm run wasm --workspace ui/web -- --debug
-VITE_SYNCHRONIZATION=true VITE_RELAY_URLS=ws://127.0.0.1:6969 npm run build --workspace ui/web
+VITE_RELAY_URLS=ws://127.0.0.1:6969 npm run build --workspace ui/web
 BUNDLE_PATH=$PWD/target/test.bundle npm run test:browser --workspace ui/web
 ```
