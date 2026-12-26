@@ -821,12 +821,12 @@ fn one_pairing_action_connects_all_devices_and_all_objects() {
     world.synchronize();
     world.create_trip(2, "E");
     world.synchronize();
-    for device in 0..4 {
+    for (device, device_name) in DEVICE_NAMES.into_iter().take(4).enumerate() {
         assert_eq!(world.list_names(device), ["A", "B", "C", "D", "E"]);
         assert_eq!(world.devices[device].storage.travellers.len(), 4);
         let status = world.devices[device].session.describe_status();
         assert!(status.is_uploaded);
-        assert_eq!(status.device_name, DEVICE_NAMES[device]);
+        assert_eq!(status.device_name, device_name);
         let mut names: Vec<_> = status
             .paired_devices
             .into_iter()

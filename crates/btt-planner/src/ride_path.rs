@@ -10,7 +10,7 @@ use rustc_hash::FxHashMap;
 
 /// Categories of trains that serve a region and not a country. The ranking of stations leaves
 /// them out, and a hop of the rail graph that only they run on is not a long-distance hop.
-pub const REGIONAL_CATEGORIES: [&str; 22] = [
+pub const REGIONAL_CATEGORIES: [&str; 48] = [
     "S",
     "R",
     "RB",
@@ -33,6 +33,32 @@ pub const REGIONAL_CATEGORIES: [&str; 22] = [
     "Regionaltog",
     "STUB",
     "FLX",
+    "MBTA",
+    "GO Transit",
+    "Long Island Rail Road",
+    "Metro-North Railroad",
+    "NJ TRANSIT",
+    "SEPTA",
+    "MARC",
+    "Virginia Railway Express",
+    "Metrolink",
+    "Caltrain",
+    "UP Express",
+    "Metra",
+    "Lakeshore Corridor",
+    "Monon Corridor",
+    "SunRail",
+    "Tri-Rail",
+    "COASTER",
+    "Sound Transit",
+    "FRONTRUNNER",
+    "Regional Transportation District",
+    "West Coast Express",
+    "TRINITY RAILWAY",
+    "SILVER LINE",
+    "Denton County Transportation Authority",
+    "TriMet",
+    "WEGO STAR",
 ];
 
 /// Hops shorter than this keep the plain curve between their two stops.

@@ -8,7 +8,7 @@ use chrono_tz::Tz;
 use rustc_hash::FxHashMap;
 
 use crate::BuildError;
-use crate::config::{FeedConfig, TrainLabelField, TrainLabelRule};
+use crate::config::{FeedConfig, TrainLabelField, TrainLabelRule, TrainNumberScope};
 use crate::database::WorkDatabase;
 use crate::load::ValidityWindow;
 
@@ -40,6 +40,7 @@ struct FeedTripStop {
 /// Fields of a trip that stop times do not carry.
 #[derive(Debug)]
 struct FeedTripHeader {
+    trip_id: String,
     service_id: String,
     trip_short_name: Option<String>,
     route_short_name: Option<String>,
@@ -47,6 +48,7 @@ struct FeedTripHeader {
     agency_name: String,
     time_zone: Tz,
     trip_headsign: Option<String>,
+    block_id: Option<String>,
     route_desc: Option<String>,
     route_long_name: Option<String>,
     route_id: String,
@@ -103,7 +105,10 @@ pub fn resolve_trips(
             header.route_type,
             &train_label.category,
             night_train_categories,
-        );
+        ) || feed
+            .night_train_pattern
+            .as_ref()
+            .is_some_and(|rule| rule.pattern.is_match(field_text(header, rule.field).trim()));
         for (service_days, trip_stops) in resolve_to_utc(stops, days, header.time_zone, window) {
             resolved.push(ResolvedTrip {
                 feed_index: trip_key.0,
@@ -194,7 +199,8 @@ fn read_trip_headers(
                 routes.route_short_name, coalesce(agencies.agency_name, ''),
                 coalesce(agencies.agency_timezone, feed_config.default_time_zone, 'UTC'),
                 routes.route_type, trips.trip_headsign, routes.route_desc,
-                first_stops.first_stop_id, routes.route_long_name, routes.route_id
+                first_stops.first_stop_id, routes.route_long_name, routes.route_id,
+                trips.block_id
          FROM feed_trips AS trips
          JOIN feed_routes AS routes USING (feed_id, route_id)
          JOIN feed_config USING (feed_id)
@@ -212,9 +218,11 @@ fn read_trip_headers(
             continue;
         };
         let time_zone_name: String = row.get(6)?;
+        let trip_id: String = row.get(1)?;
         headers.insert(
-            (feed_index, row.get(1)?),
+            (feed_index, trip_id.clone()),
             FeedTripHeader {
+                trip_id,
                 service_id: row.get(2)?,
                 trip_short_name: row.get(3)?,
                 route_short_name: row.get(4)?,
@@ -226,6 +234,7 @@ fn read_trip_headers(
                 first_stop_id: row.get(10)?,
                 route_long_name: row.get(11)?,
                 route_id: row.get(12)?,
+                block_id: row.get(13)?,
             },
         );
     }
@@ -245,12 +254,13 @@ fn offers_berths(route_type: i32, category: &str, night_train_categories: &[Stri
             .any(|night_category| night_category.to_lowercase() == category)
 }
 
-/// Reads a trip's train category and number with the feed's rule. Returns the number for
-/// deduplication and the label for the bundle.
-fn train_label(rule: &TrainLabelRule, header: &FeedTripHeader) -> (String, TrainLabelInput) {
-    let field_text = |field: TrainLabelField| match field {
+/// Returns the text of a field of a trip, or an empty text when the feed leaves it out.
+fn field_text(header: &FeedTripHeader, field: TrainLabelField) -> &str {
+    match field {
         TrainLabelField::TripShortName => header.trip_short_name.as_deref().unwrap_or(""),
         TrainLabelField::TripHeadsign => header.trip_headsign.as_deref().unwrap_or(""),
+        TrainLabelField::TripId => header.trip_id.as_str(),
+        TrainLabelField::BlockId => header.block_id.as_deref().unwrap_or(""),
         TrainLabelField::RouteShortName => header.route_short_name.as_deref().unwrap_or(""),
         TrainLabelField::RouteDesc => header.route_desc.as_deref().unwrap_or(""),
         TrainLabelField::RouteLongName => header.route_long_name.as_deref().unwrap_or(""),
@@ -258,7 +268,13 @@ fn train_label(rule: &TrainLabelRule, header: &FeedTripHeader) -> (String, Train
         TrainLabelField::RouteType => route_type_category(header.route_type),
         TrainLabelField::AgencyName => header.agency_name.as_str(),
         TrainLabelField::FirstStopId => header.first_stop_id.as_deref().unwrap_or(""),
-    };
+    }
+}
+
+/// Reads a trip's train category and number with the feed's rule. Returns the number for
+/// deduplication and the label for the bundle.
+fn train_label(rule: &TrainLabelRule, header: &FeedTripHeader) -> (String, TrainLabelInput) {
+    let field_text = |field: TrainLabelField| field_text(header, field);
     // The fallback field is only read when the first field does not match the pattern.
     let first_text = field_text(rule.field).trim();
     let text = match rule.fallback_field.map(|field| field_text(field).trim()) {
@@ -290,7 +306,8 @@ fn train_label(rule: &TrainLabelRule, header: &FeedTripHeader) -> (String, Train
             },
             |category| category.as_str(),
         );
-    let train_number = if captures.is_some() && !rule.number_is_line {
+    let number_is_shared = !rule.number_is_line && rule.number_scope == TrainNumberScope::AllFeeds;
+    let train_number = if captures.is_some() && number_is_shared {
         number.trim_start_matches('0').to_owned()
     } else {
         String::new()
@@ -486,6 +503,7 @@ mod tests {
     #[test]
     fn labels_read_category_and_number() {
         let header = FeedTripHeader {
+            trip_id: String::new(),
             service_id: String::new(),
             trip_short_name: Some("000141".into()),
             route_short_name: Some("ICE".into()),
@@ -493,6 +511,7 @@ mod tests {
             agency_name: "DB Fernverkehr AG".into(),
             time_zone: Tz::Europe__Berlin,
             trip_headsign: None,
+            block_id: None,
             route_desc: None,
             route_long_name: None,
             route_id: String::new(),
@@ -502,6 +521,7 @@ mod tests {
             field: TrainLabelField::TripShortName,
             fallback_field: None,
             number_is_line: false,
+            number_scope: TrainNumberScope::AllFeeds,
             pattern: Regex::new(r"^0*(?<number>\d+)$").unwrap(),
             category_field: TrainLabelField::RouteShortName,
             category_pattern: None,
@@ -518,6 +538,7 @@ mod tests {
     fn labels_read_the_category_out_of_the_first_stop() {
         // SNCF puts the train number in the headsign and the product in its stop point IDs.
         let header = FeedTripHeader {
+            trip_id: String::new(),
             service_id: String::new(),
             trip_short_name: None,
             route_short_name: Some("K82".into()),
@@ -525,6 +546,7 @@ mod tests {
             agency_name: "SNCF VOYAGEURS".into(),
             time_zone: Tz::Europe__Paris,
             trip_headsign: Some("6201".into()),
+            block_id: None,
             route_desc: None,
             route_long_name: None,
             route_id: String::new(),
@@ -534,6 +556,7 @@ mod tests {
             field: TrainLabelField::TripHeadsign,
             fallback_field: None,
             number_is_line: false,
+            number_scope: TrainNumberScope::AllFeeds,
             pattern: Regex::new(r"^(?<number>\d+)$").unwrap(),
             category_field: TrainLabelField::FirstStopId,
             category_pattern: Some(Regex::new(r"^StopPoint:OCE(?<category>.+)-\d+$").unwrap()),
@@ -541,6 +564,78 @@ mod tests {
         let (number, label) = train_label(&rule, &header);
         assert_eq!(number, "6201");
         assert_eq!(label.category, "TGV INOUI");
+    }
+
+    #[test]
+    fn labels_read_the_number_out_of_the_trip_and_the_block() {
+        // GO Transit has the train number in its trip IDs, and NJ Transit has it in its blocks.
+        let header = FeedTripHeader {
+            trip_id: "20261211-LW-1635".into(),
+            service_id: String::new(),
+            trip_short_name: None,
+            route_short_name: Some("LW".into()),
+            route_type: 2,
+            agency_name: "GO Transit".into(),
+            time_zone: Tz::America__Toronto,
+            trip_headsign: None,
+            block_id: Some("4660".into()),
+            route_desc: None,
+            route_long_name: None,
+            route_id: String::new(),
+            first_stop_id: None,
+        };
+        let number = |field: TrainLabelField, pattern: &str| {
+            let rule = TrainLabelRule {
+                field,
+                fallback_field: None,
+                number_is_line: false,
+                number_scope: TrainNumberScope::AllFeeds,
+                pattern: Regex::new(pattern).unwrap(),
+                category_field: TrainLabelField::AgencyName,
+                category_pattern: None,
+            };
+            train_label(&rule, &header).0
+        };
+        assert_eq!(
+            number(TrainLabelField::TripId, r"^\d+-\w+-(?<number>\w+)$"),
+            "1635"
+        );
+        assert_eq!(
+            number(TrainLabelField::BlockId, r"^(?<number>\d+)$"),
+            "4660"
+        );
+    }
+
+    #[test]
+    fn a_number_of_one_railway_is_in_the_label_only() {
+        // The Long Island Rail Road and NJ Transit both have a train 1117.
+        let header = FeedTripHeader {
+            trip_id: String::new(),
+            service_id: String::new(),
+            trip_short_name: Some("1117".into()),
+            route_short_name: None,
+            route_type: 2,
+            agency_name: "Long Island Rail Road".into(),
+            time_zone: Tz::America__New_York,
+            trip_headsign: None,
+            block_id: None,
+            route_desc: None,
+            route_long_name: None,
+            route_id: String::new(),
+            first_stop_id: None,
+        };
+        let rule = TrainLabelRule {
+            field: TrainLabelField::TripShortName,
+            fallback_field: None,
+            number_is_line: false,
+            number_scope: TrainNumberScope::ThisFeed,
+            pattern: Regex::new(r"^(?<number>\d+)$").unwrap(),
+            category_field: TrainLabelField::AgencyName,
+            category_pattern: None,
+        };
+        let (number, label) = train_label(&rule, &header);
+        assert_eq!(number, "");
+        assert_eq!(label.number, "1117");
     }
 
     #[test]
@@ -556,6 +651,7 @@ mod tests {
     fn labels_fall_back_to_the_short_name_without_a_long_name() {
         // MÁV fills the long name of long-distance trains and the short name of suburban lines.
         let header = |long: &str, short: &str| FeedTripHeader {
+            trip_id: String::new(),
             service_id: String::new(),
             trip_short_name: None,
             route_short_name: Some(short.into()),
@@ -563,6 +659,7 @@ mod tests {
             agency_name: "MÁV".into(),
             time_zone: Tz::Europe__Budapest,
             trip_headsign: None,
+            block_id: None,
             route_desc: None,
             route_long_name: Some(long.into()),
             route_id: String::new(),
@@ -572,6 +669,7 @@ mod tests {
             field: TrainLabelField::RouteLongName,
             fallback_field: Some(TrainLabelField::RouteShortName),
             number_is_line: false,
+            number_scope: TrainNumberScope::AllFeeds,
             pattern: Regex::new(r"^(?:(?<category>\p{L}+)\s*)?(?<number>\d+)\b").unwrap(),
             category_field: TrainLabelField::RouteShortName,
             category_pattern: None,

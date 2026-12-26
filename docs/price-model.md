@@ -4,11 +4,27 @@ This document explains how BTT estimates the price of a train ticket when it has
 
 ## The estimate
 
-When the app prices a trip, the ticket optimizer looks at every run of consecutive rides within a day, because a single ticket can cover several trains. For each run it asks a list of price sources in turn, and the first source that knows the run gives the price. Travel inside Luxembourg is free, so that source comes first. Next comes the ČD basic fare, which prices domestic runs in Czechia. The price model is the last source in the list, so it has to price every run that the others leave.
+When the app prices a trip, the ticket optimizer looks at every run of consecutive rides within a day, because a single ticket can cover several trains. For each run it asks a list of price sources in turn, and the first source that knows the run gives the price. Travel inside Luxembourg is free, so that source comes first. Next comes the ČD basic fare, which prices domestic runs in Czechia. The published fares of the North American commuter railways follow, as "Published commuter fares" describes. The price model is the last source in the list, so it has to price every run that the others leave.
 
 What should the model estimate? We choose the lowest single fare for one adult in second class, because that is what the booking sites return. DB, ÖBB and SBB show the lowest price for a connection, and Trenitalia, Renfe and the others show their lowest offer. A single number would hide how unsure the model is, so the estimate is a range that should hold 80 percent of such fares. The optimizer decides with the middle of the range, as it does with every other range.
 
 The app also looks up live prices for the tickets it shows, and each live price becomes an observation that the model learns from. Over time the model therefore gets best at the trains the traveller looks at.
+
+## Published commuter fares
+
+Ten commuter railways in the United States and Canada publish a fare for every pair of fare zones in their GTFS feeds. These are GO Transit, the MBTA, SEPTA, Metrolink, Caltrain, Metra, the South Shore Line, SunRail, COASTER and Sounder. A run of one of these railways has its published one-way adult fare, so the model does not estimate it. The fare has the currency of the railway beside the price in euro.
+
+A run has the fare from its first station to its last one. The MBTA, Metra and Sounder are an exception, because their feeds allow no change of train on one ticket. A run of theirs with several trains has one ticket for each train. A station matches a station of the fare table within 500 m. A ride whose station has no match, or whose pair of stations has no fare, goes to the next price source. SEPTA has lower fares on weekends, and the date of the ride selects the fare. Fares for holidays, passes, round trips and reduced fares are not in the data.
+
+The planner searches with one price curve per operator and category, which depends on the distance alone. For a railway with published fares the curve holds its usual fare at each distance. The fare of a particular pair of stations can differ from the curve, and the ticket then shows the published fare.
+
+The data is in `data/fares/commuter_fares.jsonl`. To extract it from the feeds in the cache of `btt-builder`, run:
+
+```sh
+cargo run -p btt-builder --no-default-features --example commuter_fares -- <cache>/feeds data/fares/commuter_fares.jsonl
+```
+
+The data does not update itself, so a change of a fare reaches the app only after a new extraction.
 
 ## The model
 
@@ -150,13 +166,13 @@ Every weight has a normal prior, independent of the others:
 | Global slope $b$ | 1 | 0.025 |
 | Global base fare $f$ | 0 | 0.05 |
 | Country intercept $a_c$ | the country's level from the file, else 0 | 0.35, or 0.1 for a published tariff |
-| Country slope $b_c$ | 0 | 0.14, or 0.1 for a published tariff |
+| Country slope $b_c$ | 0, or -0.3 for Canada and the United States | 0.14, 0.1 for a published tariff, or 0.01 for Canada and the United States |
 | Country base fare $f_c$ | 0 | 0.07 |
-| Country curve $q_c$ | 0 | 0.14 |
+| Country curve $q_c$ | 0 | 0.14, or 0.01 for Canada and the United States |
 | Operator $o_\text{op}$ | from the file, such as −0.4 for OUIGO, else 0 | 0.21 |
-| Operator slope $e_\text{op}$ | 0 | 0.1 |
+| Operator slope $e_\text{op}$ | 0 | 0.1, or 0.01 for Amtrak and VIA Rail |
 | Operator base fare $f_\text{op}$ | 0 | 0.3 |
-| Operator curve $q_\text{op}$ | 0 | 0.1 |
+| Operator curve $q_\text{op}$ | 0 | 0.1, or 0.01 for Amtrak and VIA Rail |
 | Kind intercept $a_k$ | from 0.3 for night to −0.3 for bus | 0.2 |
 | Kind slope $b_k$ | 0 | 0.05 |
 | Kind in a country $d_{c,k}$ | 0 | 0.2 |
@@ -541,7 +557,7 @@ The value of `common_share` is a guess and no fit. The model also treats the res
 
 ### Prior levels
 
-Outside the countries with a published tariff, the country levels in the prior are rough. The seed covers only the countries that a booking site with live prices sells. Belgium, Slovakia and the Baltic states therefore stay at their prior until a lookup or a published tariff covers them.
+Outside the countries with a published tariff, the country levels in the prior are rough. The seed covers only the countries that a booking site with live prices sells. Belgium, Slovakia and the Baltic states therefore stay at their prior until a lookup or a published tariff covers them. Canada and the United States stay at it too. Their levels and slopes are rough guesses, which no fare data support yet. These guesses price Amtrak, VIA Rail, Brightline and the commuter railways without published fares.
 
 ## References
 

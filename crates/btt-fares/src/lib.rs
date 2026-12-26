@@ -3,6 +3,7 @@
 //! The data lives in `data/fares/` as TOML and is compiled into this crate, so pricing needs no
 //! files at run time and no network.
 
+mod commuter_fares;
 mod country;
 mod italo;
 mod night_fares;
@@ -17,11 +18,12 @@ mod tariff;
 
 use thiserror::Error;
 
+pub use commuter_fares::CommuterFares;
 pub use country::country_of_time_zone;
 pub use italo::{ItaloStation, ItaloStations};
 pub use night_fares::{
     Accommodation, MeasureScore, NightEstimate, NightFares, NightOperator, NightTrainTickets,
-    PriceBasis,
+    PriceBasis, ViaRailSeason,
 };
 pub use passes::{PassCatalogue, PassKind, PassPrices, PassType, PriceAgeGroup, Validity};
 pub use price_book::{FreeTravel, PriceBook, RideFacts, TicketPriceSource};
@@ -43,6 +45,8 @@ const RULES_TOML: &str = include_str!("../../../data/fares/interrail_rules.toml"
 const RESERVATIONS_TOML: &str = include_str!("../../../data/fares/interrail_reservations.toml");
 /// The tariffs and the exchange rates, as they are compiled in.
 const TARIFFS_TOML: &str = include_str!("../../../data/fares/tariffs.toml");
+/// The published fares of the commuter railways, as they are compiled in.
+const COMMUTER_FARES_JSONL: &str = include_str!("../../../data/fares/commuter_fares.jsonl");
 /// The Italo stations, as they are compiled in.
 const ITALO_STATIONS_CSV: &str = include_str!("../../../data/fares/italo_stations.csv");
 /// The Swiss stations, as they are compiled in.
@@ -89,6 +93,18 @@ const NIGHT_FARES_JSONL: &str = include_str!("../../../data/fares/night_fares.js
 const EUROPEAN_SLEEPER_FARES_JSONL: &str =
     include_str!("../../../data/fares/european_sleeper_fares.jsonl");
 
+/// Published fares of Amtrak sleeper trains, as they are compiled in.
+const AMTRAK_SLEEPER_FARES_JSONL: &str =
+    include_str!("../../../data/fares/amtrak_sleeper_fares.jsonl");
+
+/// Published fares of VIA Rail sleeper trains in winter, as they are compiled in.
+const VIA_RAIL_WINTER_SLEEPER_FARES_JSONL: &str =
+    include_str!("../../../data/fares/via_rail_winter_sleeper_fares.jsonl");
+
+/// Published fares of VIA Rail sleeper trains in summer, as they are compiled in.
+const VIA_RAIL_SUMMER_SLEEPER_FARES_JSONL: &str =
+    include_str!("../../../data/fares/via_rail_summer_sleeper_fares.jsonl");
+
 /// The offers of Snälltåget night trains, as they are compiled in.
 const SNALLTAGET_FARES_JSONL: &str = include_str!("../../../data/fares/snalltaget_fares.jsonl");
 
@@ -134,6 +150,8 @@ pub struct FareData {
     pub european_sleeper_stations: StationTable,
     /// Tariffs that price the domestic rides of one country.
     pub tariffs: Vec<DistanceTariff>,
+    /// The published fares of the North American commuter railways.
+    pub commuter_fares: CommuterFares,
     /// The stations of Italo with the codes of its booking site.
     pub italo_stations: ItaloStations,
     /// The Swiss stations with their UIC numbers.
@@ -200,7 +218,9 @@ impl FareData {
                 file: "interrail_rules.toml",
                 source,
             })?;
+        let exchange_rates = tariff::exchange_rates(TARIFFS_TOML)?;
         Ok(Self {
+            commuter_fares: CommuterFares::from_jsonl(COMMUTER_FARES_JSONL, &exchange_rates)?,
             passes: PassCatalogue::from_toml(PASSES_TOML)?,
             reservations: ReservationRules::from_toml(RESERVATIONS_TOML, RULES_TOML)?,
             price_model: SharedPriceModel::new(PriceModel::bundled()?),
@@ -208,6 +228,15 @@ impl FareData {
                 (NightOperator::Oebb, NIGHT_FARES_JSONL),
                 (NightOperator::EuropeanSleeper, EUROPEAN_SLEEPER_FARES_JSONL),
                 (NightOperator::Snalltaget, SNALLTAGET_FARES_JSONL),
+                (NightOperator::Amtrak, AMTRAK_SLEEPER_FARES_JSONL),
+                (
+                    NightOperator::ViaRail(ViaRailSeason::Winter),
+                    VIA_RAIL_WINTER_SLEEPER_FARES_JSONL,
+                ),
+                (
+                    NightOperator::ViaRail(ViaRailSeason::Summer),
+                    VIA_RAIL_SUMMER_SLEEPER_FARES_JSONL,
+                ),
             ])?,
             european_sleeper_stations: StationTable::from_csv(EUROPEAN_SLEEPER_STATIONS_CSV),
             tariffs: tariff::tariffs_from_toml(TARIFFS_TOML)?,
@@ -226,7 +255,7 @@ impl FareData {
             eurostar_stations: StationTable::from_csv(EUROSTAR_STATIONS_CSV),
             regiojet_stations: StationTable::from_csv(REGIOJET_STATIONS_CSV),
             koleo_stations: StationTable::from_csv(KOLEO_STATIONS_CSV),
-            exchange_rates: tariff::exchange_rates(TARIFFS_TOML)?,
+            exchange_rates,
             booking_windows: tariff::windows_from_toml(BOOKING_WINDOWS_TOML)?,
             residence_journeys_each_way: rules.residence.outbound_journeys,
         })

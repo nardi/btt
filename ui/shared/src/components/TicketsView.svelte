@@ -8,7 +8,7 @@
     adjustedTotal,
     effectivePrice,
     estimateOf,
-    formatEuro,
+    formatDifference,
     formatPrice,
     formatTotal,
     hasPendingLivePrice,
@@ -108,8 +108,7 @@
     }
     const exact = totalOf(strategy).kind !== "Range" && totalOf(cheapest).kind !== "Range";
     const cents = middle(strategy) - middle(cheapest);
-    // A difference of estimates is shown in whole euro, because cents would claim precision.
-    return `${exact ? formatEuro(Math.round(cents)) : `~${formatEuro(Math.round(cents / 100) * 100)}`} more`;
+    return `${formatDifference(Math.round(cents), exact)} more`;
   }
 
   /** Says where a price comes from, for its tooltip. */

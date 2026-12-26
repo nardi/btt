@@ -32,7 +32,8 @@ CREATE TABLE feed_trips (
     route_id VARCHAR NOT NULL,
     service_id VARCHAR NOT NULL,
     trip_short_name VARCHAR,
-    trip_headsign VARCHAR
+    trip_headsign VARCHAR,
+    block_id VARCHAR
 );
 
 CREATE TABLE feed_stop_times (
@@ -54,7 +55,41 @@ CREATE TABLE feed_stops (
     latitude DOUBLE,
     longitude DOUBLE,
     station_key VARCHAR NOT NULL,
-    station_code VARCHAR
+    station_code VARCHAR,
+    -- The `stop_timezone` of the stop. Feeds whose stops are all in the zone of the agency
+    -- leave it empty.
+    time_zone VARCHAR
+);
+
+-- Pairs of stations that the configuration joins into one bundle station.
+CREATE TABLE configured_station_links (
+    first_feed_id VARCHAR NOT NULL,
+    first_station_key VARCHAR NOT NULL,
+    second_feed_id VARCHAR NOT NULL,
+    second_station_key VARCHAR NOT NULL
+);
+
+-- Names and time zones that the configuration gives to stations.
+CREATE TABLE configured_station_details (
+    feed_id VARCHAR NOT NULL,
+    station_key VARCHAR NOT NULL,
+    name VARCHAR,
+    time_zone VARCHAR
+);
+
+-- Pairs of stations that travellers cannot walk between, such as stations on two sides of a
+-- border river.
+CREATE TABLE configured_separate_stations (
+    first_feed_id VARCHAR NOT NULL,
+    first_station_key VARCHAR NOT NULL,
+    second_feed_id VARCHAR NOT NULL,
+    second_station_key VARCHAR NOT NULL
+);
+
+-- Stops in the feeds that no traveller can use, such as a marker of a border crossing.
+CREATE TABLE configured_excluded_stations (
+    feed_id VARCHAR NOT NULL,
+    station_key VARCHAR NOT NULL
 );
 
 CREATE TABLE feed_service_days (

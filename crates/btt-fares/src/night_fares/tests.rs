@@ -159,6 +159,8 @@ fn only_night_trains_of_the_shop_are_priced() {
         from_station: "",
         to_station: "",
         from_region: "",
+        from_coordinates: None,
+        to_coordinates: None,
     };
     assert!(source.price_run(&[ride("NJ", 800.0, true)]).is_some());
     // A feeder before the night train does not change who sets the price.
@@ -265,8 +267,38 @@ fn each_operator_is_fitted_to_its_own_offers() {
             from_station: "",
             to_station: "",
             from_region: "",
+            from_coordinates: None,
+            to_coordinates: None,
         }])
         .unwrap();
     assert_eq!(price.source.name, "European Sleeper offers");
     assert!(price.low.0 > 9_000, "{price:?}");
+}
+
+#[test]
+fn the_prices_of_a_file_in_another_currency_are_converted_to_euro() {
+    let text = (0..6)
+        .map(|_| {
+            line("Zephyr", 500.0, 100.0, 200.0, 300.0).replacen('{', "{\"euro_per_unit\":0.5,", 1)
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let fares = NightFares::from_jsonl(&text).unwrap();
+    let seat = fares.seat_price(NightOperator::Oebb, "NJ", 650.0).unwrap();
+    assert!((seat - 50.0).abs() < 1.0, "{seat}");
+}
+
+#[test]
+fn a_via_rail_sleeper_has_the_fares_of_its_season() {
+    let data = crate::FareData::bundled().unwrap();
+    let day = |month| chrono::NaiveDate::from_ymd_opt(2027, month, 15).unwrap();
+    let room = |month| {
+        let operator = NightOperator::of_sleeper("via-rail", day(month)).unwrap();
+        data.night_fares
+            .accommodation_price(operator, "VIA Rail", 4400.0, false)
+            .unwrap()
+    };
+    // The upper berth from Toronto to Vancouver costs about 1.5 times as much in summer.
+    assert!(room(7).low.0 > room(1).low.0 * 5 / 4);
+    assert_eq!(NightOperator::of_sleeper("brightline", day(1)), None);
 }

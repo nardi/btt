@@ -7,9 +7,9 @@ import {
   estimateOf,
   describeJourneyPrice,
   formatEstimate,
-  formatEuro,
+  formatAmount,
   formatJourneyPrice,
-  formatEuroRange,
+  formatEstimateWithMedian,
   formatPriceRange,
   isLivePending,
   formatPrice,
@@ -38,10 +38,10 @@ function ride(departure: number, timeZone = "Europe/Vienna"): TicketRide {
   };
 }
 
-describe("formatEuro", () => {
+describe("formatAmount", () => {
   it("drops the cents of whole euros", () => {
-    expect(formatEuro(1200)).toBe("€12");
-    expect(formatEuro(1250)).toBe("€12.50");
+    expect(formatAmount(1200)).toBe("€12");
+    expect(formatAmount(1250)).toBe("€12.50");
   });
 });
 
@@ -229,10 +229,10 @@ describe("formatEstimate", () => {
   });
 });
 
-describe("formatEuroRange", () => {
+describe("formatEstimateWithMedian", () => {
   it("adds the median to the range and marks a single amount with a tilde", () => {
-    expect(formatEuroRange({ low: 3900, median: 4800, high: 6100 })).toBe("about €48 (€39 to €61)");
-    expect(formatEuroRange({ low: 4800, median: 4800, high: 4800 })).toBe("~€48");
+    expect(formatEstimateWithMedian({ low: 3900, median: 4800, high: 6100 })).toBe("about €48 (€39 to €61)");
+    expect(formatEstimateWithMedian({ low: 4800, median: 4800, high: 4800 })).toBe("~€48");
   });
 });
 

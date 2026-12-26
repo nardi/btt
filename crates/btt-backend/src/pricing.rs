@@ -49,10 +49,11 @@ impl JourneyPricer for PriceBookJourneyPricer {
             .map(|class| {
                 let country = btt_fares::country_of_time_zone(&class.time_zone);
                 RidePassRow {
-                    takes: self
-                        .data
-                        .reservations
-                        .pass_accepted(&class.category, &class.operator),
+                    takes: self.data.reservations.pass_accepted(
+                        &class.category,
+                        &class.operator,
+                        country,
+                    ),
                     cents: btt_ticketing::pass_cents_for_class(
                         &class.category,
                         &class.operator,
@@ -83,8 +84,12 @@ impl JourneyPricer for PriceBookJourneyPricer {
                 .iter()
                 .zip(table.rows())
                 .map(|(request, row)| {
+                    let operator = &request.class.operator;
                     RidePriceCurve::new(request.longest_kilometres, |kilometres| {
-                        row.price_euro(kilometres)
+                        self.data
+                            .commuter_fares
+                            .typical_price_euro(operator, kilometres)
+                            .unwrap_or_else(|| row.price_euro(kilometres))
                     })
                 })
                 .collect(),

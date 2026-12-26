@@ -41,6 +41,9 @@ const MAXIMUM_CHANGE_METERS: f64 = 1000.0;
 /// is a stay, and the booking sites sell the parts before and after it as journeys of their own.
 const MAXIMUM_CHANGE_MINUTES: u32 = 120;
 
+/// The shortest ride, in minutes, that takes a room on a North American sleeper train.
+const MINIMUM_SLEEPER_MINUTES: u32 = 360;
+
 /// The operators that sell tickets for their own trains only. A ticket never joins one of their
 /// rides with a ride of another operator.
 const OWN_TICKET_OPERATORS: &[OwnTicketOperator] = &[
@@ -99,6 +102,141 @@ const OWN_TICKET_OPERATORS: &[OwnTicketOperator] = &[
         shop: "iryo.eu",
         shop_url: "https://iryo.eu/en/",
     },
+    OwnTicketOperator {
+        id: "amtrak",
+        shop: "amtrak.com",
+        shop_url: "https://www.amtrak.com/home.html",
+    },
+    OwnTicketOperator {
+        id: "via-rail",
+        shop: "viarail.ca",
+        shop_url: "https://www.viarail.ca/en",
+    },
+    OwnTicketOperator {
+        id: "brightline",
+        shop: "gobrightline.com",
+        shop_url: "https://www.gobrightline.com/",
+    },
+    OwnTicketOperator {
+        id: "go-transit",
+        shop: "gotransit.com",
+        shop_url: "https://www.gotransit.com/en",
+    },
+    OwnTicketOperator {
+        id: "mbta",
+        shop: "mbta.com",
+        shop_url: "https://www.mbta.com/fares",
+    },
+    OwnTicketOperator {
+        id: "lirr",
+        shop: "mta.info",
+        shop_url: "https://www.mta.info/",
+    },
+    OwnTicketOperator {
+        id: "metro-north",
+        shop: "mta.info",
+        shop_url: "https://www.mta.info/",
+    },
+    OwnTicketOperator {
+        id: "nj-transit",
+        shop: "njtransit.com",
+        shop_url: "https://www.njtransit.com/",
+    },
+    OwnTicketOperator {
+        id: "septa",
+        shop: "septa.org",
+        shop_url: "https://www.septa.org/fares/",
+    },
+    OwnTicketOperator {
+        id: "marc",
+        shop: "mta.maryland.gov",
+        shop_url: "https://www.mta.maryland.gov/marc-fares",
+    },
+    OwnTicketOperator {
+        id: "vre",
+        shop: "vre.org",
+        shop_url: "https://www.vre.org/",
+    },
+    OwnTicketOperator {
+        id: "metrolink",
+        shop: "metrolinktrains.com",
+        shop_url: "https://metrolinktrains.com/tickets/",
+    },
+    OwnTicketOperator {
+        id: "caltrain",
+        shop: "caltrain.com",
+        shop_url: "https://www.caltrain.com/fares",
+    },
+    OwnTicketOperator {
+        id: "up-express",
+        shop: "upexpress.com",
+        shop_url: "https://www.upexpress.com/en",
+    },
+    OwnTicketOperator {
+        id: "metra",
+        shop: "metra.com",
+        shop_url: "https://metra.com/",
+    },
+    OwnTicketOperator {
+        id: "south-shore-line",
+        shop: "mysouthshoreline.com",
+        shop_url: "https://www.mysouthshoreline.com/",
+    },
+    OwnTicketOperator {
+        id: "sunrail",
+        shop: "sunrail.com",
+        shop_url: "https://sunrail.com/",
+    },
+    OwnTicketOperator {
+        id: "tri-rail",
+        shop: "tri-rail.com",
+        shop_url: "https://www.tri-rail.com/",
+    },
+    OwnTicketOperator {
+        id: "coaster",
+        shop: "gonctd.com",
+        shop_url: "https://gonctd.com/",
+    },
+    OwnTicketOperator {
+        id: "sounder",
+        shop: "soundtransit.org",
+        shop_url: "https://www.soundtransit.org/",
+    },
+    OwnTicketOperator {
+        id: "uta",
+        shop: "rideuta.com",
+        shop_url: "https://www.rideuta.com/",
+    },
+    OwnTicketOperator {
+        id: "rtd-denver",
+        shop: "rtd-denver.com",
+        shop_url: "https://www.rtd-denver.com/",
+    },
+    OwnTicketOperator {
+        id: "translink",
+        shop: "translink.ca",
+        shop_url: "https://www.translink.ca/",
+    },
+    OwnTicketOperator {
+        id: "dart",
+        shop: "dart.org",
+        shop_url: "https://www.dart.org/",
+    },
+    OwnTicketOperator {
+        id: "dcta",
+        shop: "dcta.net",
+        shop_url: "https://www.dcta.net/",
+    },
+    OwnTicketOperator {
+        id: "trimet",
+        shop: "trimet.org",
+        shop_url: "https://trimet.org/",
+    },
+    OwnTicketOperator {
+        id: "wego",
+        shop: "wegotransit.com",
+        shop_url: "https://www.wegotransit.com/",
+    },
 ];
 
 /// Returns the operator of a run that sells its own tickets, or `None` when the run has none.
@@ -110,6 +248,18 @@ fn own_ticket_operator(rides: &[RideInput]) -> Option<&'static OwnTicketOperator
             .iter()
             .any(|ride| ride.train_label.operator == operator.id)
     })
+}
+
+/// Returns the operator of a ride that takes a room on a North American sleeper train, which is
+/// a ride on a train with berths that lasts some hours and ends on a later day. Returns `None`
+/// for any other ride.
+fn sleeper_operator(ride: &RideInput) -> Option<NightOperator> {
+    let overnight = ride.arrival_date > ride.departure_date
+        && ride.arrival_time.0.saturating_sub(ride.departure_time.0) >= MINIMUM_SLEEPER_MINUTES;
+    if !ride.offers_berths || !overnight {
+        return None;
+    }
+    NightOperator::of_sleeper(&ride.train_label.operator, ride.departure_date)
 }
 
 /// Who the tickets are for and how they are chosen.
@@ -316,6 +466,8 @@ impl<'a> Problem<'a> {
                                 from_station: &ride.from_name,
                                 to_station: &ride.to_name,
                                 from_region: &ride.from_region,
+                                from_coordinates: Some(ride.from_coordinates),
+                                to_coordinates: Some(ride.to_coordinates),
                             })
                             .collect();
                         scaled(&book.price_run(&facts), settings.single_ticket_percent)
@@ -417,7 +569,8 @@ impl<'a> Problem<'a> {
     /// of an operator that sells only its own trains shares the run with another operator, or
     /// when the rides do not form one journey: each ride has to leave from where the one before
     /// it arrived, within the time of a change. A day with a walk between two stations or a
-    /// stay of hours takes a ticket for each part, as the booking sites sell them.
+    /// stay of hours takes a ticket for each part, as the booking sites sell them. Some
+    /// commuter railways sell a ticket for each train only.
     fn sold_together(&self, first: usize, last: usize) -> bool {
         let rides = &self.rides[first..=last];
         let connected = rides.windows(2).all(|pair| {
@@ -436,6 +589,9 @@ impl<'a> Problem<'a> {
             return false;
         }
         let operator = &rides[0].train_label.operator;
+        if first < last && self.data.commuter_fares.requires_ticket_per_train(operator) {
+            return false;
+        }
         let own_tickets_only = |operator: &str| {
             OWN_TICKET_OPERATORS
                 .iter()
@@ -523,9 +679,19 @@ impl<'a> Problem<'a> {
     /// pass, the ticket holds a seat, so the accommodation is the extra over the seat. A night
     /// train that the offers of the shop do not cover has the fee of its rule for both. A
     /// European Sleeper ticket is sold with its bed, so the accommodation costs nothing on top.
+    /// A North American sleeper has no night rule and no pass, so its room is the extra over the
+    /// seat of the ticket.
     pub(crate) fn accommodation_price(&self, index: usize, with_pass: bool) -> Option<Price> {
-        let rule = self.night_rule(index)?;
         let ride = &self.rides[index];
+        if let Some(operator) = sleeper_operator(ride) {
+            return self.data.night_fares.accommodation_price(
+                operator,
+                &ride.train_label.category,
+                ride.distance_kilometres,
+                false,
+            );
+        }
+        let rule = self.night_rule(index)?;
         let operator = NightOperator::of(&ride.train_label.operator, &ride.train_label.category);
         if !with_pass && operator == Some(NightOperator::EuropeanSleeper) {
             return Some(included_in_ticket_price());
@@ -570,9 +736,11 @@ impl<'a> Problem<'a> {
         let accepted: Vec<bool> = rides
             .iter()
             .map(|ride| {
-                self.data
-                    .reservations
-                    .pass_accepted(&ride.train_label.category, &ride.train_label.operator)
+                self.data.reservations.pass_accepted(
+                    &ride.train_label.category,
+                    &ride.train_label.operator,
+                    ride.from_country.as_deref(),
+                )
             })
             .collect();
         let Some(residence) = self.settings.residence_country else {
@@ -670,12 +838,16 @@ impl<'a> Problem<'a> {
         }
     }
 
-    /// Returns the cheapest use of each pass that the traveller can buy, one for each pass.
+    /// Returns the cheapest use of each pass that the traveller can buy, one for each pass. The
+    /// result is empty when a pass covers none of the rides.
     fn pass_choices(&self, singles_by_day: &[Cover]) -> Vec<PassChoice<'a>> {
         let Some(age_group) = PriceAgeGroup::of(self.settings.age_group) else {
             return Vec::new();
         };
         let covered = self.pass_covers_ride();
+        if !covered.contains(&true) {
+            return Vec::new();
+        }
         let mut starts: Vec<NaiveDate> = self
             .days
             .iter()
@@ -768,7 +940,9 @@ impl<'a> Problem<'a> {
     ) -> (btt_model::BookingLink, Option<btt_model::LiveQuoteRequest>) {
         let shop = || shop_link(ride.from_country.as_deref());
         let category = ride.train_label.category.as_str();
-        let Some(operator) = NightOperator::of(&ride.train_label.operator, category) else {
+        let Some(operator) = sleeper_operator(ride)
+            .or_else(|| NightOperator::of(&ride.train_label.operator, category))
+        else {
             return (shop(), None);
         };
         let number = &ride.train_label.number;
@@ -810,6 +984,18 @@ impl<'a> Problem<'a> {
                     return (link, None);
                 }
                 (link, Some(search), format!("ES {number}"), None)
+            }
+            // The shops of these operators have no link to one train and no live lookup.
+            NightOperator::Amtrak | NightOperator::ViaRail(_) => {
+                let link =
+                    own_ticket_operator(std::slice::from_ref(ride)).map_or_else(shop, |operator| {
+                        btt_model::BookingLink {
+                            label: format!("Open {}", operator.shop).into(),
+                            url: operator.shop_url.into(),
+                            kind: btt_model::BookingLinkKind::Search,
+                        }
+                    });
+                return (link, None);
             }
         };
         let departed = ride.departure_date < self.settings.today;

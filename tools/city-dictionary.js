@@ -14,14 +14,17 @@
 // population, the biggest city first, which gives the cities travellers meet the shortest
 // numbers. A city whose plain ASCII name differs from its name gets a line for each, because the
 // geocoder sometimes returns one and sometimes the other.
+//
+// Run `tools/city-details.js` after this script, because it writes one line for each line of the
+// dictionary.
 
 import fs from 'node:fs';
 
 // The countries that the timetable feeds cover.
 const COUNTRIES = new Set([
-  'AL', 'AT', 'BA', 'BE', 'BG', 'CH', 'CZ', 'DE', 'DK', 'EE', 'ES', 'FI', 'FR', 'GB', 'GR',
+  'AL', 'AT', 'BA', 'BE', 'BG', 'CA', 'CH', 'CZ', 'DE', 'DK', 'EE', 'ES', 'FI', 'FR', 'GB', 'GR',
   'HR', 'HU', 'IE', 'IT', 'LT', 'LU', 'LV', 'ME', 'MK', 'NL', 'NO', 'PL', 'PT', 'RO', 'RS',
-  'SE', 'SI', 'SK', 'TR',
+  'SE', 'SI', 'SK', 'TR', 'US',
 ]);
 
 const [input, output, minimumPopulationText, alternateNamesFolder] = process.argv.slice(2);
@@ -30,6 +33,10 @@ if (input === undefined || output === undefined) {
   process.exit(1);
 }
 const minimumPopulation = Number(minimumPopulationText ?? 30000);
+
+// The countries where English is the main language of GeoNames. Their other English names are
+// abbreviations and nicknames, such as "L.A.", so only the preferred ones are used.
+const COUNTRIES_WITH_PREFERRED_NAMES = new Set(['CA', 'US']);
 
 /** Returns the English names of places by GeoNames ID, which the files of the countries list. */
 function englishNames() {
@@ -49,8 +56,16 @@ function englishNames() {
       if (fields[2] !== 'en' || fields[6] === '1' || fields[7] === '1') {
         continue;
       }
+      if (COUNTRIES_WITH_PREFERRED_NAMES.has(country) && fields[4] !== '1') {
+        continue;
+      }
       const names = byId.get(fields[1]) ?? [];
-      names.push(fields[3]);
+      // A preferred name comes before the others, such as "Los Angeles" before "L.A.".
+      if (fields[4] === '1') {
+        names.unshift(fields[3]);
+      } else {
+        names.push(fields[3]);
+      }
       byId.set(fields[1], names);
     }
   }
@@ -62,6 +77,10 @@ const cities = [];
 for (const line of fs.readFileSync(input, 'utf8').split('\n')) {
   const fields = line.split('\t');
   if (fields.length < 15 || !COUNTRIES.has(fields[8])) {
+    continue;
+  }
+  // A section of a city has the feature code `PPLX`. Travellers search for the city.
+  if (fields[7] === 'PPLX') {
     continue;
   }
   const population = Number(fields[14]);

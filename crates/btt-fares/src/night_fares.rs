@@ -1,16 +1,20 @@
 //! The prices of night trains: the ticket without a pass and the accommodation with and without
-//! a pass, fitted to the offers of the ÖBB shop.
+//! a pass, fitted to the offers of booking sites and to published sleeper fares.
 //!
 //! The shop lists, for one night train, the price of every kind of accommodation. Without a
 //! pass, the price holds the ticket and the accommodation together. A pass holder asks for the
 //! same train with the Interrail card and pays the accommodation only, with the reservation. The
 //! two are not a fixed difference apart, so each is fitted by itself.
 //!
+//! The Amtrak and VIA Rail sleepers are fitted to a few published fares, and only their
+//! accommodation is priced.
+//!
 //! `docs/night-train-fares.md` describes the data and the fit.
 
 use std::collections::HashMap;
 
 use btt_model::{EuroCents, Price, PriceKind, PriceSource};
+use chrono::{Datelike, NaiveDate};
 use nalgebra::{DMatrix, DVector};
 use serde::Deserialize;
 
@@ -35,7 +39,22 @@ const EUROPEAN_SLEEPER: &str = "european-sleeper";
 /// The id in `operators.toml` of Snälltåget.
 const SNALLTAGET: &str = "snalltaget";
 
-/// An operator of night trains, whose prices are fitted to the offers of its own booking site.
+/// The id in `operators.toml` of Amtrak.
+const AMTRAK: &str = "amtrak";
+
+/// The id in `operators.toml` of VIA Rail.
+const VIA_RAIL: &str = "via-rail";
+
+/// The season of a VIA Rail fare.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ViaRailSeason {
+    /// From November to April.
+    Winter,
+    /// From May to October.
+    Summer,
+}
+
+/// An operator of night trains, whose prices are fitted to its own offers or published fares.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NightOperator {
     /// The Nightjet and the EuroNight trains that the ÖBB shop sells.
@@ -44,12 +63,16 @@ pub enum NightOperator {
     EuropeanSleeper,
     /// The night trains of Snälltåget.
     Snalltaget,
+    /// The sleeper trains of Amtrak.
+    Amtrak,
+    /// The sleeper trains of VIA Rail in one of its seasons.
+    ViaRail(ViaRailSeason),
 }
 
 impl NightOperator {
-    /// Returns the night operator of a train from its operator and category, or `None` for a
-    /// train that has no fitted prices. The ÖBB shop sells the trains of its categories whoever
-    /// runs them.
+    /// Returns the European night operator of a train from its operator and category, or
+    /// `None` for another train. The ÖBB shop sells the trains of its categories whoever runs
+    /// them. `of_sleeper` returns the North American operators.
     pub fn of(operator: &str, category: &str) -> Option<Self> {
         if NIGHT_CATEGORIES.contains(&category.to_lowercase().as_str()) {
             Some(Self::Oebb)
@@ -62,12 +85,37 @@ impl NightOperator {
         }
     }
 
+    /// Returns the North American operator of a sleeper train from the id of its operator and
+    /// the day it departs, or `None` for another operator.
+    pub fn of_sleeper(operator: &str, departure_date: NaiveDate) -> Option<Self> {
+        match operator {
+            AMTRAK => Some(Self::Amtrak),
+            VIA_RAIL if (5..=10).contains(&departure_date.month()) => {
+                Some(Self::ViaRail(ViaRailSeason::Summer))
+            }
+            VIA_RAIL => Some(Self::ViaRail(ViaRailSeason::Winter)),
+            _ => None,
+        }
+    }
+
+    /// Returns the two kinds of bed whose prices bound the accommodation of the operator.
+    fn bed_kinds(self) -> (Accommodation, Accommodation) {
+        match self {
+            Self::Oebb | Self::EuropeanSleeper | Self::Snalltaget => {
+                (Accommodation::Couchette, Accommodation::Berth)
+            }
+            Self::Amtrak | Self::ViaRail(_) => (Accommodation::Berth, Accommodation::Bedroom),
+        }
+    }
+
     /// Returns the name of the offers that the prices are fitted to, for the note of a price.
     fn offers_name(self) -> &'static str {
         match self {
             Self::Oebb => "ÖBB night train offers",
             Self::EuropeanSleeper => "European Sleeper offers",
             Self::Snalltaget => "Snälltåget offers",
+            Self::Amtrak => "Published Amtrak sleeper fares",
+            Self::ViaRail(_) => "Published VIA Rail sleeper fares",
         }
     }
 }
@@ -88,8 +136,23 @@ pub enum Accommodation {
     Seat,
     /// A berth in a couchette compartment of four or six.
     Couchette,
-    /// A berth in a sleeper compartment of one to three.
+    /// A berth in a sleeper compartment of one to three, such as an Amtrak roomette or a VIA
+    /// Rail upper berth.
     Berth,
+    /// A larger private room, such as an Amtrak bedroom or a place in a VIA Rail cabin for two.
+    Bedroom,
+}
+
+impl Accommodation {
+    /// Returns the name of the kind in the files of offers.
+    fn file_name(self) -> &'static str {
+        match self {
+            Self::Seat => "SEAT",
+            Self::Couchette => "COUCHETTE",
+            Self::Berth => "BERTH",
+            Self::Bedroom => "BEDROOM",
+        }
+    }
 }
 
 /// What a price holds.
@@ -107,16 +170,16 @@ pub enum PriceBasis {
     ExtraOverSeat,
 }
 
-/// What one compartment of a train costs by tariff, as the shop lists it.
+/// What one compartment of a train costs by tariff, as the file of offers lists it.
 #[derive(Debug, Clone, Deserialize)]
 struct Compartment {
     /// The kind of accommodation.
     #[serde(rename = "type")]
     kind: String,
-    /// The price of each tariff without a pass, in euro.
+    /// The price of each tariff without a pass.
     #[serde(default)]
     prices: HashMap<String, f64>,
-    /// The price of each tariff for a holder of a pass, in euro.
+    /// The price of each tariff for a holder of a pass.
     #[serde(default)]
     pass: HashMap<String, f64>,
 }
@@ -141,18 +204,34 @@ struct NightTrainOffers {
     train: String,
     /// The distance in a straight line between the end stations, in kilometres.
     straight_kilometres: f64,
+    /// The euro that one unit of the currency of the prices is worth. A file without it holds
+    /// prices in euro.
+    #[serde(default)]
+    euro_per_unit: Option<f64>,
     /// The compartments of the train.
     compartments: Vec<Compartment>,
 }
 
 impl NightTrainOffers {
+    /// Converts the prices of the train to euro.
+    fn convert_to_euro(mut self) -> Self {
+        if let Some(rate) = self.euro_per_unit.take() {
+            for compartment in &mut self.compartments {
+                for price in compartment
+                    .prices
+                    .values_mut()
+                    .chain(compartment.pass.values_mut())
+                {
+                    *price *= rate;
+                }
+            }
+        }
+        self
+    }
+
     /// Returns the lowest price of an accommodation among the tariffs and the compartments.
     fn lowest(&self, accommodation: Accommodation, with_pass: bool) -> Option<f64> {
-        let wanted = match accommodation {
-            Accommodation::Seat => "SEAT",
-            Accommodation::Couchette => "COUCHETTE",
-            Accommodation::Berth => "BERTH",
-        };
+        let wanted = accommodation.file_name();
         self.compartments
             .iter()
             .filter(|compartment| compartment.kind == wanted)
@@ -181,11 +260,7 @@ impl NightTrainOffers {
 
     /// Returns the lowest price of an accommodation in a tariff without a pass.
     fn lowest_of_tariff(&self, accommodation: Accommodation, tariff: &str) -> Option<f64> {
-        let wanted = match accommodation {
-            Accommodation::Seat => "SEAT",
-            Accommodation::Couchette => "COUCHETTE",
-            Accommodation::Berth => "BERTH",
-        };
+        let wanted = accommodation.file_name();
         self.compartments
             .iter()
             .filter(|compartment| compartment.kind == wanted)
@@ -322,7 +397,7 @@ pub struct MeasureScore {
 }
 
 /// The measures that the fit covers.
-const MEASURES: [(Accommodation, PriceBasis); 9] = [
+const MEASURES: [(Accommodation, PriceBasis); 12] = [
     (Accommodation::Seat, PriceBasis::WithoutPass),
     (Accommodation::Seat, PriceBasis::WithPass),
     (Accommodation::Seat, PriceBasis::ExtraOverSeat),
@@ -332,6 +407,9 @@ const MEASURES: [(Accommodation, PriceBasis); 9] = [
     (Accommodation::Berth, PriceBasis::WithoutPass),
     (Accommodation::Berth, PriceBasis::WithPass),
     (Accommodation::Berth, PriceBasis::ExtraOverSeat),
+    (Accommodation::Bedroom, PriceBasis::WithoutPass),
+    (Accommodation::Bedroom, PriceBasis::WithPass),
+    (Accommodation::Bedroom, PriceBasis::ExtraOverSeat),
 ];
 
 /// Reads the trains from the text of `night_fares.jsonl`.
@@ -339,10 +417,12 @@ fn parse_trains(text: &str) -> Result<Vec<NightTrainOffers>, FareDataError> {
     text.lines()
         .filter(|line| !line.trim().is_empty())
         .map(|line| {
-            serde_json::from_str(line).map_err(|error| FareDataError::InvalidValue {
-                file: "night_fares.jsonl",
-                message: error.to_string(),
-            })
+            serde_json::from_str(line)
+                .map(NightTrainOffers::convert_to_euro)
+                .map_err(|error| FareDataError::InvalidValue {
+                    file: "night_fares.jsonl",
+                    message: error.to_string(),
+                })
         })
         .collect()
 }
@@ -386,7 +466,7 @@ fn median_of(values: &mut [f64]) -> f64 {
     values[values.len() / 2]
 }
 
-/// The prices of night trains, fitted to the offers of the booking sites of their operators.
+/// The prices of night trains, fitted to the offers or the published fares of each operator.
 #[derive(Debug, Clone)]
 pub struct NightFares {
     /// The fit of each measure of each operator.
@@ -542,8 +622,8 @@ impl NightFares {
         matches!(category.to_lowercase().as_str(), "en" | "euronight")
     }
 
-    /// Returns the price of the accommodation of a night ride as a range from the lowest couchette
-    /// to the lowest berth, or `None` when the offers hold no such price.
+    /// Returns the price of the accommodation of a night ride as a range between the two kinds
+    /// of bed of the operator, or `None` when the offers hold no such price.
     ///
     /// A pass holder pays the accommodation with the reservation. Without a pass, the ticket
     /// holds a seat, so the accommodation is the extra over the seat.
@@ -560,43 +640,63 @@ impl NightFares {
             PriceBasis::ExtraOverSeat
         };
         let euronight = Self::is_euronight(category);
-        let couchette = self.estimate(
-            operator,
-            Accommodation::Couchette,
-            basis,
-            kilometres,
-            euronight,
-        )?;
-        let berth = self.estimate(operator, Accommodation::Berth, basis, kilometres, euronight)?;
+        let (first_kind, second_kind) = operator.bed_kinds();
+        let first = self.estimate(operator, first_kind, basis, kilometres, euronight)?;
+        let second = self.estimate(operator, second_kind, basis, kilometres, euronight)?;
         let (low, high) = (
-            couchette.median.min(berth.median),
-            berth.median.max(couchette.median),
+            first.median.min(second.median),
+            first.median.max(second.median),
         );
-        let holds = if with_pass {
-            "the accommodation with its reservation, which a pass holder pays instead of a ticket"
-        } else {
-            "the accommodation on top of the ticket, which holds a seat"
-        };
         Some(Price {
             low: EuroCents::from_euro(low),
             high: EuroCents::from_euro(high),
             kind: PriceKind::Range,
             source: PriceSource {
                 name: operator.offers_name().into(),
-                note: format!(
-                    "The price of {holds}, from the lowest couchette to the lowest berth, as \
-                     fitted to {} of the offers of the booking site for night trains of the days \
-                     {}. Night train prices follow demand, so a price can lie well outside the \
-                     range.",
-                    couchette.trains.min(berth.trains),
-                    self.observed.get(&operator).map_or("", String::as_str),
-                )
-                .into(),
+                note: self
+                    .accommodation_note(operator, with_pass, first.trains.min(second.trains))
+                    .into(),
                 as_of: None,
                 page: None,
             },
             original: None,
         })
+    }
+
+    /// Returns the note of an accommodation price of an operator, fitted to `trains` offers.
+    fn accommodation_note(
+        &self,
+        operator: NightOperator,
+        with_pass: bool,
+        trains: usize,
+    ) -> String {
+        let days = self.observed.get(&operator).map_or("", String::as_str);
+        let beds = match operator {
+            NightOperator::Oebb | NightOperator::EuropeanSleeper | NightOperator::Snalltaget => {
+                let holds = if with_pass {
+                    "the accommodation with its reservation, which a pass holder pays instead of a \
+                     ticket"
+                } else {
+                    "the accommodation on top of the ticket, which holds a seat"
+                };
+                return format!(
+                    "The price of {holds}, from the lowest couchette to the lowest berth, as \
+                     fitted to {trains} of the offers of the booking site for night trains of the \
+                     days {days}. Night train prices follow demand, so a price can lie well \
+                     outside the range."
+                );
+            }
+            NightOperator::Amtrak => {
+                "from a roomette to a bedroom. A room is for up to two travellers, and a traveller \
+                 alone pays the whole room"
+            }
+            NightOperator::ViaRail(_) => "from an upper berth to a place in a cabin for two",
+        };
+        format!(
+            "The price of a bed on top of the ticket, which holds a seat, {beds}. It is fitted to \
+             {trains} published fares that were read on {days}. Sleeper prices follow demand, so a \
+             price can lie well outside the range."
+        )
     }
 }
 

@@ -39,6 +39,8 @@ fn ride<'a>(
         from_station: "",
         to_station: "",
         from_region: "",
+        from_coordinates: None,
+        to_coordinates: None,
     }
 }
 
@@ -100,6 +102,27 @@ fn the_czech_prior_reproduces_the_basic_fare() {
             "{kilometres} km gives {euro} instead of {tariff}"
         );
     }
+}
+
+#[test]
+fn the_slope_of_a_country_lowers_its_price_per_kilometre_on_long_trips() {
+    let model = prior_model();
+    let euro_per_kilometre = |country, kilometres| {
+        median(&model, &ride("", "", country, country, kilometres)) / kilometres
+    };
+    let american_ratio = euro_per_kilometre("US", 5000.0) / euro_per_kilometre("US", 350.0);
+    let german_ratio = euro_per_kilometre("DE", 5000.0) / euro_per_kilometre("DE", 350.0);
+    assert!((0.4..0.5).contains(&american_ratio), "{american_ratio}");
+    assert!((0.9..1.0).contains(&german_ratio), "{german_ratio}");
+}
+
+#[test]
+fn the_range_of_a_trip_across_north_america_stays_bounded() {
+    let model = prior_model();
+    let estimate = model
+        .estimate(&[ride("amtrak", "Southwest Chief", "US", "US", 5000.0)])
+        .unwrap();
+    assert!(estimate.high / estimate.low < 10.0, "{estimate:?}");
 }
 
 #[test]
@@ -379,6 +402,8 @@ fn the_table_prices_single_rides_as_the_model_estimates_them() {
                 from_station: "",
                 to_station: "",
                 from_region: "",
+                from_coordinates: None,
+                to_coordinates: None,
             }];
             let estimate = model.estimate(&facts).unwrap().median;
             let tabled = row.price_euro(kilometres);

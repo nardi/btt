@@ -26,7 +26,7 @@ use std::time::Instant;
 use btt_timetable::{BundleBuildError, FeedAttributionInput, TimetableBundle};
 use thiserror::Error;
 
-use crate::config::{FeedConfig, FeedFormat};
+use crate::config::{FeedConfig, FeedFormat, StationRules};
 use crate::database::WorkDatabase;
 use crate::dedup::MergeCounts;
 use crate::feed_archive::FeedArchive;
@@ -87,6 +87,8 @@ pub struct PipelineInputs<'config> {
     pub trainline_stations_csv: PathBuf,
     /// Words stripped from station names before matching.
     pub station_name_stopwords: &'config [String],
+    /// Corrections to the stations that the feeds give.
+    pub station_rules: &'config StationRules,
     /// Train categories that stand for trains with couchettes or sleepers.
     pub night_train_categories: &'config [String],
     /// Days the bundle covers.
@@ -130,6 +132,8 @@ pub fn run_pipeline(
     }
 
     let started = Instant::now();
+    let feed_configs: Vec<&FeedConfig> = inputs.feeds.iter().map(|feed| feed.config).collect();
+    stations::load_station_rules(database, inputs.station_rules, &feed_configs)?;
     stations::match_stations(
         database,
         &inputs.trainline_stations_csv,
@@ -139,7 +143,6 @@ pub fn run_pipeline(
     tracing::info!(elapsed = ?started.elapsed(), "matched stations and computed footpaths");
 
     let started = Instant::now();
-    let feed_configs: Vec<&FeedConfig> = inputs.feeds.iter().map(|feed| feed.config).collect();
     let resolved = resolve::resolve_trips(
         database,
         &feed_configs,

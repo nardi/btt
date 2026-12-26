@@ -48,6 +48,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             commands::redo_trip_edit,
             commands::add_place_at_coordinates,
             commands::delete_trip,
+            commands::exchange_rates,
             commands::search_places,
             commands::search_places_online,
             commands::list_travellers,

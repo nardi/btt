@@ -279,3 +279,166 @@ id = "irish-rail"
 name = "Irish Rail"
 country = "IE"
 agency = 'Irish Rail'
+
+# North America.
+[[operator]]
+id = "amtrak"
+name = "Amtrak"
+country = "US"
+agency = '^Amtrak'
+
+[[operator]]
+id = "via-rail"
+name = "VIA Rail"
+country = "CA"
+agency = '^VIA Rail'
+
+[[operator]]
+id = "brightline"
+name = "Brightline"
+country = "US"
+agency = '^Brightline'
+
+[[operator]]
+id = "go-transit"
+name = "GO Transit"
+country = "CA"
+agency = '^GO Transit'
+
+[[operator]]
+id = "mbta"
+name = "MBTA"
+country = "US"
+agency = '^(MBTA|Massachusetts Bay|Cape Cod Regional)'
+
+[[operator]]
+id = "lirr"
+name = "Long Island Rail Road"
+country = "US"
+agency = '^Long Island Rail Road'
+
+[[operator]]
+id = "metro-north"
+name = "Metro-North Railroad"
+country = "US"
+agency = '^Metro-North'
+
+[[operator]]
+id = "nj-transit"
+name = "NJ TRANSIT"
+country = "US"
+agency = '^NJ TRANSIT'
+
+[[operator]]
+id = "septa"
+name = "SEPTA"
+country = "US"
+agency = '^SEPTA'
+
+[[operator]]
+id = "marc"
+name = "MARC"
+country = "US"
+agency = '^Maryland Transit Administration'
+
+[[operator]]
+id = "vre"
+name = "Virginia Railway Express"
+country = "US"
+agency = '^Virginia Railway Express'
+
+[[operator]]
+id = "metrolink"
+name = "Metrolink"
+country = "US"
+agency = '^Metrolink'
+
+[[operator]]
+id = "caltrain"
+name = "Caltrain"
+country = "US"
+agency = '^Caltrain'
+
+[[operator]]
+id = "up-express"
+name = "UP Express"
+country = "CA"
+agency = '^UP Express'
+
+[[operator]]
+id = "metra"
+name = "Metra"
+country = "US"
+agency = '^Metra$'
+
+[[operator]]
+id = "south-shore-line"
+name = "South Shore Line"
+country = "US"
+agency = '^Northern Indiana Commuter'
+
+[[operator]]
+id = "sunrail"
+name = "SunRail"
+country = "US"
+agency = '^Florida Department of Transportation'
+
+[[operator]]
+id = "tri-rail"
+name = "Tri-Rail"
+country = "US"
+agency = '^Tri-Rail'
+
+[[operator]]
+id = "coaster"
+name = "COASTER"
+country = "US"
+agency = '^North County Transit District'
+
+[[operator]]
+id = "sounder"
+name = "Sounder"
+country = "US"
+agency = '^Sound Transit'
+
+[[operator]]
+id = "uta"
+name = "Utah Transit Authority"
+country = "US"
+agency = '^Utah Transit Authority'
+
+[[operator]]
+id = "rtd-denver"
+name = "RTD Denver"
+country = "US"
+agency = '^Regional Transportation District'
+
+[[operator]]
+id = "translink"
+name = "TransLink"
+country = "CA"
+agency = '^TransLink$'
+
+[[operator]]
+id = "dart"
+name = "DART"
+country = "US"
+agency = '^(?i)Dallas Area Rapid Transit'
+
+[[operator]]
+id = "dcta"
+name = "DCTA"
+country = "US"
+agency = '^Denton County'
+
+[[operator]]
+id = "trimet"
+name = "TriMet"
+country = "US"
+agency = '^TriMet'
+
+[[operator]]
+id = "wego"
+name = "WeGo Public Transit"
+country = "US"
+agency = '^WeGo Public Transit'

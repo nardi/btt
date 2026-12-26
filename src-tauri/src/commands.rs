@@ -3,6 +3,8 @@
 // Tauri passes `State` and other arguments by value, which the command signatures must match.
 #![allow(clippy::needless_pass_by_value)]
 
+use std::collections::BTreeMap;
+
 use btt_model::edit::NewTripPlace;
 use btt_model::{
     EuroCents, EuroRange, GeoCoordinates, LiveQuote, LiveQuoteRequest, PassScenario,
@@ -145,6 +147,23 @@ pub async fn add_place_at_coordinates(
     let outcome = state.apply_edit_from_frontend(trip_id, edit)?;
     name_provisional_places(&app, outcome.trip.id);
     Ok(outcome)
+}
+
+/// Returns euro for one unit of each currency, from the latest ECB reference rates when the app
+/// has them. A currency without a rate is left out.
+#[tauri::command]
+#[specta::specta]
+pub async fn exchange_rates(
+    state: State<'_, AppState>,
+    currencies: Vec<String>,
+) -> Result<BTreeMap<String, f64>, CommandError> {
+    let mut euro_per_unit = BTreeMap::new();
+    for currency in currencies {
+        if let Some(rate) = state.euro_per(&currency).await {
+            euro_per_unit.insert(currency, rate);
+        }
+    }
+    Ok(euro_per_unit)
 }
 
 /// Removes a trip from the devices of the user and stops planning it. Other people keep a shared

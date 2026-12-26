@@ -74,6 +74,7 @@ WITH used_station_keys AS (
     SELECT DISTINCT stops.feed_id, stops.station_key
     FROM feed_stop_times AS stop_times
     JOIN feed_stops AS stops USING (feed_id, stop_id)
+    ANTI JOIN configured_excluded_stations USING (feed_id, station_key)
 )
 SELECT stops.feed_id,
        stops.station_key,
@@ -83,7 +84,9 @@ SELECT stops.feed_id,
                 avg(stops.latitude)) AS latitude,
        coalesce(any_value(stops.longitude) FILTER (WHERE stops.stop_id = stops.station_key),
                 avg(stops.longitude)) AS longitude,
-       max(stops.station_code) AS station_code
+       max(stops.station_code) AS station_code,
+       coalesce(any_value(stops.time_zone) FILTER (WHERE stops.stop_id = stops.station_key),
+                min(stops.time_zone)) AS time_zone
 FROM feed_stops AS stops
 JOIN used_station_keys USING (feed_id, station_key)
 WHERE stops.latitude IS NOT NULL AND stops.longitude IS NOT NULL
@@ -218,7 +221,7 @@ FROM feed_stations;
 -- builder joins every connected set of stations into one bundle station. Stations of different
 -- feeds join when they lie within station_merge_radius_meters. Stations of feeds that share a
 -- key namespace join when their keys are equal, and stations join when they match the same
--- Trainline station.
+-- Trainline station. The configuration can link further stations.
 CREATE TABLE station_group_links AS
 WITH numbered_stations AS (
     SELECT numbers.feed_station_number,
@@ -259,4 +262,11 @@ UNION ALL
 SELECT first.feed_station_number, second.feed_station_number, 'Trainline station'
 FROM numbered_stations AS first
 JOIN numbered_stations AS second USING (trainline_station_id)
-WHERE first.feed_station_number < second.feed_station_number;
+WHERE first.feed_station_number < second.feed_station_number
+UNION ALL
+SELECT first.feed_station_number, second.feed_station_number, 'configured link'
+FROM configured_station_links AS links
+JOIN feed_station_numbers AS first
+  ON first.feed_id = links.first_feed_id AND first.station_key = links.first_station_key
+JOIN feed_station_numbers AS second
+  ON second.feed_id = links.second_feed_id AND second.station_key = links.second_station_key;
