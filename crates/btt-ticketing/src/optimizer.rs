@@ -41,6 +41,9 @@ const MAXIMUM_CHANGE_METERS: f64 = 1000.0;
 /// is a stay, and the booking sites sell the parts before and after it as journeys of their own.
 const MAXIMUM_CHANGE_MINUTES: u32 = 120;
 
+/// The shortest ride, in minutes, that takes a room on a North American sleeper train.
+const MINIMUM_SLEEPER_MINUTES: u32 = 360;
+
 /// The operators that sell tickets for their own trains only. A ticket never joins one of their
 /// rides with a ride of another operator.
 const OWN_TICKET_OPERATORS: &[OwnTicketOperator] = &[
@@ -245,6 +248,18 @@ fn own_ticket_operator(rides: &[RideInput]) -> Option<&'static OwnTicketOperator
             .iter()
             .any(|ride| ride.train_label.operator == operator.id)
     })
+}
+
+/// Returns the operator of a ride that takes a room on a North American sleeper train, which is
+/// a ride on a train with berths that lasts some hours and ends on a later day. Returns `None`
+/// for any other ride.
+fn sleeper_operator(ride: &RideInput) -> Option<NightOperator> {
+    let overnight = ride.arrival_date > ride.departure_date
+        && ride.arrival_time.0.saturating_sub(ride.departure_time.0) >= MINIMUM_SLEEPER_MINUTES;
+    if !ride.offers_berths || !overnight {
+        return None;
+    }
+    NightOperator::of_sleeper(&ride.train_label.operator, ride.departure_date)
 }
 
 /// Who the tickets are for and how they are chosen.
@@ -664,9 +679,19 @@ impl<'a> Problem<'a> {
     /// pass, the ticket holds a seat, so the accommodation is the extra over the seat. A night
     /// train that the offers of the shop do not cover has the fee of its rule for both. A
     /// European Sleeper ticket is sold with its bed, so the accommodation costs nothing on top.
+    /// A North American sleeper has no night rule and no pass, so its room is the extra over the
+    /// seat of the ticket.
     pub(crate) fn accommodation_price(&self, index: usize, with_pass: bool) -> Option<Price> {
-        let rule = self.night_rule(index)?;
         let ride = &self.rides[index];
+        if let Some(operator) = sleeper_operator(ride) {
+            return self.data.night_fares.accommodation_price(
+                operator,
+                &ride.train_label.category,
+                ride.distance_kilometres,
+                false,
+            );
+        }
+        let rule = self.night_rule(index)?;
         let operator = NightOperator::of(&ride.train_label.operator, &ride.train_label.category);
         if !with_pass && operator == Some(NightOperator::EuropeanSleeper) {
             return Some(included_in_ticket_price());
@@ -915,7 +940,9 @@ impl<'a> Problem<'a> {
     ) -> (btt_model::BookingLink, Option<btt_model::LiveQuoteRequest>) {
         let shop = || shop_link(ride.from_country.as_deref());
         let category = ride.train_label.category.as_str();
-        let Some(operator) = NightOperator::of(&ride.train_label.operator, category) else {
+        let Some(operator) = sleeper_operator(ride)
+            .or_else(|| NightOperator::of(&ride.train_label.operator, category))
+        else {
             return (shop(), None);
         };
         let number = &ride.train_label.number;
@@ -957,6 +984,18 @@ impl<'a> Problem<'a> {
                     return (link, None);
                 }
                 (link, Some(search), format!("ES {number}"), None)
+            }
+            // The shops of these operators have no link to one train and no live lookup.
+            NightOperator::Amtrak | NightOperator::ViaRail(_) => {
+                let link =
+                    own_ticket_operator(std::slice::from_ref(ride)).map_or_else(shop, |operator| {
+                        btt_model::BookingLink {
+                            label: format!("Open {}", operator.shop).into(),
+                            url: operator.shop_url.into(),
+                            kind: btt_model::BookingLinkKind::Search,
+                        }
+                    });
+                return (link, None);
             }
         };
         let departed = ride.departure_date < self.settings.today;

@@ -90,6 +90,7 @@ fn main() {
             Accommodation::Seat => "seat",
             Accommodation::Couchette => "couchette",
             Accommodation::Berth => "berth",
+            Accommodation::Bedroom => "bedroom",
         };
         let basis = match score.basis {
             PriceBasis::WithoutPass => "without pass",

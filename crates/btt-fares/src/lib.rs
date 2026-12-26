@@ -23,7 +23,7 @@ pub use country::country_of_time_zone;
 pub use italo::{ItaloStation, ItaloStations};
 pub use night_fares::{
     Accommodation, MeasureScore, NightEstimate, NightFares, NightOperator, NightTrainTickets,
-    PriceBasis,
+    PriceBasis, ViaRailSeason,
 };
 pub use passes::{PassCatalogue, PassKind, PassPrices, PassType, PriceAgeGroup, Validity};
 pub use price_book::{FreeTravel, PriceBook, RideFacts, TicketPriceSource};
@@ -92,6 +92,18 @@ const NIGHT_FARES_JSONL: &str = include_str!("../../../data/fares/night_fares.js
 /// The offers of European Sleeper trains, as they are compiled in.
 const EUROPEAN_SLEEPER_FARES_JSONL: &str =
     include_str!("../../../data/fares/european_sleeper_fares.jsonl");
+
+/// Published fares of Amtrak sleeper trains, as they are compiled in.
+const AMTRAK_SLEEPER_FARES_JSONL: &str =
+    include_str!("../../../data/fares/amtrak_sleeper_fares.jsonl");
+
+/// Published fares of VIA Rail sleeper trains in winter, as they are compiled in.
+const VIA_RAIL_WINTER_SLEEPER_FARES_JSONL: &str =
+    include_str!("../../../data/fares/via_rail_winter_sleeper_fares.jsonl");
+
+/// Published fares of VIA Rail sleeper trains in summer, as they are compiled in.
+const VIA_RAIL_SUMMER_SLEEPER_FARES_JSONL: &str =
+    include_str!("../../../data/fares/via_rail_summer_sleeper_fares.jsonl");
 
 /// The offers of Snälltåget night trains, as they are compiled in.
 const SNALLTAGET_FARES_JSONL: &str = include_str!("../../../data/fares/snalltaget_fares.jsonl");
@@ -216,6 +228,15 @@ impl FareData {
                 (NightOperator::Oebb, NIGHT_FARES_JSONL),
                 (NightOperator::EuropeanSleeper, EUROPEAN_SLEEPER_FARES_JSONL),
                 (NightOperator::Snalltaget, SNALLTAGET_FARES_JSONL),
+                (NightOperator::Amtrak, AMTRAK_SLEEPER_FARES_JSONL),
+                (
+                    NightOperator::ViaRail(ViaRailSeason::Winter),
+                    VIA_RAIL_WINTER_SLEEPER_FARES_JSONL,
+                ),
+                (
+                    NightOperator::ViaRail(ViaRailSeason::Summer),
+                    VIA_RAIL_SUMMER_SLEEPER_FARES_JSONL,
+                ),
             ])?,
             european_sleeper_stations: StationTable::from_csv(EUROPEAN_SLEEPER_STATIONS_CSV),
             tariffs: tariff::tariffs_from_toml(TARIFFS_TOML)?,

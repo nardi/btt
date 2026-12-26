@@ -1,6 +1,6 @@
 # Night train fares in BTT
 
-This document explains how BTT prices a night train and the seat or bed the traveller spends the night in. A night train does not price like a day train, so the general price model of `docs/price-model.md` gets it badly wrong, and we fit night trains separately. We first look at what a night train costs and how a ticket with a pass relates to one without. Then we describe where the prices come from, how we fit them, how the app uses the fit and how well it does. The ÖBB shop sells the Nightjet and the EuroNight. European Sleeper and Snälltåget have booking sites of their own, so we fit each operator to its own offers.
+This document explains how BTT prices a night train and the seat or bed the traveller spends the night in. A night train does not price like a day train, so the general price model of `docs/price-model.md` gets it badly wrong, and we fit night trains separately. We first look at what a night train costs and how a ticket with a pass relates to one without. Then we describe where the prices come from, how we fit them, how the app uses the fit and how well it does. The ÖBB shop sells the Nightjet and the EuroNight. European Sleeper and Snälltåget have booking sites of their own, so we fit each operator to its own offers. The sleepers of Amtrak and VIA Rail are fitted to published fares, as "North American sleepers" describes.
 
 ## What a night train costs
 
@@ -85,6 +85,31 @@ The prices of European Sleeper differ from those of the ÖBB shop in two ways. F
 
 The site of Snälltåget hands anyone a token, and its journey search lists the bundles of a route with their prices in krona. `tools/snalltaget-fares.js` keeps the routes that sell a berth, converts the prices at the rate of the ECB on the day and writes `data/fares/snalltaget_fares.jsonl`. A seat is the `SP` family, a berth in a shared compartment the `NTB` family, and a private compartment the `NTPC` family. The search holds no price for a pass holder. The pass measures therefore have no fit, and a pass holder gets the fee of the rule.
 
+## North American sleepers
+
+Amtrak and VIA Rail sell a bed on their overnight trains in addition to the seat. The app adds the price of the bed to a ride on a train with berths that lasts at least 6 hours and ends on a later day than it starts. The ticket of the ride still comes from the general model, as a price for a seat. A shorter ride on the same train, or one that ends on the day it starts, pays for the ticket only.
+
+No data set of offers exists for these trains, so the fit uses a few published fares, read on 26 December 2026. Each fare states the price of a seat and of a bed for one route. The extra over the seat is fitted like the extra of a European night train.
+
+| Operator | Low end of the range | High end of the range | Published fares |
+|---|---|---|---|
+| Amtrak | roomette | bedroom | 6 |
+| VIA Rail, November to April | upper berth | one place in a cabin for two | 8 |
+| VIA Rail, May to October | upper berth | one place in a cabin for two | 8 |
+
+An Amtrak room is for up to two travellers, and the price is for a traveller alone, who pays the whole room. A VIA Rail cabin is priced per person when two travellers share it, so a traveller alone pays more than the high end for a cabin of their own.
+
+The Amtrak fares are in `data/fares/amtrak_sleeper_fares.jsonl` and come from these pages:
+
+- [Trip Primer](https://tripprimer.com/en/guides/amtrak-sleeper-car-roomette-vs-bedroom), updated 17 December 2026, for Los Angeles to Seattle and back.
+- [Money Digest](https://www.moneydigest.com/2043551/cost-amtrak-overnight-roomette-might-surprise-you/), 23 December 2025, for Chicago to San Francisco. The file puts the end of the route at Emeryville, where the rail line ends.
+- [Rail Away](https://rail-away.com/2024/03/09/amtrak-lake-shore-limited/), March 2024, for Chicago to New York and to Boston.
+- [In the Great Wide](https://www.inthegreatwide.com/post/amtrak-empire-builder-train), first published in November 2022, for Chicago to Seattle.
+
+The VIA Rail fares are in `data/fares/via_rail_winter_sleeper_fares.jsonl` and `data/fares/via_rail_summer_sleeper_fares.jsonl`. They are the starting fares of winter 2026-27 and summer 2027 on the [fare page of The Canadian](https://www.viarail.ca/en/explore-our-destinations/trains/rockies-and-pacific/toronto-vancouver-canadian/compare-fares-by-class), without sales tax. The fare from Montréal to Halifax on The Ocean comes from [Canadian Train Vacations](https://canadiantrainvacations.com/via-rail/cost), updated 14 October 2026. That page states a winter fare only, so both seasons use it.
+
+How far off is the estimate? A cross-validation over the routes gives a median error factor of 1.2 for an Amtrak roomette and 1.7 for a bedroom, with only 4 fares scored. For VIA Rail the factor is between 1.1 and 1.3. A price that ignores the distance does about as well, so the distance adds little.
+
 ## Live accommodation prices
 
 The fit is only an estimate, and the shop knows the real price. The Tickets screen therefore asks the ÖBB shop for the accommodation of each night ride that the shop sells, in the same way as it asks for the price of a ticket. The fit stands in until the answer arrives, and the answer then replaces it.
@@ -150,7 +175,9 @@ On the seats of European Sleeper the general price model is off by a median fact
 
 - **Demand.** A night train sells its cheapest seats first, so the prices of one route differ from day to day. The data hold the prices of one day of collection for three days of departure. Seats cost the same median 34.90 euro at every horizon. Couchettes cost 94.90 euro for a departure 10 days ahead and 78 euro for one 24 or 45 days ahead, with 46 to 55 trains per horizon. The fit uses no feature of the date, because the days ahead and the weekday added little in a test by cross-validation.
 - **Trains without seats.** Some night trains do not sell seats, such as the Nightjet from Amsterdam to Zürich. The estimate of their ticket still follows the seats of the other trains.
-- **Three sources.** The model covers the trains of the ÖBB shop, of European Sleeper and of Snälltåget. Other night trains, such as the Intercités de nuit, the Trenitalia night trains and the Caledonian Sleeper, use the general model and the fee of their rule. The distance from the straight line is an approximation, and it is off by a tenth for routes with a long detour.
+- **Few sleeper fares.** The Amtrak and VIA Rail fits rest on a few published fares, mostly of guides and not of the booking sites. Sleeper prices follow demand. The [lowest Amtrak fares](https://www.amtraktrains.com/threads/fare-buckets-discussion-2025-2026.88376/) are far below the range, such as a roomette for 130 dollars on top of the seat on the City of New Orleans. The app has no live price and no link to one train for these operators.
+- **A bed for every night.** The plan assumes that the traveller takes a bed on each overnight ride. It does not offer the cheaper choice of a night in a seat.
+- **Sources.** The model covers the trains of the ÖBB shop, of European Sleeper, of Snälltåget, of Amtrak and of VIA Rail. Other night trains, such as the Intercités de nuit, the Trenitalia night trains and the Caledonian Sleeper, use the general model and the fee of their rule. The distance from the straight line is an approximation, and it is off by a tenth for routes with a long detour.
 - **The day.** The prices of European Sleeper and Snälltåget follow the days ahead and the season, and the fits ignore both. `tools/night-fares-day-features.js` tests what the days ahead, the weekday and the weeks around Christmas would add, by cross-validation. For European Sleeper the mean error of the log price falls from 0.272 to 0.197 for the couchette and from 0.288 to 0.251 for the seat. For Snälltåget it does not fall. All offers come from one day of collection, so the test cannot tell the days ahead apart from the date of the departure. The live price replaces the estimate when it arrives.
 - **One traveller.** The prices are for one adult. A compartment shared by several travellers is priced per person, and the model takes the cheapest.
 - **Second class.** A first class ticket gets the same estimate.

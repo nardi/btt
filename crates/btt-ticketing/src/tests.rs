@@ -1135,3 +1135,45 @@ fn a_commuter_ride_gets_the_published_fare_of_its_railway() {
         assert_eq!(ticket.price.original.as_ref().unwrap().hundredths, 1225);
     }
 }
+
+/// Returns a ride with berths on a North American train that lasts `minutes`.
+fn sleeper_ride(operator: &str, minutes: u32) -> RideInput {
+    let mut ride = ride(0, ("US", "US"), "Empire Builder", 2000.0, true);
+    ride.train_label.operator = operator.into();
+    ride.arrival_time = UnixTimeMinutes(ride.departure_time.0 + minutes);
+    ride
+}
+
+#[test]
+fn an_overnight_amtrak_ride_adds_the_price_of_a_room() {
+    let plan = plan(vec![sleeper_ride("amtrak", 1200)], None);
+    let room = plan.strategies[0]
+        .items
+        .iter()
+        .find(|item| item.product == TicketProduct::NightAccommodation)
+        .expect("an overnight sleeper has a room to pay");
+    assert_eq!(room.price.source.name, "Published Amtrak sleeper fares");
+    // A roomette costs some hundreds of euro on top of the seat, and a bedroom about twice that.
+    assert!(
+        (25_000..70_000).contains(&room.price.low.0),
+        "{:?}",
+        room.price.low
+    );
+    assert!(room.price.high.0 > room.price.low.0 * 3 / 2);
+    assert_eq!(
+        room.booking_link.as_ref().unwrap().url,
+        "https://www.amtrak.com/home.html"
+    );
+    assert!(room.live_quote_request.is_none());
+}
+
+#[test]
+fn a_short_ride_on_a_sleeper_train_takes_no_room() {
+    let plan = plan(vec![sleeper_ride("amtrak", 300)], None);
+    assert!(
+        plan.strategies[0]
+            .items
+            .iter()
+            .all(|item| item.product != TicketProduct::NightAccommodation)
+    );
+}
