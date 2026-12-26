@@ -62,6 +62,8 @@ fn general_model_error(text: &str) -> Option<f64> {
             from_station: "",
             to_station: "",
             from_region: "",
+            from_coordinates: None,
+            to_coordinates: None,
         };
         let estimate = model.estimate(&[ride])?;
         errors.push((seat.ln() - estimate.median.ln()).abs());

@@ -274,6 +274,8 @@ impl Brute<'_> {
                 from_station: "",
                 to_station: "",
                 from_region: "",
+                from_coordinates: None,
+                to_coordinates: None,
             })
             .collect();
         u64::from(self.book.price_run(&facts).middle().0)
@@ -858,6 +860,8 @@ fn a_night_ride_costs_the_accommodation_on_a_pass_and_the_extra_over_the_seat_wi
         from_station: "",
         to_station: "",
         from_region: "",
+        from_coordinates: None,
+        to_coordinates: None,
     }]);
     assert_eq!(ticket.source.name, "ÖBB night train offers");
     assert!(ticket.high.0 < 20_000, "{ticket:?}");
@@ -1099,4 +1103,35 @@ fn a_journey_with_no_known_operator_gets_no_price() {
     let data = fare_data();
     let book = PriceBook::from_data(data);
     assert!(crate::journey_price(&journey, &stations, data, &book).is_none());
+}
+
+#[test]
+fn a_commuter_ride_gets_the_published_fare_of_its_railway() {
+    let station =
+        |latitude, longitude| btt_model::GeoCoordinates::from_degrees(latitude, longitude).unwrap();
+    let south_station = station(42.352_271, -71.055_242);
+    let providence = station(41.829_300, -71.413_300);
+    let commuter = |from, to, departure_minutes| {
+        let mut ride = ride(0, ("US", "US"), "Commuter Rail", 70.0, false);
+        ride.train_label.operator = "mbta".into();
+        ride.from_coordinates = from;
+        ride.to_coordinates = to;
+        ride.departure_time = UnixTimeMinutes(departure_minutes);
+        ride.arrival_time = UnixTimeMinutes(departure_minutes + 70);
+        ride
+    };
+    let plan = plan(
+        vec![
+            commuter(south_station, providence, 480),
+            commuter(providence, south_station, 560),
+        ],
+        None,
+    );
+    let tickets = &plan.strategies[0].items;
+    // This railway sells a ticket for each train, so the two connected rides have two.
+    assert_eq!(tickets.len(), 2);
+    for ticket in tickets {
+        assert_eq!(ticket.price.source.name, "MBTA fares");
+        assert_eq!(ticket.price.original.as_ref().unwrap().hundredths, 1225);
+    }
 }

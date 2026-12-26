@@ -451,6 +451,8 @@ impl<'a> Problem<'a> {
                                 from_station: &ride.from_name,
                                 to_station: &ride.to_name,
                                 from_region: &ride.from_region,
+                                from_coordinates: Some(ride.from_coordinates),
+                                to_coordinates: Some(ride.to_coordinates),
                             })
                             .collect();
                         scaled(&book.price_run(&facts), settings.single_ticket_percent)
@@ -552,7 +554,8 @@ impl<'a> Problem<'a> {
     /// of an operator that sells only its own trains shares the run with another operator, or
     /// when the rides do not form one journey: each ride has to leave from where the one before
     /// it arrived, within the time of a change. A day with a walk between two stations or a
-    /// stay of hours takes a ticket for each part, as the booking sites sell them.
+    /// stay of hours takes a ticket for each part, as the booking sites sell them. Some
+    /// commuter railways sell a ticket for each train only.
     fn sold_together(&self, first: usize, last: usize) -> bool {
         let rides = &self.rides[first..=last];
         let connected = rides.windows(2).all(|pair| {
@@ -571,6 +574,9 @@ impl<'a> Problem<'a> {
             return false;
         }
         let operator = &rides[0].train_label.operator;
+        if first < last && self.data.commuter_fares.requires_ticket_per_train(operator) {
+            return false;
+        }
         let own_tickets_only = |operator: &str| {
             OWN_TICKET_OPERATORS
                 .iter()
