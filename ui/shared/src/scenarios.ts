@@ -3,7 +3,7 @@
 
 import type { LegPlan, PassScenario, PassScenarioLeg, TripPlaceId } from "./bindings";
 import { formatDate, formatDuration } from "./format";
-import { formatEuro } from "./tickets";
+import { formatAmount, formatEstimatedAmount } from "./tickets";
 
 /** The pass scenarios of a trip and the one the traveller looks at. */
 export interface PassScenarioState {
@@ -84,6 +84,6 @@ export function scenarioTitle(scenario: PassScenario): string {
 
 /** Describes what a scenario costs in money and in minutes of train travel. */
 export function scenarioSummary(scenario: PassScenario): string {
-  const pass = scenario.pass === null ? "" : `, the pass ${formatEuro(scenario.pass.price)} of it`;
-  return `about ${formatEuro(scenario.price)}${pass}, counts ${formatDuration(scenario.minutes)}`;
+  const pass = scenario.pass === null ? "" : `, the pass ${formatAmount(scenario.pass.price)} of it`;
+  return `about ${formatEstimatedAmount(scenario.price)}${pass}, counts ${formatDuration(scenario.minutes)}`;
 }

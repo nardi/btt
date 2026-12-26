@@ -68,6 +68,11 @@ export const commands = {
 	 */
 	deleteTrip: (tripId: TripId) => typedError<null, CommandError>(__TAURI_INVOKE("delete_trip", { tripId })),
 	/**
+	 *  Returns euro for one unit of each currency, from the latest ECB reference rates when the app
+	 *  has them. A currency without a rate is left out.
+	 */
+	exchangeRates: (currencies: string[]) => typedError<{ [key in string]: number | null }, CommandError>(__TAURI_INVOKE("exchange_rates", { currencies })),
+	/**
 	 *  Searches cities and stations by name in the timetable and the dictionary of cities, without
 	 *  a network connection.
 	 */

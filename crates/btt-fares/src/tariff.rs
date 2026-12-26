@@ -284,6 +284,12 @@ pub struct ExchangeRates {
     pub usd_to_eur: f64,
     /// Euro for one Canadian dollar.
     pub cad_to_eur: f64,
+    /// Euro for one pound sterling.
+    pub gbp_to_eur: f64,
+    /// Euro for one Norwegian krone.
+    pub nok_to_eur: f64,
+    /// Euro for one Czech koruna.
+    pub czk_to_eur: f64,
 }
 
 impl ExchangeRates {
@@ -299,6 +305,9 @@ impl ExchangeRates {
             "HUF" => Some(self.huf_to_eur),
             "USD" => Some(self.usd_to_eur),
             "CAD" => Some(self.cad_to_eur),
+            "GBP" => Some(self.gbp_to_eur),
+            "NOK" => Some(self.nok_to_eur),
+            "CZK" => Some(self.czk_to_eur),
             _ => None,
         }
     }

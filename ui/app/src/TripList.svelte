@@ -6,6 +6,7 @@
   import { formatDate } from "@btt/shared/format";
   import Icon from "@btt/shared/components/Icon.svelte";
   import TripRouteMap from "@btt/shared/components/TripRouteMap.svelte";
+  import CurrencySelect from "@btt/shared/components/CurrencySelect.svelte";
   import ThemeSwitch from "@btt/shared/components/ThemeSwitch.svelte";
   import Logo from "@btt/shared/components/Logo.svelte";
 
@@ -119,6 +120,7 @@
         </button>
       {/if}
       <button type="button" onclick={onAbout}>About</button>
+      <CurrencySelect />
       <ThemeSwitch />
     </div>
   </div>

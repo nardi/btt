@@ -2,6 +2,7 @@
   // Trip-wide planning preferences.
   import type { TripEdit, TripPreferences } from "../bindings";
   import Icon from "./Icon.svelte";
+  import { formatAmount } from "../tickets";
   import TimeWindowField from "./TimeWindowField.svelte";
 
   let {
@@ -45,13 +46,16 @@
     return input.value === "" ? null : input.valueAsNumber;
   }
 
-  /** The presets the weight control offers, with the weight each stores. */
-  const PRICE_WEIGHTS: { label: string; weight: number }[] = [
+  /**
+   * The presets the weight control offers, with the weight each stores. A weight is per euro, so
+   * each label names the amount of the main currency that equals one euro.
+   */
+  const priceWeights: { label: string; weight: number }[] = $derived([
     { label: "Time first", weight: 0 },
-    { label: "Balanced, 1 min per €", weight: 100 },
-    { label: "Frugal, 3 min per €", weight: 300 },
-    { label: "Cheapest, 8 min per €", weight: 800 },
-  ];
+    { label: `Balanced, 1 min per ${formatAmount(100)}`, weight: 100 },
+    { label: `Frugal, 3 min per ${formatAmount(100)}`, weight: 300 },
+    { label: `Cheapest, 8 min per ${formatAmount(100)}`, weight: 800 },
+  ]);
 </script>
 
 <section class="card">
@@ -105,7 +109,7 @@
         {disabled}
         onchange={(event) => update({ price_weight: Number(event.currentTarget.value) })}
       >
-        {#each PRICE_WEIGHTS as preset (preset.weight)}
+        {#each priceWeights as preset (preset.weight)}
           <option value={preset.weight}>{preset.label}</option>
         {/each}
       </select>
