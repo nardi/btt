@@ -132,21 +132,14 @@ pattern = '^(?<number>\d+)$'
 # Route short names are station code pairs, and every agency is named Eurostar.
 category_field = "agency_name"
 
-# Swiss timetables run from December to December, so the window needs two feeds around the
-# change of timetable.
-[[feed]]
-mirror_name = "ch_opentransportdataswiss26"
-[feed.train_label]
-field = "trip_short_name"
-pattern = '^(?<number>\d+)$'
-# Route descriptions hold the product, such as "IC", "IR" or "S".
-category_field = "route_desc"
-
+# Swiss timetables run from December to December, and each timetable year has its own feed.
+# Around the change of timetable, the window can need the feeds of both years.
 [[feed]]
 mirror_name = "ch_opentransportdataswiss27"
 [feed.train_label]
 field = "trip_short_name"
 pattern = '^(?<number>\d+)$'
+# Route descriptions hold the product, such as "IC", "IR" or "S".
 category_field = "route_desc"
 
 [[feed]]
