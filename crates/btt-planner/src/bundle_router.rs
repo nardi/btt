@@ -823,6 +823,10 @@ impl<P: JourneyPricer> TimetableBundleRouter<P> {
 
     /// Searches a leg like `search_leg_in_mode`, leaving the departure place within a given
     /// window instead of the leg's own.
+    ///
+    /// The search drops journeys that ride away from the departure stations and come back to
+    /// them. If no other journey is left, it moves the end of the window to the first time at
+    /// which the traveller can leave the departure place to board there instead.
     fn search_leg_in_window(
         &self,
         input: &LegPlanningInput,
@@ -830,7 +834,7 @@ impl<P: JourneyPricer> TimetableBundleRouter<P> {
         options: SearchOptions,
         should_stop: &(impl Fn() -> bool + Sync),
     ) -> Result<LegSearch, NoJourneyReason> {
-        let searched_window = departure_window.clone();
+        let mut searched_window = departure_window.clone();
         let bundle_end = u32::from(self.bundle.validity_days()) * MINUTES_PER_DAY;
         if departure_window.start.0 >= bundle_end {
             return Err(NoJourneyReason::TravelDateOutsideTimetable);
@@ -874,20 +878,38 @@ impl<P: JourneyPricer> TimetableBundleRouter<P> {
             maximum_duration_minutes: options.maximum_minutes,
             initial_cost_limit: options.maximum_cost.unwrap_or(i32::MAX),
         };
-        let found = self.search_in_parallel(
-            &departure_candidates,
-            &arrival_candidates,
-            departure_window,
-            input,
-            &model,
-            should_stop,
-        );
-        let mut journeys = Vec::with_capacity(found.journeys.len());
-        let mut days = Vec::with_capacity(found.journeys.len());
-        for costed in found.journeys {
-            journeys.push(costed.journey);
-            days.push(costed.days);
-        }
+        let (journeys, days) = loop {
+            let found = self.search_in_parallel(
+                &departure_candidates,
+                &arrival_candidates,
+                searched_window.clone(),
+                input,
+                &model,
+                should_stop,
+            );
+            let mut journeys = Vec::with_capacity(found.journeys.len());
+            let mut days = Vec::with_capacity(found.journeys.len());
+            let mut first_direct_departure = None::<u32>;
+            for costed in found.journeys {
+                if let Some(departure) =
+                    self.direct_departure(&costed.journey, &departure_candidates)
+                {
+                    first_direct_departure = Some(
+                        first_direct_departure.map_or(departure, |first| first.min(departure)),
+                    );
+                } else {
+                    journeys.push(costed.journey);
+                    days.push(costed.days);
+                }
+            }
+            // The window only grows, so the loop ends at the latest when it covers the bundle.
+            match first_direct_departure {
+                Some(departure) if journeys.is_empty() && departure >= searched_window.end.0 => {
+                    searched_window.end = MinutesSinceBundleStart(departure + 1);
+                }
+                _ => break (journeys, days),
+            }
+        };
         Ok(LegSearch {
             departure_candidates,
             arrival_candidates,
@@ -896,6 +918,41 @@ impl<P: JourneyPricer> TimetableBundleRouter<P> {
             night,
             departure_window: searched_window,
         })
+    }
+
+    /// Returns `None` for a journey that does not come back to the departure stations. For one
+    /// that does, returns the time to leave the departure place to board there instead.
+    ///
+    /// A journey comes back when a train that the traveller boards elsewhere later calls at a
+    /// departure station where it takes on passengers.
+    fn direct_departure(
+        &self,
+        journey: &RaptorJourney,
+        departure_candidates: &[CandidateStation],
+    ) -> Option<u32> {
+        let candidate_at = |station| {
+            departure_candidates
+                .iter()
+                .find(|candidate| candidate.station == station)
+        };
+        journey
+            .rides
+            .iter()
+            .skip(1)
+            .filter(|ride| candidate_at(ride.boarding_station).is_none())
+            .find_map(|ride| {
+                let route = self.bundle.route(ride.raptor_route);
+                let trip_offset = ride.trip.0 - route.first_trip_index;
+                (ride.boarding_position + 1..=ride.alighting_position).find_map(|position| {
+                    let pattern_stop = self.bundle.pattern_stop(&route, position);
+                    let candidate = candidate_at(pattern_stop.station())
+                        .filter(|_| pattern_stop.boarding_allowed())?;
+                    let event = self.bundle.stop_event(&route, trip_offset, position);
+                    let departure = u32::from(ride.service_day) * MINUTES_PER_DAY
+                        + u32::from(event.departure.0);
+                    departure.checked_sub(u32::from(candidate.time_to_place_minutes))
+                })
+            })
     }
 
     /// Orders the journeys of a search by cost, lowest first and the earlier arrival on a tie.
@@ -2298,6 +2355,83 @@ mod tests {
             ends[0].last_departure_date,
             NaiveDate::from_ymd_opt(2026, 10, 2).unwrap()
         );
+    }
+
+    /// A bundle where the only westbound train calls at the departure station after midnight.
+    /// An eastbound train in the afternoon reaches a station where the westbound train calls
+    /// before that. With `slow_train`, a direct train to the destination also leaves at 08:00.
+    fn bundle_with_train_after_midnight(slow_train: bool) -> LoadedTimetableBundle {
+        let mut builder =
+            BundleBuilder::new(NaiveDate::from_ymd_opt(2026, 10, 1).unwrap(), 3, 1).unwrap();
+        for (name, longitude) in [("West", 7.0), ("Start", 8.0), ("East", 9.0)] {
+            builder
+                .add_station(StationInput {
+                    name: name.into(),
+                    coordinates: GeoCoordinates::from_degrees(50.0, longitude).unwrap(),
+                    time_zone: "Europe/Berlin".into(),
+                    trainline_station_id: None,
+                })
+                .unwrap();
+        }
+        let mut day = ServiceDayBitset::default();
+        day.insert(0);
+        let mut add_train = |number: &str, stops: &[(u32, u16)]| {
+            let stop = |(station, time): &(u32, u16)| TripStopInput {
+                station: BundleStationIndex(*station),
+                arrival: *time,
+                departure: *time,
+                boarding_allowed: true,
+                alighting_allowed: true,
+            };
+            builder.add_trip(TripInput {
+                stops: stops.iter().map(stop).collect(),
+                service_days: day,
+                train_label: TrainLabelInput {
+                    category: "IC".into(),
+                    number: number.into(),
+                    agency: "DB Fernverkehr AG".into(),
+                    offers_berths: false,
+                },
+            });
+        };
+        add_train("East", &[(1, 760), (2, 815)]);
+        add_train("West", &[(2, 1410), (1, 1480), (0, 2100)]);
+        if slow_train {
+            add_train("Slow", &[(1, 480), (0, 2400)]);
+        }
+        LoadedTimetableBundle::from_bundle(&builder.build().unwrap()).unwrap()
+    }
+
+    /// Returns the found plan from the middle station of a bundle to the western one.
+    fn planned_westbound_leg(bundle: LoadedTimetableBundle) -> Box<btt_model::LegPlan> {
+        let router =
+            TimetableBundleRouter::from_loaded(bundle, Arc::new(TimeZoneFinder::new()), NoPrice);
+        let mut input = leg_input(PriceWeight::TIME_FIRST);
+        input.departure.coordinates = GeoCoordinates::from_degrees(50.0, 8.0).unwrap();
+        input.arrival.coordinates = GeoCoordinates::from_degrees(50.0, 7.0).unwrap();
+        let LegPlanningResult::Found(plan) = router.plan_leg(&input, || false) else {
+            panic!("the leg has a journey");
+        };
+        plan
+    }
+
+    #[test]
+    fn a_late_train_is_boarded_at_the_departure_station_instead_of_further_away() {
+        let plan = planned_westbound_leg(bundle_with_train_after_midnight(false));
+        let journey = &plan.chosen_journey;
+        assert_eq!(journey.first_ride.train_label.number, "West");
+        assert!(journey.later_rides.is_empty());
+        // The searched window ends just after the departure, which is past its own end.
+        let window = plan.departure_window.unwrap();
+        assert!(journey.first_ride.departure_time.0 < window.end.0);
+        assert!(window.end.0 - journey.first_ride.departure_time.0 <= 60);
+    }
+
+    #[test]
+    fn a_journey_that_comes_back_to_the_departure_station_is_left_out() {
+        let plan = planned_westbound_leg(bundle_with_train_after_midnight(true));
+        assert_eq!(plan.chosen_journey.first_ride.train_label.number, "Slow");
+        assert!(plan.alternative_journeys.is_empty());
     }
 
     #[test]

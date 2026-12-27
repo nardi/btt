@@ -78,6 +78,8 @@ Which costs does a label carry? The added cost is every term of the table except
 
 The planner runs the search as a range query over the departure window, the variant known as rRAPTOR. It starts from the latest departure and works back, reusing the labels of later departures. The result is the set of journeys that no other journey beats on all four of a later departure, an earlier arrival, fewer trains and a lower cost. For a typical leg that is between 10 and 50 journeys. The planner splits the window into parts that run on separate threads and merges their results into one set.
 
+The window can cut off a train that the traveller could board at the departure place, such as a night train that calls shortly after midnight. The search can then find a journey that rides away early enough and boards that train at another station, after which the train calls at the departure place again. The planner drops such journeys. If no other journey is left, it moves the end of the window to the first moment at which the traveller can board the train at the departure place.
+
 Three techniques keep this fast.
 
 - **Lower bounds.** A backward search from the arrival stations, over the fastest times between stations, gives a lower bound on the arrival for every station. With a lower bound on the cost still to come, the search drops a label when a journey already found arrives no later and costs no more than the label could at best. On a night leg the cost bound subtracts the sleep that is still possible. It caps that sleep by the berth trains the station can still reach, found in four tiers by how much of the night a train covers. That prunes labels that could not sleep anyway, but it stays weak where a full night train is within reach.
