@@ -305,7 +305,7 @@ The web app learns only from the priors and the seed observations. For the same 
 
 ## The seed
 
-A new install has no live prices of its own. The seed gives the model observations for the countries the app has live prices for, before the traveller has looked anything up. The seed run is a mode of the app. With `BTT_PRICE_SEED_OUT` set to a file, the app picks rides across the timetable bundle, prices each through the same live lookups as the Tickets screen, writes every price as a line of JSON and exits. `BTT_PRICE_SEED_RIDES` sets the number of rides per operator, `BTT_PRICE_SEED_OPERATORS` the operators, `BTT_PRICE_SEED_DAYS` the days ahead of the departures and `BTT_PRICE_SEED_RANDOM` the seed of the random choice. `BTT_PRICE_SEED_DESIGN` sets how the run picks the rides.
+A new install has no live prices of its own. The seed gives the model observations for the countries the app has live prices for, before the traveller has looked anything up. It also gives a few published fares of Amtrak, which has no live prices in the app. The seed run is a mode of the app. With `BTT_PRICE_SEED_OUT` set to a file, the app picks rides across the timetable bundle, prices each through the same live lookups as the Tickets screen, writes every price as a line of JSON and exits. `BTT_PRICE_SEED_RIDES` sets the number of rides per operator, `BTT_PRICE_SEED_OPERATORS` the operators, `BTT_PRICE_SEED_DAYS` the days ahead of the departures and `BTT_PRICE_SEED_RANDOM` the seed of the random choice. `BTT_PRICE_SEED_DESIGN` sets how the run picks the rides.
 
 | Design | Rides |
 |---|---|
@@ -319,7 +319,17 @@ A new install has no live prices of its own. The seed gives the model observatio
 
 The rides are single trains of the operators that a booking site with live prices sells. Each ride departs 3, 10, 21 or 40 days after the run, unless set otherwise. The random generator has a fixed seed by default, so the same bundle gives the same rides and another seed gives other rides. The operators take turns, because a site that fails once refuses requests for fifteen minutes. A ride whose site is paused waits for it and is tried up to three times, and meanwhile the other operators go on. The run leaves the app database alone, so the seed and the traveller's own prices stay apart. It runs by hand, outside the build of the timetable, because live prices change between runs and the build has to be reproducible. After a change of tariffs it is enough to run it again.
 
-The seed in the repository holds 1545 prices of 32 operators. Nearly all of the first 1198 were looked up on 8 October 2026, in runs over all operators and in runs for the Netherlands, Switzerland, Poland and the operators with mostly fixed fares. The next 176 were looked up on 28 November 2026, for regional trains of MÁV, DB Regio, Trenitalia, Renfe and SNCF. The last 171 are NS prices that were looked up on 23 December 2026. The Dutch and Polish prices also contain the two track lengths of the ride, if the timetable has them. Austria and Italo have almost nothing, because their booking sites failed during the runs.
+The seed in the repository holds 1552 prices of 33 operators. Nearly all of the first 1198 were looked up on 8 October 2026, in runs over all operators and in runs for the Netherlands, Switzerland, Poland and the operators with mostly fixed fares. The next 176 were looked up on 28 November 2026, for regional trains of MÁV, DB Regio, Trenitalia, Renfe and SNCF. Another 171 are NS prices that were looked up on 23 December 2026. The Dutch and Polish prices also contain the two track lengths of the ride, if the timetable has them. Austria and Italo have almost nothing, because their booking sites failed during the runs.
+
+The other 7 are Amtrak fares that other websites published, and the `source` field of each one names the page. The terms of the Amtrak website forbid the retrieval of data from it, so the app has no live lookup for Amtrak and the seed run does not price its trains. The Acela has no coach class, so its fares are for business class.
+
+| Page | Fares | Kind of fare | Departure time |
+|---|---|---|---|
+| seat61.com | 4 | Lowest published fare | Placeholder |
+| ourbus.com | 2 | One comparison of two trains | Placeholder |
+| bookishwayfarer.com | 1 | Fare that a traveller paid | Known |
+
+A placeholder departure time is 12:00 on the day of the lookup. The fare on most days is above the lowest published fare of a route, so the 4 rows from seat61.com lower the estimates of Amtrak trains. The fares all cover New York to Boston or Washington, and estimates of other Amtrak routes rest mostly on the priors and on European prices.
 
 `cargo run -p btt-fares --example price_seed_report` checks a seed file. It holds out every fifth observation, learns from the rest and reports the median error of the prediction and the share of held-out prices inside the range. It reports these per country and per kind, next to the same numbers for the model at its prior.
 
@@ -333,7 +343,7 @@ The example has a few modes. The mode `variants` compares the shipped priors wit
 
 Why does the objective include the folds by operator? A tuning on the folds by route alone lets the spreads grow wide and drops the kind terms. On the first 1198 prices of the seed, that lowers the error on unseen routes, but it raises the error on unseen operators from 0.344 to 0.399, with ranges that hold all their prices. The model then fits the operators it knows at the cost of the ones it does not. For the same reason the kind terms stay in, although the tuning drops them. Without them, a high-speed train in a country without prices is off by 0.553 instead of 0.470.
 
-The table below compares the shipped priors with a reference model on the 1545 prices of the seed. The reference has the same length tariffs and the same regional levels, but hand-set spreads. It leaves out the global and the country base fare, the curve and the category of the country, the knots and the years of an operator, and the border base fare and offset of the operator. It has a fixed border surcharge instead, and the noise of a kind of train in one country only. The error is the mean absolute error of the log price, and the range is the share of prices inside it.
+The table below compares the shipped priors with a reference model on the 1545 live prices of the seed. The reference has the same length tariffs and the same regional levels, but hand-set spreads. It leaves out the global and the country base fare, the curve and the category of the country, the knots and the years of an operator, and the border base fare and offset of the operator. It has a fixed border surcharge instead, and the noise of a kind of train in one country only. The error is the mean absolute error of the log price, and the range is the share of prices inside it.
 
 | Folds | Median error, reference | Median error, shipped | Error, reference | Error, shipped | Range, reference | Range, shipped |
 |---|---|---|---|---|---|---|
@@ -557,7 +567,7 @@ The value of `common_share` is a guess and no fit. The model also treats the res
 
 ### Prior levels
 
-Outside the countries with a published tariff, the country levels in the prior are rough. The seed covers only the countries that a booking site with live prices sells. Belgium, Slovakia and the Baltic states therefore stay at their prior until a lookup or a published tariff covers them. Canada and the United States stay at it too. Their levels and slopes are rough guesses, which no fare data support yet. These guesses price Amtrak, VIA Rail, Brightline and the commuter railways without published fares.
+Outside the countries with a published tariff, the country levels in the prior are rough. The seed covers only the countries that a booking site with live prices sells. Belgium, Slovakia and the Baltic states therefore stay at their prior until a lookup or a published tariff covers them. The levels and slopes of Canada and the United States are rough guesses too. In the United States, only the 7 published Amtrak fares of "The seed" correct them, and Canada has no fare data. These guesses price VIA Rail, Brightline, most Amtrak routes and the commuter railways without published fares.
 
 ## References
 
