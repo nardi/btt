@@ -17,7 +17,7 @@ describe("tripLastDate", () => {
   it("is the planned arrival day when the last leg takes longer", () => {
     const trip = amsterdamViennaRome();
     const rome = tripPlaces(trip.itinerary)[2]!.id;
-    expect(tripLastDate(trip, new Map([[rome, "2026-10-06"]]))).toBe("2026-10-06");
+    expect(tripLastDate(trip, new Map([[rome, { date: "2026-10-06", day: "2026-10-06" }]]))).toBe("2026-10-06");
   });
 
   it("is the start date of a trip without legs", () => {

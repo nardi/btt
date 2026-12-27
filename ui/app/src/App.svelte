@@ -27,7 +27,7 @@
   import { operatorGaps, tripLastDate } from "@btt/shared/timetable-coverage";
   import { arrivalPlaceOfTicket, journeyOfSimilarTrip } from "@btt/shared/similar-trip";
   import { liveQuoteKey, similarTripOf } from "@btt/shared/tickets";
-  import { legViewState, plannedArrivalDates, type TripSource } from "@btt/shared/trip-source";
+  import { legViewState, plannedArrivals, type TripSource } from "@btt/shared/trip-source";
   import { appFeatures } from "@btt/shared/app-features";
   import { CURRENCY_CODES, updateExchangeRates } from "@btt/shared/currency.svelte";
   import { suggestedDeviceName } from "@btt/shared/device-name";
@@ -106,7 +106,7 @@
   /** The day the open trip reaches its destination, by the plan where there is one. */
   const tripEnd = $derived.by(() => {
     const source = openSource;
-    return source === null ? null : tripLastDate(source.trip, plannedArrivalDates(source));
+    return source === null ? null : tripLastDate(source.trip, plannedArrivals(source));
   });
   /** The operators with no trains on the last day of the open trip. */
   const gaps = $derived(tripEnd === null ? [] : operatorGaps(operatorEnds, tripEnd));

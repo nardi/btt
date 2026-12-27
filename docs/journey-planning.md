@@ -64,6 +64,8 @@ With a price weight the problem has two objectives, the cost in time $c^\top x$ 
 
 So far we looked at one leg. Legs that meet at a place with nights are independent, because the traveller sleeps between them, so each is a problem of its own. Legs joined by same-day stops form a chain. A chain is one shortest path problem over the layers of its legs, connected by the stay edges. The problem of the whole trip is the sum of these independent problems.
 
+The independence does not extend to the dates. The nights and night trains of the itinerary give each leg a date, but a journey can arrive later than that, for example on a train that takes two days. The legs after it then move by the same number of days, so the traveller keeps their nights at each place. An arrival before 04:00 counts as the day before. The planner plans the chains at the same time on the expected dates, delivers them in travel order and plans a chain again when its date turns out different.
+
 ## Algorithmic structure
 
 The planner does not solve the problem above in one go. Per leg, a search finds the journeys that no other journey beats on departure, arrival, number of trains and cost. A ranking then picks among them, with the costs of the rest of the chain added in. This is the a posteriori approach of multi-objective optimization. We first compute the set of solutions that no other solution beats on a few criteria, and then we pick among them with a weighted sum.

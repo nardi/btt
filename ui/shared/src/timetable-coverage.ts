@@ -1,7 +1,7 @@
 // Tells which operators have no trains on the days of a trip.
 
 import type { OperatorEndDate, Trip, TripPlaceId } from "./bindings";
-import { itineraryRows } from "./itinerary";
+import { itineraryRows, type PlannedArrival } from "./itinerary";
 
 /** An operator whose trains end before the last day of a trip. */
 export interface OperatorGap {
@@ -14,14 +14,14 @@ export interface OperatorGap {
 
 /**
  * Returns the day the trip arrives at its destination, or the start date when the trip has no
- * legs. A planned arrival date replaces the calendar's, because a journey can take more days
+ * legs. A planned arrival replaces the calendar's date, because a journey can take more days
  * than the leg's travel mode assumes, and it can need trains on all of them.
  */
 export function tripLastDate(
   trip: Trip,
-  plannedArrivalDates: ReadonlyMap<TripPlaceId, string> = new Map(),
+  plannedArrivals: ReadonlyMap<TripPlaceId, PlannedArrival> = new Map(),
 ): string {
-  const destination = itineraryRows(trip, plannedArrivalDates).places.at(-1);
+  const destination = itineraryRows(trip, plannedArrivals).places.at(-1);
   return destination?.arrivalDate ?? trip.start_date;
 }
 

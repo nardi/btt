@@ -42,8 +42,26 @@ describe("itineraryRows", () => {
   it("shows the arrival date of a plan that takes longer than the calendar assumes", () => {
     const trip = amsterdamViennaRome();
     const rome = tripPlaces(trip.itinerary)[2]!.id;
-    const rows = itineraryRows(trip, new Map([[rome, "2026-10-05"]]));
+    const arrival = { date: "2026-10-05", day: "2026-10-05" };
+    const rows = itineraryRows(trip, new Map([[rome, arrival]]));
     expect(rows.places[2]!.arrivalDate).toBe("2026-10-05");
+    expect(rows.legs.map((leg) => leg.departureDate)).toEqual(["2026-10-01", "2026-10-03"]);
+  });
+
+  it("moves the later legs after a late arrival", () => {
+    const trip = amsterdamViennaRome();
+    const vienna = tripPlaces(trip.itinerary)[1]!.id;
+    const arrival = { date: "2026-10-02", day: "2026-10-02" };
+    const rows = itineraryRows(trip, new Map([[vienna, arrival]]));
+    expect(rows.legs.map((leg) => leg.departureDate)).toEqual(["2026-10-01", "2026-10-04"]);
+    expect(rows.places[2]!.arrivalDate).toBe("2026-10-05");
+  });
+
+  it("keeps the later legs after an arrival in the small hours", () => {
+    const trip = amsterdamViennaRome();
+    const vienna = tripPlaces(trip.itinerary)[1]!.id;
+    const arrival = { date: "2026-10-02", day: "2026-10-01" };
+    const rows = itineraryRows(trip, new Map([[vienna, arrival]]));
     expect(rows.legs.map((leg) => leg.departureDate)).toEqual(["2026-10-01", "2026-10-03"]);
   });
 
