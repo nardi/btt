@@ -6,6 +6,7 @@ mod chain;
 mod cost_model;
 pub mod explanation;
 pub mod input;
+mod late_arrivals;
 mod layout_links;
 pub mod operators;
 pub mod place_search;
@@ -27,6 +28,7 @@ pub use input::{
     IdentifiedLegInput, LegCacheKey, LegChainInput, LegEndpoint, LegPlanningInput, SameDayStop,
     leg_chain_inputs, leg_planning_inputs,
 };
+pub use late_arrivals::{added_delay, delayed_chain};
 pub use operators::OperatorEnd;
 pub use place_search::PlaceIndex;
 pub use pricing::{

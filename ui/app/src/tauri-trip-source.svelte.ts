@@ -21,7 +21,7 @@ import type {
   TicketLeg,
   TripPlaceId,
 } from "@btt/shared/bindings";
-import { itineraryRows, plannedArrivalDate, tripPlaces } from "@btt/shared/itinerary";
+import { itineraryRows, plannedArrival, type PlannedArrival, tripPlaces } from "@btt/shared/itinerary";
 import { journeyKey, liveCandidates } from "@btt/shared/live-ranking";
 import {
   scenarioLeg,
@@ -392,15 +392,15 @@ export class TauriTripSource implements TripViewState {
   private async refreshPassScenarios(): Promise<void> {
     this.scenarioRequestNumber += 1;
     const requestNumber = this.scenarioRequestNumber;
-    const plannedArrivalDates = new Map<TripPlaceId, string>();
+    const plannedArrivals = new Map<TripPlaceId, PlannedArrival>();
     for (const [placeId, state] of this.legStatesByArrivalPlace) {
       if (state.status === "found") {
-        plannedArrivalDates.set(placeId, plannedArrivalDate(state.legPlan));
+        plannedArrivals.set(placeId, plannedArrival(state.legPlan));
       }
     }
     const legs: PassScenarioLeg[] = [];
     const arrivalPlaceIds: TripPlaceId[] = [];
-    for (const leg of itineraryRows(this.trip, plannedArrivalDates).legs) {
+    for (const leg of itineraryRows(this.trip, plannedArrivals).legs) {
       const state = this.legStatesByArrivalPlace.get(leg.arrivalPlace.id);
       if (state?.status === "found") {
         legs.push(scenarioLeg(state.legPlan, leg.departureDate));

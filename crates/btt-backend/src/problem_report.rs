@@ -9,8 +9,8 @@ use btt_model::{
     Traveller, Trip, TripPlaceId,
 };
 use btt_planner::{
-    JourneyPricer, LegCacheKey, LegExplanation, LegPlanningBackend, LegPlanningInput,
-    leg_chain_inputs,
+    JourneyPricer, LegCacheKey, LegExplanation, LegPlanningBackend, LegPlanningInput, added_delay,
+    delayed_chain, leg_chain_inputs,
 };
 use chrono::{DateTime, FixedOffset};
 use serde::{Deserialize, Serialize};
@@ -104,7 +104,8 @@ pub fn report_file_name(now: DateTime<FixedOffset>) -> String {
 }
 
 /// Plans each leg of the trip again with an explanation, next to the stored result that
-/// `stored_result` returns for the cache key of the leg.
+/// `stored_result` returns for the cache key of the leg. A leg after a late arrival has the
+/// later date that the planner gave it.
 ///
 /// # Errors
 ///
@@ -116,16 +117,26 @@ pub async fn reported_legs<P: JourneyPricer>(
 ) -> Result<Vec<ReportedLeg>, CommandError> {
     let namespace = backend.cache_namespace();
     let mut legs = Vec::new();
+    let mut delay = 0;
     for chain in &leg_chain_inputs(trip) {
+        // Boxed, because a chain is large and would grow the future of this function.
+        let chain = Box::new(delayed_chain(chain, delay));
+        // The plans that decide the delay are the stored ones, which the traveller saw. A leg
+        // without one is planned on its own here.
+        let mut results = Vec::new();
         for (index, identified) in chain.legs.iter().enumerate() {
             let cache_key = chain.leg_cache_key(namespace, index);
+            let stored = stored_result(cache_key)?;
+            let explanation = backend.explain_leg(&identified.input).await;
+            results.push(stored.clone().unwrap_or_else(|| explanation.result.clone()));
             legs.push(ReportedLeg {
-                stored_result: stored_result(cache_key)?,
-                explanation: backend.explain_leg(&identified.input).await,
+                stored_result: stored,
+                explanation,
                 input: identified.input.clone(),
                 cache_key: cache_key.0,
             });
         }
+        delay += added_delay(&chain, &results);
     }
     Ok(legs)
 }

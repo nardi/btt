@@ -64,6 +64,8 @@ With a price weight the problem has two objectives, the cost in time $c^\top x$ 
 
 So far we looked at one leg. Legs that meet at a place with nights are independent, because the traveller sleeps between them, so each is a problem of its own. Legs joined by same-day stops form a chain. A chain is one shortest path problem over the layers of its legs, connected by the stay edges. The problem of the whole trip is the sum of these independent problems.
 
+The independence does not extend to the dates. The nights and night trains of the itinerary give each leg a date, but a journey can arrive later than that, for example on a train that takes two days. The legs after it then move by the same number of days, so the traveller keeps their nights at each place. An arrival before 04:00 counts as the day before. The planner plans the chains at the same time on the expected dates, delivers them in travel order and plans a chain again when its date turns out different.
+
 ## Algorithmic structure
 
 The planner does not solve the problem above in one go. Per leg, a search finds the journeys that no other journey beats on departure, arrival, number of trains and cost. A ranking then picks among them, with the costs of the rest of the chain added in. This is the a posteriori approach of multi-objective optimization. We first compute the set of solutions that no other solution beats on a few criteria, and then we pick among them with a weighted sum.
@@ -77,6 +79,8 @@ Plain RAPTOR keeps one label per station and round, the earliest arrival. That i
 Which costs does a label carry? The added cost is every term of the table except the time itself. That covers the extra weight of the ways to stations, the change penalties and the sleep on each ride. The time and the arrival window terms are added when a label reaches the arrival place, because they depend only on when the traveller left and arrived. Each term sits on single edges, so the cost adds up along the path as the standard form says.
 
 The planner runs the search as a range query over the departure window, the variant known as rRAPTOR. It starts from the latest departure and works back, reusing the labels of later departures. The result is the set of journeys that no other journey beats on all four of a later departure, an earlier arrival, fewer trains and a lower cost. For a typical leg that is between 10 and 50 journeys. The planner splits the window into parts that run on separate threads and merges their results into one set.
+
+The window can cut off a train that the traveller could board at the departure place, such as a night train that calls shortly after midnight. The search can then find a journey that rides away early enough and boards that train at another station, after which the train calls at the departure place again. The planner drops such journeys. If no other journey is left, it moves the end of the window to the first moment at which the traveller can board the train at the departure place.
 
 Three techniques keep this fast.
 

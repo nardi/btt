@@ -1,9 +1,17 @@
+<script module lang="ts">
+  import type { TripId as NotedTripId } from "@btt/shared/bindings";
+
+  /** The note typed for each trip. It stays in memory until the app closes or reloads. */
+  const notesByTrip = new Map<NotedTripId, string>();
+</script>
+
 <script lang="ts">
   // Saves a problem report for the open trip: the trip, its planned legs, what the planner
   // considered and the map view, with a note from the traveller. The desktop app adds recent log
   // lines and live price lookups.
   import CloseButton from "@btt/shared/components/CloseButton.svelte";
   import { backdropTransition, emerge } from "@btt/shared/motion";
+  import { untrack } from "svelte";
   import { fade } from "svelte/transition";
   import { commands, type GeoCoordinates, type TripId } from "@btt/shared/bindings";
 
@@ -27,7 +35,11 @@
   /** The features of this build. The web app downloads the report and has no live prices. */
   const features = appFeatures();
 
-  let note = $state("");
+  // A new dialog mounts for every opening, so the trip does not change while it is open.
+  let note = $state(untrack(() => notesByTrip.get(tripId) ?? ""));
+  $effect(() => {
+    notesByTrip.set(tripId, note);
+  });
   let saving = $state(false);
   let message: string | null = $state(null);
 

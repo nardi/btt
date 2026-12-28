@@ -9,12 +9,13 @@ use btt_model::{
 };
 use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 use tokio_util::sync::CancellationToken;
 
 use crate::backend::LegPlanningBackend;
 use crate::input::{LegCacheKey, LegChainInput, leg_chain_inputs};
+use crate::late_arrivals::{added_delay, delayed_chain};
 use crate::pricing::{JourneyPricer, NoPrice};
 use crate::runtime::{self, TaskHandle};
 
@@ -107,6 +108,9 @@ struct SessionState {
     next_run_id: u32,
     /// Cache key of the result the frontend holds for each leg, keyed by arrival place.
     delivered_leg_keys: SmallVec<[(TripPlaceId, LegCacheKey); 16]>,
+    /// Days that each chain added to the dates after it in the last run, keyed by its last
+    /// arrival place. A run expects the same delay until it has the plan of the chain.
+    added_delays: FxHashMap<TripPlaceId, u64>,
     /// Results of earlier runs, so undoing an edit needs no replanning.
     cached_results: FxHashMap<LegCacheKey, CachedLeg>,
     /// The run that is waiting or planning, if any.
@@ -203,30 +207,131 @@ impl<S: PlanningEventSink, C: LegResultStore, P: JourneyPricer> SessionShared<S,
     async fn run(self: Arc<Self>, trip: Trip, cancellation: CancellationToken) {
         runtime::sleep(self.debounce).await;
         let namespace = self.backend.cache_namespace();
-        let legs_to_plan = {
+        let started = {
             let mut state = self.lock_state();
             if cancellation.is_cancelled() {
                 return;
             }
             self.start_run(&mut state, &trip, namespace)
         };
-        let run_id = legs_to_plan.run_id;
+        let run_id = started.run_id;
+        let Some(planned) = self.plan_in_order(started, namespace, &cancellation).await else {
+            return;
+        };
 
-        let planning_tasks = FuturesUnordered::new();
-        for chain in legs_to_plan.uncached {
-            let backend = Arc::clone(&self.backend);
-            let cancellation = cancellation.clone();
-            planning_tasks.push(async move {
-                let results = backend.plan_chain(&chain, &cancellation).await;
-                (chain, results)
-            });
-        }
-        let mut planning_tasks = planning_tasks;
-        while let Some((chain, results)) = planning_tasks.next().await {
-            let mut state = self.lock_state();
+        {
+            let state = self.lock_state();
             if cancellation.is_cancelled() {
                 return;
             }
+            self.event_sink
+                .send_event(PlanningSessionEvent::PlanningFinished { run_id });
+            drop(state);
+        }
+        self.plan_extras(run_id, &planned.all, namespace, &cancellation)
+            .await;
+        self.suggest_nearby_days(run_id, &planned.replanned, namespace, &cancellation)
+            .await;
+        let mut state = self.lock_state();
+        if !cancellation.is_cancelled() {
+            state.current_run = None;
+        }
+    }
+
+    /// Plans the chains of a run and delivers their legs in travel order, because the date of a
+    /// chain depends on when the traveller arrives before it. The chains are planned at the same
+    /// time on their expected dates. A chain whose date turns out different is planned again.
+    /// Returns `None` when the run is cancelled.
+    async fn plan_in_order(
+        &self,
+        started: StartedRun,
+        namespace: u64,
+        cancellation: &CancellationToken,
+    ) -> Option<PlannedRun> {
+        let run_id = started.run_id;
+        let mut announced = started.announced;
+        let plan = |chain: LegChainInput| {
+            let backend = Arc::clone(&self.backend);
+            let cancellation = cancellation.clone();
+            async move {
+                let results = backend.plan_chain(&chain, &cancellation).await;
+                (chain, results)
+            }
+        };
+        // The first key of each chain that is being planned.
+        let mut under_way = FxHashSet::default();
+        let mut tasks = FuturesUnordered::new();
+        for chain in started.expected {
+            under_way.insert(chain.leg_cache_key(namespace, 0));
+            tasks.push(plan(chain));
+        }
+
+        let mut planned = PlannedRun::default();
+        let mut delay = 0;
+        loop {
+            {
+                let mut state = self.lock_state();
+                if cancellation.is_cancelled() {
+                    return None;
+                }
+                while let Some(chain) = started.chains.get(planned.all.len()) {
+                    let chain = delayed_chain(chain, delay);
+                    let keys = chain_keys(&chain, namespace);
+                    let cached = self.cached_chain(&mut state, &keys);
+                    let changed = cached.is_none()
+                        || chain.legs.iter().zip(&keys).any(|(leg, key)| {
+                            announced.contains(&leg.arrival_place_id)
+                                || !state
+                                    .delivered_leg_keys
+                                    .contains(&(leg.arrival_place_id, *key))
+                        });
+                    // A delay that differs from the expected one changes chains that the start
+                    // of the run did not announce.
+                    if changed {
+                        let unannounced: Vec<TripPlaceId> = chain
+                            .legs
+                            .iter()
+                            .map(|leg| leg.arrival_place_id)
+                            .filter(|place_id| !announced.contains(place_id))
+                            .collect();
+                        if !unannounced.is_empty() {
+                            announced.extend_from_slice(&unannounced);
+                            self.event_sink
+                                .send_event(PlanningSessionEvent::PlanningStarted {
+                                    run_id,
+                                    replanned_arrival_place_ids: unannounced,
+                                });
+                        }
+                    }
+                    let Some(cached) = cached else {
+                        if under_way.insert(keys[0]) {
+                            tasks.push(plan(chain));
+                        }
+                        break;
+                    };
+                    if changed {
+                        for ((leg, key), cached) in chain.legs.iter().zip(keys).zip(&cached) {
+                            self.deliver(&mut state, run_id, leg.arrival_place_id, key, cached);
+                        }
+                        planned.replanned.push(chain.clone());
+                    }
+                    let added = added_delay(&chain, cached.iter().map(|cached| &cached.result));
+                    if let Some(leg) = chain.legs.last() {
+                        state.added_delays.insert(leg.arrival_place_id, added);
+                    }
+                    delay += added;
+                    planned.all.push(chain);
+                }
+            }
+            if planned.all.len() == started.chains.len() {
+                return Some(planned);
+            }
+            let (chain, results) = tasks.next().await?;
+            let mut state = self.lock_state();
+            if cancellation.is_cancelled() {
+                return None;
+            }
+            under_way.remove(&chain.leg_cache_key(namespace, 0));
             for (index, (leg, result)) in chain.legs.iter().zip(results).enumerate() {
                 tracing::info!(run = run_id.0, arrival_place = ?leg.arrival_place_id, "planned leg");
                 let key = chain.leg_cache_key(namespace, index);
@@ -240,27 +345,8 @@ impl<S: PlanningEventSink, C: LegResultStore, P: JourneyPricer> SessionShared<S,
                 if !cached.extras_pending() {
                     self.result_store.store(key, namespace, &cached.result);
                 }
-                Self::remember(&mut state, key, cached.clone());
-                self.deliver(&mut state, run_id, leg.arrival_place_id, key, &cached);
+                Self::remember(&mut state, key, cached);
             }
-        }
-
-        {
-            let state = self.lock_state();
-            if cancellation.is_cancelled() {
-                return;
-            }
-            self.event_sink
-                .send_event(PlanningSessionEvent::PlanningFinished { run_id });
-            drop(state);
-        }
-        self.plan_extras(run_id, &legs_to_plan.all, namespace, &cancellation)
-            .await;
-        self.suggest_nearby_days(run_id, &legs_to_plan.replanned, namespace, &cancellation)
-            .await;
-        let mut state = self.lock_state();
-        if !cancellation.is_cancelled() {
-            state.current_run = None;
         }
     }
 
@@ -458,17 +544,28 @@ impl<S: PlanningEventSink, C: LegResultStore, P: JourneyPricer> SessionShared<S,
         state.cached_results.insert(key, cached);
     }
 
-    /// Starts a run. Announces the legs it replans, delivers the ones it finds in the cache
-    /// right away and returns the chains that still need planning.
+    /// Returns the cached results of a chain, or `None` when one of its legs has none.
+    fn cached_chain(
+        &self,
+        state: &mut SessionState,
+        keys: &[LegCacheKey],
+    ) -> Option<Vec<CachedLeg>> {
+        keys.iter()
+            .map(|key| self.cached_result(state, *key))
+            .collect()
+    }
+
+    /// Starts a run and announces the legs that it expects to replan.
     ///
-    /// Legs joined by same-day stops are planned as a chain, and a change to one leg of a chain
-    /// changes the cache keys of all its legs, so a chain is always replanned as a whole.
+    /// The expected date of a chain follows from the cached plans of the chains before it, or
+    /// else from the delays of the last run. Legs joined by same-day stops are planned as a
+    /// chain, and a change to one leg of a chain changes the cache keys of all its legs, so a
+    /// chain is always replanned as a whole.
     fn start_run(&self, state: &mut SessionState, trip: &Trip, namespace: u64) -> StartedRun {
         let run_id = PlanningRunId(state.next_run_id);
         state.next_run_id = state.next_run_id.wrapping_add(1);
 
-        let chains = leg_chain_inputs(trip);
-        let all = chains.iter().cloned().collect();
+        let chains = leg_chain_inputs(trip).into_vec();
         // Legs of removed places no longer exist, so their delivered keys go.
         state.delivered_leg_keys.retain(|(place_id, _)| {
             chains
@@ -476,54 +573,45 @@ impl<S: PlanningEventSink, C: LegResultStore, P: JourneyPricer> SessionShared<S,
                 .flat_map(|chain| &chain.legs)
                 .any(|leg| leg.arrival_place_id == *place_id)
         });
-        let changed_chains: SmallVec<[(LegChainInput, SmallVec<[LegCacheKey; 4]>); 8]> = chains
-            .into_iter()
-            .map(|chain| {
-                let keys: SmallVec<[LegCacheKey; 4]> = (0..chain.legs.len())
-                    .map(|index| chain.leg_cache_key(namespace, index))
-                    .collect();
-                (chain, keys)
-            })
-            .filter(|(chain, keys)| {
-                chain.legs.iter().zip(keys).any(|(leg, key)| {
-                    !state
-                        .delivered_leg_keys
-                        .contains(&(leg.arrival_place_id, *key))
-                })
-            })
-            .collect();
 
+        let mut announced = SmallVec::new();
+        let mut expected = Vec::new();
+        let mut delay = 0;
+        for chain in &chains {
+            let chain = delayed_chain(chain, delay);
+            let keys = chain_keys(&chain, namespace);
+            let cached = self.cached_chain(state, &keys);
+            delay += match &cached {
+                Some(cached) => added_delay(&chain, cached.iter().map(|cached| &cached.result)),
+                None => chain
+                    .legs
+                    .last()
+                    .and_then(|leg| state.added_delays.get(&leg.arrival_place_id))
+                    .copied()
+                    .unwrap_or(0),
+            };
+            let changed = chain.legs.iter().zip(&keys).any(|(leg, key)| {
+                !state
+                    .delivered_leg_keys
+                    .contains(&(leg.arrival_place_id, *key))
+            });
+            if changed {
+                announced.extend(chain.legs.iter().map(|leg| leg.arrival_place_id));
+                if cached.is_none() {
+                    expected.push(chain);
+                }
+            }
+        }
         self.event_sink
             .send_event(PlanningSessionEvent::PlanningStarted {
                 run_id,
-                replanned_arrival_place_ids: changed_chains
-                    .iter()
-                    .flat_map(|(chain, _)| chain.legs.iter().map(|leg| leg.arrival_place_id))
-                    .collect(),
+                replanned_arrival_place_ids: announced.to_vec(),
             });
-
-        let mut uncached = SmallVec::new();
-        let mut replanned = SmallVec::new();
-        for (chain, keys) in changed_chains {
-            replanned.push(chain.clone());
-            let cached: Option<Vec<CachedLeg>> = keys
-                .iter()
-                .map(|key| self.cached_result(state, *key))
-                .collect();
-            match cached {
-                Some(results) => {
-                    for ((leg, key), cached) in chain.legs.iter().zip(keys).zip(&results) {
-                        self.deliver(state, run_id, leg.arrival_place_id, key, cached);
-                    }
-                }
-                None => uncached.push(chain),
-            }
-        }
         StartedRun {
             run_id,
-            uncached,
-            replanned,
-            all,
+            chains,
+            announced,
+            expected,
         }
     }
 
@@ -554,16 +642,32 @@ impl<S: PlanningEventSink, C: LegResultStore, P: JourneyPricer> SessionShared<S,
     }
 }
 
-/// A run after its start, with the legs that still need the backend.
+/// A run after its start.
 struct StartedRun {
     /// Identifies the run.
     run_id: PlanningRunId,
-    /// Changed chains without cached results.
-    uncached: SmallVec<[LegChainInput; 8]>,
-    /// Every changed chain, with or without a cached result.
-    replanned: SmallVec<[LegChainInput; 8]>,
+    /// Every chain of the trip, on the dates of the itinerary.
+    chains: Vec<LegChainInput>,
+    /// Places whose arriving legs the run announced as replanned.
+    announced: SmallVec<[TripPlaceId; 16]>,
+    /// Changed chains without cached results, on their expected dates.
+    expected: Vec<LegChainInput>,
+}
+
+/// The chains of a run after their main plans, on the dates they were planned on.
+#[derive(Default)]
+struct PlannedRun {
     /// Every chain of the trip, changed or not, for the legs that still wait for their extras.
-    all: SmallVec<[LegChainInput; 8]>,
+    all: Vec<LegChainInput>,
+    /// The chains whose legs the run delivered.
+    replanned: Vec<LegChainInput>,
+}
+
+/// Returns the cache key of each leg of a chain, in order.
+fn chain_keys(chain: &LegChainInput, namespace: u64) -> SmallVec<[LegCacheKey; 4]> {
+    (0..chain.legs.len())
+        .map(|index| chain.leg_cache_key(namespace, index))
+        .collect()
 }
 
 /// Smallest gain in cost, in minutes of train travel, for which another day is suggested.
@@ -841,6 +945,95 @@ mod tests {
         session.trip_changed(trip.clone());
         let events = events_of_next_run(&mut receiver).await;
         assert_eq!(replanned_places(&events), [berlin, place_id(&trip, 2)]);
+    }
+
+    /// Places where the train to the second one arrives the next morning.
+    const LONG_FIRST_LEG: [(&str, f64, f64); 4] = [
+        ("Amsterdam", 52.378_9, 4.900_3),
+        ("Athens", 37.992_6, 23.720_9),
+        ("Rome", 41.901_0, 12.500_7),
+        ("Vienna", 48.185_2, 16.376_1),
+    ];
+
+    /// Returns the departure date, in UTC, of the last plan the events deliver for a place.
+    fn planned_departure_date(
+        events: &[PlanningSessionEvent],
+        place_id: TripPlaceId,
+    ) -> chrono::NaiveDate {
+        let departure = events
+            .iter()
+            .rev()
+            .find_map(|event| match event {
+                PlanningSessionEvent::LegPlanned {
+                    arrival_place_id,
+                    result: LegPlanningResult::Found(plan),
+                    ..
+                } if *arrival_place_id == place_id => {
+                    Some(plan.chosen_journey.first_ride.departure_time)
+                }
+                _ => None,
+            })
+            .expect("the leg was delivered");
+        chrono::DateTime::from_timestamp(i64::from(departure.0) * 60, 0)
+            .unwrap()
+            .date_naive()
+    }
+
+    /// Returns the places that each announcement of the events names.
+    fn announcements(events: &[PlanningSessionEvent]) -> Vec<Vec<TripPlaceId>> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                PlanningSessionEvent::PlanningStarted {
+                    replanned_arrival_place_ids,
+                    ..
+                } => Some(replanned_arrival_place_ids.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_late_arrival_moves_the_later_legs() {
+        let (session, mut receiver) = session();
+        let trip = trip_with_places(&LONG_FIRST_LEG);
+        session.trip_changed(trip.clone());
+        let events = events_of_next_run(&mut receiver).await;
+        // The trip starts on 1 October with one night at each place. The first train arrives on
+        // 2 October, so the next one leaves a day later than the nights alone would give.
+        let date = |day| chrono::NaiveDate::from_ymd_opt(2026, 10, day).unwrap();
+        assert_eq!(planned_departure_date(&events, place_id(&trip, 2)), date(3));
+        assert_eq!(planned_departure_date(&events, place_id(&trip, 3)), date(4));
+
+        // The same trip keeps its dates, so no leg is planned or sent again.
+        session.trip_changed(trip.clone());
+        let events = events_of_next_run(&mut receiver).await;
+        assert_eq!(announcements(&events), [Vec::new()]);
+        assert_eq!(planned_places(&events), Vec::new());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_leg_that_is_no_longer_late_moves_the_later_legs_back() {
+        let (session, mut receiver) = session();
+        let mut trip = trip_with_places(&LONG_FIRST_LEG);
+        session.trip_changed(trip.clone());
+        events_of_next_run(&mut receiver).await;
+
+        let athens = place_id(&trip, 1);
+        let berlin = GeoCoordinates::from_degrees(52.525_1, 13.369_4).unwrap();
+        trip.apply_edit(TripEdit::MovePlace {
+            place_id: athens,
+            coordinates: berlin,
+        })
+        .unwrap();
+        session.trip_changed(trip.clone());
+        let events = events_of_next_run(&mut receiver).await;
+        let (rome, vienna) = (place_id(&trip, 2), place_id(&trip, 3));
+        // The leg to Vienna keeps its places, so it is announced only when the run knows that
+        // its date moved.
+        assert_eq!(announcements(&events), [vec![athens, rome], vec![vienna]]);
+        let date = chrono::NaiveDate::from_ymd_opt(2026, 10, 3).unwrap();
+        assert_eq!(planned_departure_date(&events, vienna), date);
     }
 
     #[tokio::test(start_paused = true)]

@@ -326,7 +326,8 @@ impl Itinerary {
     ///
     /// Each via place adds its nights, and each overnight leg adds one day, because it arrives
     /// the morning after it departs. The night on the train does not count as a night at either
-    /// place.
+    /// place. A journey can arrive later than these rules assume, and the planner then moves the
+    /// later dates.
     pub fn leg_departure_dates(&self, start_date: NaiveDate) -> SmallVec<[NaiveDate; 16]> {
         let mut departure_date = start_date;
         let mut dates = SmallVec::new();

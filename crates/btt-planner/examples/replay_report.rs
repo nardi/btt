@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use btt_geo::TimeZoneFinder;
 use btt_model::{Journey, LegPlan, LegPlanStationIndex, LegPlanningResult, UnixTimeMinutes};
-use btt_planner::{NoPrice, TimetableBundleRouter, leg_chain_inputs};
+use btt_planner::{NoPrice, TimetableBundleRouter, added_delay, delayed_chain, leg_chain_inputs};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
@@ -77,9 +77,15 @@ fn main() {
     // from the report's trip, which older reports have too.
     let trip = btt_model::trip_from_document(&read_entry(&mut archive, "trip.json"))
         .expect("trip.json loads");
+    let mut delay = 0;
     let replanned_legs: Vec<LegPlanningResult> = leg_chain_inputs(&trip)
         .iter()
-        .flat_map(|chain| router.plan_chain(chain, || false))
+        .flat_map(|chain| {
+            let chain = delayed_chain(chain, delay);
+            let results = router.plan_chain(&chain, || false);
+            delay += added_delay(&chain, &results);
+            results
+        })
         .collect();
     for (index, (leg, replanned)) in legs.iter().zip(replanned_legs).enumerate() {
         println!("\nLeg {}", index + 1);

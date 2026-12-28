@@ -17,7 +17,7 @@ import type {
   TripHistoryState,
   TripPlaceId,
 } from "./bindings";
-import { plannedArrivalDate } from "./itinerary";
+import { plannedArrival, type PlannedArrival } from "./itinerary";
 import { legPlanWithLivePrices } from "./live-ranking";
 import { legPlanOnPass, passOptionOfLeg, type PassScenarioState } from "./scenarios";
 
@@ -86,18 +86,18 @@ export type TripSource =
     };
 
 /**
- * Returns the date each planned leg arrives on, by arrival place. The journeys of the picked
- * pass scenario decide the dates, like they decide the legs.
+ * Returns when each planned leg arrives, by arrival place. The journeys of the picked pass
+ * scenario decide the times, like they decide the legs.
  */
-export function plannedArrivalDates(viewState: TripViewState): Map<TripPlaceId, string> {
-  const dates = new Map<TripPlaceId, string>();
+export function plannedArrivals(viewState: TripViewState): Map<TripPlaceId, PlannedArrival> {
+  const arrivals = new Map<TripPlaceId, PlannedArrival>();
   for (const placeId of viewState.legStatesByArrivalPlace.keys()) {
     const legState = legViewState(viewState, placeId);
     if (legState.status === "found") {
-      dates.set(placeId, plannedArrivalDate(legState.legPlan));
+      arrivals.set(placeId, plannedArrival(legState.legPlan));
     }
   }
-  return dates;
+  return arrivals;
 }
 
 /**

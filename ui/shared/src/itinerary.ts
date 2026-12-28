@@ -123,17 +123,31 @@ export function addDays(isoDate: string, days: number): string {
 }
 
 /**
+ * Hour at which a new day of travel starts, like `NEW_DAY_HOUR` in Rust. An arrival before it
+ * counts as the day before.
+ */
+const newDayHour = 4;
+
+/** When the chosen journey of a leg reaches its last station. */
+export interface PlannedArrival {
+  /** Local date of the arrival. */
+  date: string;
+  /** Day that the arrival counts as, which is the day before `date` in the small hours. */
+  day: string;
+}
+
+/**
  * Lays out the places and legs of a trip with their dates.
  *
  * Follows the calendar rules of `Itinerary::leg_departure_dates` in Rust. Each via place adds its
  * nights, and an overnight leg arrives the day after it departs. Day trains are assumed to
- * arrive on their departure date until a plan gives the exact time. `plannedArrivalDates`
- * holds those dates by arrival place, and a place shows its planned date when it has one. The
- * departure dates keep to the calendar rules, because the planner plans each leg on them.
+ * arrive on their departure date until a plan gives the exact time. `plannedArrivals` holds
+ * those times by arrival place, and a place shows its planned date when it has one. A plan that
+ * arrives later than the calendar assumes moves the later dates, as the planner does.
  */
 export function itineraryRows(
   trip: Trip,
-  plannedArrivalDates: ReadonlyMap<TripPlaceId, string> = new Map(),
+  plannedArrivals: ReadonlyMap<TripPlaceId, PlannedArrival> = new Map(),
 ): ItineraryRows {
   const route = itineraryRoute(trip.itinerary);
   if (route === null) {
@@ -177,28 +191,37 @@ export function itineraryRows(
       travelMode: arrival.travelMode,
       departureDate,
     });
-    const arrivalDate = addDays(departureDate, isOvernight(arrival.travelMode) ? 1 : 0);
-    const nextDepartureDate =
-      arrival.stay === null ? null : addDays(arrivalDate, stayNights(arrival.stay));
+    const calendarDate = addDays(departureDate, isOvernight(arrival.travelMode) ? 1 : 0);
+    const planned = plannedArrivals.get(arrival.place.id);
+    const nights = arrival.stay === null ? 0 : stayNights(arrival.stay);
+    // A same-day stop continues at the time of the arrival, so the hour of the new day does
+    // not apply to it.
+    const plannedDay = (nights === 0 ? planned?.date : planned?.day) ?? calendarDate;
+    // `YYYY-MM-DD` strings compare in date order.
+    const arrivalDay = plannedDay > calendarDate ? plannedDay : calendarDate;
+    const nextDepartureDate = arrival.stay === null ? null : addDays(arrivalDay, nights);
     places.push({
       place: arrival.place,
       role: arrival.stay === null ? "destination" : "via",
       stay: arrival.stay,
-      arrivalDate: plannedArrivalDates.get(arrival.place.id) ?? arrivalDate,
+      arrivalDate: planned?.date ?? calendarDate,
       departureDate: nextDepartureDate,
     });
     departurePlace = arrival.place;
-    departureDate = nextDepartureDate ?? arrivalDate;
+    departureDate = nextDepartureDate ?? arrivalDay;
   }
   return { places, legs };
 }
 
-/** Returns the date on which the chosen journey of a leg plan reaches its last station. */
-export function plannedArrivalDate(legPlan: LegPlan): string {
+/** Returns when the chosen journey of a leg plan reaches its last station. */
+export function plannedArrival(legPlan: LegPlan): PlannedArrival {
   const journey = legPlan.chosen_journey;
   const lastRide = journey.later_rides.at(-1)?.ride ?? journey.first_ride;
   const timeZone = legPlan.station_table[lastRide.alighting_station]?.time_zone ?? "UTC";
-  return dateInZone(lastRide.arrival_time, timeZone);
+  return {
+    date: dateInZone(lastRide.arrival_time, timeZone),
+    day: dateInZone(lastRide.arrival_time - newDayHour * 60, timeZone),
+  };
 }
 
 /** Returns the arrival window a place overrides, or `null` when it uses the trip's default. */
