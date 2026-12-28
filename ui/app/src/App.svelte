@@ -52,12 +52,16 @@
   import PortableModeDialog from "./PortableModeDialog.svelte";
   import TimetableCoverageWarning from "./TimetableCoverageWarning.svelte";
   import TimetableDialog from "./TimetableDialog.svelte";
+  import SettingsDialog from "./SettingsDialog.svelte";
   import TripList from "./TripList.svelte";
 
   /** The features of this build, which are fewer in the web app. */
   const features = appFeatures();
 
-  let trips: TripSummary[] = $state([]);
+  /** The trip list, or `null` until the backend returned it. */
+  let trips: TripSummary[] | null = $state(null);
+  /** The trip that the app is opening, or `null`. */
+  let openingTripId: TripId | null = $state(null);
   let openSource: TauriTripSource | null = $state(null);
   let errorMessage: string | null = $state(null);
   let selectedPlaceId: number | null = $state(null);
@@ -69,6 +73,7 @@
   let showTimetable = $state(false);
   /** Whether the About dialog is open, above the trip list or the open trip. */
   let showAbout = $state(false);
+  let showSettings = $state(false);
 
   /** The connection to other devices, or `null` when the app does not have this feature. */
   let synchronizationStatus: SynchronizationStatus | null = $state(null);
@@ -187,7 +192,7 @@
     if (
       sourceBefore !== null &&
       sourceBefore === openSource &&
-      !trips.some((trip) => trip.trip_id === sourceBefore.trip.id)
+      !result.data.some((trip) => trip.trip_id === sourceBefore.trip.id)
     ) {
       await closeTrip();
       errorMessage = "The open trip was deleted.";
@@ -201,7 +206,7 @@
       return;
     }
     const known = tripsBeforeInvitation;
-    const arrived = known === null ? undefined : trips.find((trip) => !known.has(trip.trip_id));
+    const arrived = known === null ? undefined : trips?.find((trip) => !known.has(trip.trip_id));
     if (arrived !== undefined && openSource === null) {
       tripsBeforeInvitation = null;
       await openTrip(arrived.trip_id);
@@ -339,13 +344,22 @@
   }
 
   async function openTrip(tripId: TripId) {
-    const opened = await TauriTripSource.open(tripId);
-    if (opened instanceof TauriTripSource) {
-      openSource = opened;
-      screen = "planning";
-      errorMessage = null;
-    } else {
-      errorMessage = commandErrorMessage(opened);
+    // The web app can take some seconds to open a trip right after its start.
+    if (openingTripId !== null) {
+      return;
+    }
+    openingTripId = tripId;
+    try {
+      const opened = await TauriTripSource.open(tripId);
+      if (opened instanceof TauriTripSource) {
+        openSource = opened;
+        screen = "planning";
+        errorMessage = null;
+      } else {
+        errorMessage = commandErrorMessage(opened);
+      }
+    } finally {
+      openingTripId = null;
     }
   }
 
@@ -676,6 +690,30 @@
     <p class="error" role="alert">{errorMessage}</p>
   {/if}
 
+  <!-- The settings close before another screen opens, so that the screen is not behind them. -->
+  {#if showSettings}
+    <SettingsDialog
+      pairedDeviceCount={synchronizationStatus?.paired_devices.length ?? null}
+      onImport={(contents) => {
+        showSettings = false;
+        void importTrip(contents);
+      }}
+      onPair={() => {
+        showSettings = false;
+        openPairing();
+      }}
+      onAbout={() => {
+        showSettings = false;
+        showAbout = true;
+      }}
+      onRestored={async () => {
+        await refreshTrips();
+        await refreshTravellers();
+      }}
+      onClose={() => (showSettings = false)}
+    />
+  {/if}
+
   {#if showAbout}
     <AboutDialog onClose={() => (showAbout = false)} />
   {/if}
@@ -700,7 +738,7 @@
     {#if synchronizationStatus !== null}
       <HomeScreenNotice
         status={synchronizationStatus}
-        hasTrips={trips.length > 0}
+        hasTrips={trips !== null && trips.length > 0}
         deviceName={synchronizationStatus.device_name || deviceName}
         onEnterCode={openPairing}
       />
@@ -731,11 +769,11 @@
     {/if}
     <TripList
       {trips}
+      {openingTripId}
       {synchronizationStatus}
-      onPair={openPairing}
       firstDate={timetableStatus?.installed?.valid_from ?? null}
       lastDate={timetableStatus?.installed?.valid_until ?? null}
-      onCreate={createTrip} onOpen={openTrip} onDelete={deleteTrip} onImport={importTrip} onAbout={() => (showAbout = true)} />
+      onCreate={createTrip} onOpen={openTrip} onDelete={deleteTrip} onSettings={() => (showSettings = true)} />
   {:else}
     <header class="trip-header">
       <button type="button" class="with-icon back-button" aria-label="Trips" onclick={closeTrip}>

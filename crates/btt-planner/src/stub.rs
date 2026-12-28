@@ -85,6 +85,7 @@ impl StubBackend {
                 },
                 offers_berths,
                 intermediate_station_coordinates: SmallVec::new(),
+                intermediate_stops: Vec::new(),
                 path_coordinates: Vec::new(),
                 layout_links: Vec::new(),
                 track_length: None,

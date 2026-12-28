@@ -21,6 +21,7 @@
     | "map"
     | "list"
     | "coaches"
+    | "settings"
     | "flag";
 
   /** The drawing of one icon. */
@@ -64,6 +65,14 @@
     undo: { paths: ["M4 9h10a5 5 0 0 1 0 10H8M4 9l4-4M4 9l4 4"] },
     redo: { paths: ["M20 9H10a5 5 0 0 0 0 10h6M20 9l-4-4M20 9l-4 4"] },
     plus: { paths: ["M12 5v14M5 12h14"] },
+    settings: {
+      paths: ["M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"],
+      circles: [
+        { cx: 15, cy: 6, r: 2 },
+        { cx: 9, cy: 12, r: 2 },
+        { cx: 17, cy: 18, r: 2 },
+      ],
+    },
     retry: { paths: ["M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5"] },
     back: { paths: ["M19 12H5M11 6l-6 6 6 6"] },
     close: { paths: ["M6 6l12 12M18 6L6 18"] },

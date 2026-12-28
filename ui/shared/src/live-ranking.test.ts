@@ -16,6 +16,7 @@ function journey(category: string, departureMinute: number, minutes: number, pri
       train_label: { category, number: "1" },
       offers_berths: false,
       intermediate_station_coordinates: [],
+      intermediate_stops: [],
     },
     later_rides: [],
     arrival_footpath: null,

@@ -1021,6 +1021,7 @@ fn connected_journey(
         },
         offers_berths,
         intermediate_station_coordinates: SmallVec::new(),
+        intermediate_stops: Vec::new(),
         path_coordinates: vec![stations[usize::from(from)].coordinates],
         track_length: None,
         layout_links: Vec::new(),

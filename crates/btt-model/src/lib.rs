@@ -41,11 +41,11 @@ pub use link::{
 };
 pub use place_search::PlaceSearchResult;
 pub use plan::{
-    AlternativeKind, ArrivalFootpath, Journey, JourneyChoice, JourneyCostParts, LayoutLink,
-    LayoutLinkKind, LayoutLinkSource, LegExtras, LegPlan, LegPlanStation, LegPlanStationIndex,
-    LegPlanningResult, NearbyDaySuggestion, NoJourneyReason, PassJourneyOption, PlanningRunId,
-    PlanningSessionEvent, RideTrackLength, SearchedWindow, StationWay, TrainLabel, TrainRide,
-    TransferAndRide, WayToStationMode,
+    AlternativeKind, ArrivalFootpath, IntermediateStop, Journey, JourneyChoice, JourneyCostParts,
+    LayoutLink, LayoutLinkKind, LayoutLinkSource, LegExtras, LegPlan, LegPlanStation,
+    LegPlanStationIndex, LegPlanningResult, NearbyDaySuggestion, NoJourneyReason,
+    PassJourneyOption, PlanningRunId, PlanningSessionEvent, RideTrackLength, SearchedWindow,
+    StationWay, TrainLabel, TrainRide, TransferAndRide, WayToStationMode,
 };
 pub use snapshot::{
     SNAPSHOT_SCHEMA_VERSION, SnapshotLeg, StoredSnapshot, TripFileError, TripSnapshot,

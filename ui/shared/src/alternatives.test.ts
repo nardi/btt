@@ -23,6 +23,7 @@ function journey(minutes: number, priceCents: number | null, kind: Journey["alte
       train_label: { category: "ICE", number: "1" },
       offers_berths: false,
       intermediate_station_coordinates: [],
+      intermediate_stops: [],
     },
     later_rides: [],
     arrival_footpath: null,

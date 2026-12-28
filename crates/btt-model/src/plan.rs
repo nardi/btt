@@ -94,6 +94,10 @@ pub struct TrainRide {
     /// Stations the train stops at between boarding and alighting, in order.
     #[specta(type = Vec<GeoCoordinates>)]
     pub intermediate_station_coordinates: SmallVec<[GeoCoordinates; 6]>,
+    /// The names and times of the same stops, in the same order. Empty in shared links and
+    /// snapshots, which do not store them.
+    #[serde(default)]
+    pub intermediate_stops: Vec<IntermediateStop>,
     /// Every point of the line between boarding and alighting, in order: the stops and the
     /// stations the train most likely passes without stopping. Empty in plans stored
     /// without it, in which case the stops describe the line.
@@ -107,6 +111,19 @@ pub struct TrainRide {
     /// part of the ride, and in plans stored without it.
     #[serde(default)]
     pub track_length: Option<RideTrackLength>,
+}
+
+/// A stop of a train between the boarding and the alighting station of a ride.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
+pub struct IntermediateStop {
+    /// Name of the station.
+    pub name: SmolStr,
+    /// IANA time zone of the station, for showing local train times.
+    pub time_zone: SmolStr,
+    /// Arrival of the train at the station.
+    pub arrival_time: UnixTimeMinutes,
+    /// Departure of the train from the station.
+    pub departure_time: UnixTimeMinutes,
 }
 
 /// The length of the track between the boarding and the alighting station of a ride. Operators

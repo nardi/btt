@@ -17,6 +17,7 @@ function journey(departureMinute: number, trains: string[]): Journey {
       train_label: { category, number },
       offers_berths: false,
       intermediate_station_coordinates: [],
+      intermediate_stops: [],
     };
   };
   const [first, ...later] = trains.map(ride);

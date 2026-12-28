@@ -5,6 +5,7 @@ import "@btt/shared/theme.svelte";
 import { mount } from "svelte";
 
 import { type IosContext, setAppFeatures } from "@btt/shared/app-features";
+import { preventPageZoom } from "@btt/shared/page-zoom";
 import App from "@btt/app-source/App.svelte";
 
 import { backend } from "./backend-client";
@@ -47,5 +48,7 @@ if (synchronization && iosContext !== "NotIos") {
   // Without the cookie, the user can still copy the pairing code.
   pairing.catch((error) => console.warn("could not pair with the Home Screen app", error));
 }
+
+preventPageZoom();
 
 export default mount(App, { target });

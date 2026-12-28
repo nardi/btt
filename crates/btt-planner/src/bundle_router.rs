@@ -6,11 +6,11 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use btt_geo::{TimeZoneFinder, local_time_to_unix_minutes};
 use btt_model::{
-    AlternativeKind, ArrivalFootpath, DurationMinutes, EuroRange, Journey, JourneyChoice,
-    JourneyCostParts, LegExtras, LegPlan, LegPlanStation, LegPlanStationIndex, LegPlanningResult,
-    LegTravelMode, NoJourneyReason, OvernightLegOptions, PassDays, PassJourneyOption, PriceWeight,
-    SearchedWindow, StationWay, TrainLabel, TrainRide, TransferAndRide, UnixTimeMinutes,
-    WayToStationMode,
+    AlternativeKind, ArrivalFootpath, DurationMinutes, EuroRange, IntermediateStop, Journey,
+    JourneyChoice, JourneyCostParts, LegExtras, LegPlan, LegPlanStation, LegPlanStationIndex,
+    LegPlanningResult, LegTravelMode, NoJourneyReason, OvernightLegOptions, PassDays,
+    PassJourneyOption, PriceWeight, SearchedWindow, StationWay, TrainLabel, TrainRide,
+    TransferAndRide, UnixTimeMinutes, WayToStationMode,
 };
 use btt_router::{
     CandidateStation, CostParetoJourneySet, CostSearchBuffers, MinutesSinceBundleStart,
@@ -1655,6 +1655,25 @@ impl<P: JourneyPricer> TimetableBundleRouter<P> {
             ..ride.alighting_position)
             .map(|position| self.bundle.station_coordinates(station_at(position)))
             .collect();
+        // The stops carry their name instead of an entry in the station table, because the table
+        // holds at most 256 stations and a ride without a table entry is dropped.
+        let trip_offset = ride.trip.0 - route.first_trip_index;
+        let service_day_start =
+            self.bundle_start_unix_minutes + u32::from(ride.service_day) * MINUTES_PER_DAY;
+        let intermediate_stops = (ride.boarding_position + 1..ride.alighting_position)
+            .map(|position| {
+                let station = station_at(position);
+                let event = self.bundle.stop_event(&route, trip_offset, position);
+                IntermediateStop {
+                    name: self.bundle.station_name(station).into(),
+                    time_zone: self.bundle.station_time_zone(station).into(),
+                    arrival_time: UnixTimeMinutes(service_day_start + u32::from(event.arrival.0)),
+                    departure_time: UnixTimeMinutes(
+                        service_day_start + u32::from(event.departure.0),
+                    ),
+                }
+            })
+            .collect();
         // Each hop contributes the stations it passes and then the stop it ends at, except the
         // last hop, whose stop is the alighting station.
         let mut path_coordinates = Vec::new();
@@ -1683,6 +1702,7 @@ impl<P: JourneyPricer> TimetableBundleRouter<P> {
             },
             offers_berths: self.bundle.trip_offers_berths(ride.trip),
             intermediate_station_coordinates,
+            intermediate_stops,
             path_coordinates,
             layout_links: crate::layout_links::layout_links(
                 self.bundle.trip_layout_page(ride.trip),
@@ -2362,6 +2382,26 @@ mod tests {
             panic!("the leg has a journey");
         };
         plan
+    }
+
+    #[test]
+    fn a_ride_lists_its_intermediate_stops_with_their_times() {
+        let pricer = CategoryPricer {
+            ice: EuroCents(12_000),
+            regional: EuroCents(3_500),
+        };
+        let plan = planned_leg(pricer, PriceWeight::CHEAPEST, 480);
+        let ride = &plan.chosen_journey.first_ride;
+        assert_eq!(ride.train_label.category, "RE");
+        let [stop] = &ride.intermediate_stops[..] else {
+            panic!("the regional train stops once");
+        };
+        assert_eq!(stop.name, "SM");
+        assert_eq!(stop.time_zone, "Europe/Berlin");
+        // The train leaves at the start and reaches the middle station 25 minutes later.
+        assert_eq!(stop.arrival_time.0, ride.departure_time.0 + 25);
+        assert_eq!(stop.departure_time.0, ride.departure_time.0 + 25);
+        assert_eq!(ride.arrival_time.0, ride.departure_time.0 + 50);
     }
 
     #[test]

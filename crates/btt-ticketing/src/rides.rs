@@ -204,6 +204,7 @@ mod tests {
             },
             offers_berths: false,
             intermediate_station_coordinates: std::iter::empty().collect(),
+            intermediate_stops: Vec::new(),
             path_coordinates: vec![point(5.2), point(5.3)],
             layout_links: Vec::new(),
             track_length: None,

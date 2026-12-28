@@ -1003,6 +1003,7 @@ mod tests {
                     intermediate_station_coordinates: smallvec::smallvec![
                         GeoCoordinates::from_degrees(50.5, 7.5).unwrap()
                     ],
+                    intermediate_stops: Vec::new(),
                     path_coordinates: Vec::new(),
                     layout_links: Vec::new(),
                     track_length: None,

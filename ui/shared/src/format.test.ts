@@ -30,6 +30,17 @@ describe("parseMinutesOfDay", () => {
     expect(parseMinutesOfDay("24:00")).toBeNull();
     expect(parseMinutesOfDay("noon")).toBeNull();
   });
+
+  it("reads a time without a colon, as a numeric keyboard types it", () => {
+    expect(parseMinutesOfDay("9")).toBe(540);
+    expect(parseMinutesOfDay("21")).toBe(1260);
+    expect(parseMinutesOfDay("930")).toBe(570);
+    expect(parseMinutesOfDay("0930")).toBe(570);
+    expect(parseMinutesOfDay("21.30")).toBe(1290);
+    expect(parseMinutesOfDay("960")).toBeNull();
+    expect(parseMinutesOfDay("25")).toBeNull();
+    expect(parseMinutesOfDay("12345")).toBeNull();
+  });
 });
 
 describe("formatDuration", () => {

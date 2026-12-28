@@ -74,8 +74,8 @@ function stopWorker(): void {
   self.close();
 }
 
-/** Starts the module and loads what the last visit left. */
-async function start(): Promise<void> {
+/** Takes the backend lock, loads the module and returns the state that the last visit saved. */
+async function readStoredState(): Promise<string | undefined> {
   await acquireBackendLock(
     async () => {
       await stateWriter.finish();
@@ -87,7 +87,17 @@ async function start(): Promise<void> {
     },
   );
   await init();
-  const state = await loadState();
+  return loadState();
+}
+
+/** Whether the backend has started, so it holds newer trips than the stored state. */
+let isBackendStarted = false;
+
+/** Starts the backend with the stored state, and loads the stored timetable. */
+async function start(state: string | undefined): Promise<void> {
+  // The backend blocks the worker for more than a second while it starts and while it installs
+  // the timetable. This pause lets `listTrips` answer the first request of the page before that.
+  await new Promise((resolve) => setTimeout(resolve, 0));
   backend.start(
     sendToChannel,
     (json: string, changeCount: number) => stateWriter.save(json, changeCount),
@@ -100,6 +110,7 @@ async function start(): Promise<void> {
     setSessionTimer,
     state,
   );
+  isBackendStarted = true;
   const developmentUrls = import.meta.env.VITE_RELAY_URLS;
   relays = new RelayConnections(backend, developmentUrls?.split(",") ?? backend.relay_urls());
   relays.update();
@@ -121,7 +132,16 @@ async function activateBundle(bytes: Uint8Array): Promise<void> {
   backend.load_leg_results(JSON.stringify(await loadLegs(namespace)));
 }
 
-const started = start();
+const storedState = readStoredState();
+const started = storedState.then(start);
+
+/** Returns the trip list. Unlike the other commands, it does not wait for `started`. */
+async function listTrips(): Promise<string> {
+  const state = await storedState;
+  return isBackendStarted
+    ? backend.invoke("list_trips", "{}")
+    : backend.list_stored_trips(state);
+}
 
 /** An error that the page shows as the failure of a timetable download. */
 function timetableFailure(message: string): string {
@@ -378,6 +398,10 @@ self.onmessage = async (event: MessageEvent<CommandRequest | PageShown>) => {
     return;
   }
   try {
+    if (request.command === "list_trips") {
+      reply({ kind: "result", id: request.id, json: await listTrips() });
+      return;
+    }
     await started;
     reply({ kind: "result", id: request.id, json: await run(request) });
     // The command can start the synchronization.

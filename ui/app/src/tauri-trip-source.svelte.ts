@@ -64,6 +64,9 @@ export function commandErrorMessage(error: CommandError): string {
   if (error.Sharing !== undefined) {
     return `Sharing failed: ${error.Sharing.message}`;
   }
+  if (error.BackupUnreadable !== undefined) {
+    return `This backup cannot be restored: ${error.BackupUnreadable.message}.`;
+  }
   if (error.TripFileUnreadable !== undefined) {
     return `This trip file cannot be opened: ${error.TripFileUnreadable.message}.`;
   }

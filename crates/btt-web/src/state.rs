@@ -3,6 +3,9 @@
 use std::cell::{Cell, RefCell};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use btt_backend::backup::{
+    Backup, BackupSettings, backup_file_name, read_backup, select_missing_entries, write_backup,
+};
 use btt_backend::editing::{PreparedEdit, prepare_edit};
 use btt_backend::place_naming::{
     PlacesFromElsewhere, has_provisional_name, provisional_place_name,
@@ -359,6 +362,8 @@ impl WebBackend {
             }
             "create_trip" => self.create_trip(arguments.get("name")?, arguments.get("startDate")?),
             "import_trip_file" => self.import_trip_file(&arguments.get::<String>("contents")?),
+            "export_backup" => self.export_backup(arguments.get("settings")?),
+            "restore_backup" => self.restore_backup(&arguments.get::<String>("contents")?),
             "open_trip" => {
                 self.open_trip(arguments.get("tripId")?, channel_id(arguments, "events")?)
             }
@@ -821,6 +826,49 @@ impl WebBackend {
         let trip = trip_of_file_json(contents)?;
         self.save_trip(&trip)?;
         to_value(&trip)
+    }
+
+    /// Saves a backup of every trip and traveller as a file. Returns the file name.
+    fn export_backup(&self, settings: BackupSettings) -> Result<Value, Failure> {
+        let backup = {
+            let storage = self.storage.borrow();
+            Backup {
+                trips: storage
+                    .list_saved_trips()
+                    .into_iter()
+                    .map(|saved| saved.trip)
+                    .collect(),
+                travellers: storage.travellers().to_vec(),
+                settings,
+            }
+        };
+        let file_name = backup_file_name(today_utc());
+        let json = write_backup(backup)?;
+        self.host.save_file(&file_name, FileContents::Json(&json));
+        Ok(json!(file_name))
+    }
+
+    /// Adds the trips and travellers of a backup that the device does not have.
+    fn restore_backup(&self, contents: &str) -> Result<Value, Failure> {
+        let backup = read_backup(contents)?;
+        let (missing, summary) = {
+            let storage = self.storage.borrow();
+            select_missing_entries(
+                backup,
+                storage
+                    .list_saved_trips()
+                    .into_iter()
+                    .map(|saved| saved.trip.id),
+                storage.travellers().iter().map(|traveller| traveller.id),
+            )
+        };
+        for traveller in missing.travellers {
+            self.save(|session, environment| session.save_traveller(traveller, environment))?;
+        }
+        for trip in &missing.trips {
+            self.save_trip(trip)?;
+        }
+        to_value(&summary)
     }
 
     /// Collects what the page shows about the timetable.

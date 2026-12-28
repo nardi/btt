@@ -90,6 +90,7 @@ function ride(boarding: number, departure: number, alighting: number, arrival: n
     train_label: { category: "ICE", number },
     offers_berths: false,
     intermediate_station_coordinates: [],
+    intermediate_stops: [],
   };
 }
 

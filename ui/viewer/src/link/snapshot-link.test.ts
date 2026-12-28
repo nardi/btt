@@ -53,17 +53,29 @@ describe("reading the links the encoder writes", () => {
   });
 });
 
+/**
+ * Returns what the reader returns for a fixture of schema version 1. A ride also has an empty
+ * list of stops, which is a field that the fixtures do not contain.
+ */
+function expectedSnapshot(document: { snapshot: unknown }): unknown {
+  return JSON.parse(JSON.stringify(document.snapshot), (_key, value) =>
+    value !== null && typeof value === "object" && "boarding_station" in value
+      ? { intermediate_stops: [], ...value }
+      : value,
+  );
+}
+
 describe("reading the links of schema version 1", () => {
   // The fixtures of version 1 never change, so the links that were shared before version 2 keep
   // opening.
   it("reads the demo trip with the settings the link kept", async () => {
-    expect(await decodeSnapshotLink(demoV1.payload)).toEqual(demoV1.document.snapshot);
-    expect(await decodeSnapshotLink(demoV1.qr_payload)).toEqual(demoV1.document.snapshot);
-    expect(await decodeSnapshotLink(demoV1.compact_payload)).toEqual(demoV1.document.snapshot);
+    expect(await decodeSnapshotLink(demoV1.payload)).toEqual(expectedSnapshot(demoV1.document));
+    expect(await decodeSnapshotLink(demoV1.qr_payload)).toEqual(expectedSnapshot(demoV1.document));
+    expect(await decodeSnapshotLink(demoV1.compact_payload)).toEqual(expectedSnapshot(demoV1.document));
   });
 
   it("reads the large trip", async () => {
-    expect(await decodeSnapshotLink(stressV1.payload)).toEqual(stressV1.document.snapshot);
+    expect(await decodeSnapshotLink(stressV1.payload)).toEqual(expectedSnapshot(stressV1.document));
   });
 });
 

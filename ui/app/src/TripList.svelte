@@ -6,8 +6,6 @@
   import { formatDate } from "@btt/shared/format";
   import Icon from "@btt/shared/components/Icon.svelte";
   import TripRouteMap from "@btt/shared/components/TripRouteMap.svelte";
-  import CurrencySelect from "@btt/shared/components/CurrencySelect.svelte";
-  import ThemeSwitch from "@btt/shared/components/ThemeSwitch.svelte";
   import Logo from "@btt/shared/components/Logo.svelte";
 
   import {
@@ -19,17 +17,19 @@
 
   let {
     trips,
+    openingTripId,
     synchronizationStatus,
     firstDate,
     lastDate,
     onCreate,
     onOpen,
     onDelete,
-    onImport,
-    onPair,
-    onAbout,
+    onSettings,
   }: {
-    trips: TripSummary[];
+    /** The stored trips, or `null` while they load. */
+    trips: TripSummary[] | null;
+    /** The trip that the app is opening, or `null`. */
+    openingTripId: TripId | null;
     /** The connection to other devices, or `null` when the app does not have this feature. */
     synchronizationStatus: SynchronizationStatus | null;
     /** The first day the timetable covers as `YYYY-MM-DD`, or `null` when the app has none. */
@@ -39,12 +39,8 @@
     onCreate: (name: string, startDate: string) => void;
     onOpen: (tripId: TripId) => void;
     onDelete: (tripId: TripId) => void;
-    /** Stores the text of a `.btt` file as a new trip. */
-    onImport: (contents: string) => void;
-    /** Opens the dialog that lists the paired devices and pairs another one. */
-    onPair: () => void;
-    /** Opens the about screen. */
-    onAbout: () => void;
+    /** Opens the settings screen. */
+    onSettings: () => void;
   } = $props();
 
   /** Returns the date two weeks from today, a typical planning horizon. */
@@ -78,18 +74,6 @@
     newTripStartDate = clampToTimetable(newTripStartDate);
   });
 
-  /** The hidden file field that the import button opens. */
-  let fileInput: HTMLInputElement | undefined = $state();
-
-  /** Reads the picked trip file and empties the field, so that the same file can be picked again. */
-  async function importPickedFile(input: HTMLInputElement) {
-    const file = input.files?.[0];
-    input.value = "";
-    if (file !== undefined) {
-      onImport(await file.text());
-    }
-  }
-
   function create(event: SubmitEvent) {
     event.preventDefault();
     const name = newTripName.trim();
@@ -103,26 +87,10 @@
 <section class="trip-list">
   <div class="title-row">
     <Logo height={48} />
-    <div class="title-actions">
-      <button type="button" title="Open a .btt trip file as a new trip" onclick={() => fileInput?.click()}>
-        Import trip…
-      </button>
-      <input
-        bind:this={fileInput}
-        type="file"
-        accept=".btt,application/json"
-        hidden
-        onchange={(event) => void importPickedFile(event.currentTarget)}
-      />
-      {#if synchronizationStatus !== null}
-        <button type="button" onclick={onPair}>
-          {synchronizationStatus.paired_devices.length > 0 ? "Paired devices" : "Pair a device"}
-        </button>
-      {/if}
-      <button type="button" onclick={onAbout}>About</button>
-      <CurrencySelect />
-      <ThemeSwitch />
-    </div>
+    <button type="button" class="with-icon" onclick={onSettings}>
+      <Icon name="settings" />
+      Settings
+    </button>
   </div>
   <form class="new-trip" onsubmit={create}>
     <input type="text" placeholder="Name of a new trip" bind:value={newTripName} required />
@@ -139,7 +107,9 @@
     </button>
   </form>
 
-  {#if trips.length === 0}
+  {#if trips === null}
+    <p class="empty" role="status">Loading trips…</p>
+  {:else if trips.length === 0}
     <p class="empty">No trips yet.</p>
   {:else}
     <ul>
@@ -167,6 +137,9 @@
               </span>
               {#if connection !== null}
                 <span class="details">{describeAuthors(connection)}</span>
+              {/if}
+              {#if openingTripId === trip.trip_id}
+                <span class="details" role="status">Opening…</span>
               {/if}
             </span>
           </button>
@@ -200,12 +173,6 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-  }
-
-  .title-actions {
-    display: flex;
-    align-items: center;
-    gap: var(--space-3);
   }
 
   .new-trip {
@@ -289,15 +256,6 @@
 
   /* A phone. The row of a trip opens the trip, so the open button goes. */
   @media (max-width: 719px) {
-    .title-row {
-      flex-wrap: wrap;
-      gap: var(--space-3);
-    }
-
-    .title-actions {
-      gap: var(--space-2);
-    }
-
     .new-trip {
       flex-wrap: wrap;
     }
