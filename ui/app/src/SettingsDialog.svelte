@@ -100,7 +100,7 @@
   </div>
   <div class="setting">
     <span>Theme</span>
-    <ThemeSwitch />
+    <ThemeSwitch written />
   </div>
   {#if pairedDeviceCount !== null}
     <div class="setting">
