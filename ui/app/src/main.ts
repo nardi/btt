@@ -5,6 +5,7 @@ import "@btt/shared/theme.svelte";
 import { mount } from "svelte";
 
 import { setAppFeatures } from "@btt/shared/app-features";
+import { preventPageZoom } from "@btt/shared/page-zoom";
 
 import App from "./App.svelte";
 
@@ -14,5 +15,7 @@ if (target === null) {
 }
 
 setAppFeatures({ synchronization: import.meta.env.VITE_SYNCHRONIZATION !== "false" });
+
+preventPageZoom();
 
 export default mount(App, { target });

@@ -120,6 +120,12 @@
   --sign-grip: #4b4e5a;
 }
 
+/* A pinch or a double tap does not zoom the page. The map handles its own touches, so it still
+   zooms. See `page-zoom.ts` for iOS. */
+html {
+  touch-action: pan-x pan-y;
+}
+
 body {
   margin: 0;
   background: var(--color-background);
