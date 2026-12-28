@@ -7,7 +7,7 @@ import { formatDuration, formatTimeInZone } from "./format";
 import { circleRing } from "./geo";
 import { itineraryRows, isOvernight, tripPlaces } from "./itinerary";
 import { type RailNetwork, snapRidePath } from "./rail-snap";
-import { curvedRidePath } from "./ride-path";
+import { curvedRidePath, smoothRailPath } from "./ride-path";
 import { legViewState, type TripViewState } from "./trip-source";
 
 /** Properties of a station search radius circle. */
@@ -108,7 +108,7 @@ function ridePathPoints(ride: TrainRide): GeoCoordinates[] {
 /**
  * Returns one line per planned train ride, from the boarding station through every station the
  * train passes to the alighting station. The line follows the stored rail lines when `railNetwork`
- * is given and a path exists, and is curved like a railway otherwise. Legs that are still planning
+ * is given and a path exists, and is curved like a railway otherwise. Both kinds are smoothed. Legs that are still planning
  * or have no journey draw nothing.
  */
 export function rideLines(
@@ -138,11 +138,12 @@ export function rideLines(
         `${stationTime(legPlan, ride.alighting_station, ride.arrival_time)} ${alighting.name}`,
       ].join("\n");
       const stations = [boarding.coordinates, ...ridePathPoints(ride), alighting.coordinates];
+      const snapped = railNetwork && snapRidePath(railNetwork, stations);
       features.push({
         type: "Feature",
         geometry: {
           type: "LineString",
-          coordinates: (railNetwork && snapRidePath(railNetwork, stations)) ?? curvedRidePath(stations),
+          coordinates: snapped ? smoothRailPath(snapped) : curvedRidePath(stations),
         },
         properties: { arrivalPlaceId: leg.arrivalPlace.id, legPosition, night, tooltip },
       });

@@ -1,4 +1,5 @@
-// Smooth train lines through the stations a train passes.
+// Smooth train lines through the stations a train passes, or through the points of a line that
+// follows the rail network.
 //
 // The line is a centripetal Catmull-Rom spline, written as one cubic Bézier curve between each
 // pair of stations. It passes exactly through every station, and the centripetal knots keep it
@@ -45,6 +46,24 @@ interface BezierPiece {
  * pairs for GeoJSON. Every station is part of the result.
  */
 export function curvedRidePath(stations: GeoCoordinates[]): [number, number][] {
+  return splinePath(stations, minimumTurnRadiusMeters);
+}
+
+/**
+ * Returns a smooth version of a line that already follows the rail network. The result passes
+ * through every point of the line, so it rounds the corners and keeps the route. Corners have no
+ * minimum radius here, because the straight pieces that the limit produces are the corners that
+ * this function removes.
+ */
+export function smoothRailPath(line: [number, number][]): [number, number][] {
+  return splinePath(
+    line.map(([longitude, latitude]) => ({ longitude, latitude })),
+    0,
+  );
+}
+
+/** Returns the sampled spline through some points, with turns no tighter than `radiusMeters`. */
+function splinePath(stations: GeoCoordinates[], radiusMeters: number): [number, number][] {
   const first = stations[0];
   if (first === undefined) {
     return [];
@@ -63,7 +82,7 @@ export function curvedRidePath(stations: GeoCoordinates[]): [number, number][] {
   const result: PlanePoint[] = [points[0]!];
   for (const section of splitAtReversals(points)) {
     for (const piece of bezierPieces(section)) {
-      result.push(...samplePiece(limitCurvature(piece)).slice(1));
+      result.push(...samplePiece(limitCurvature(piece, radiusMeters)).slice(1));
     }
   }
   return result.map(toGeoJson);
@@ -136,10 +155,13 @@ function catmullRomPiece(p0: PlanePoint, p1: PlanePoint, p2: PlanePoint, p3: Pla
  * minimum radius. The piece still runs between the same two stations. After a few halvings it
  * becomes straight, which a turn at a station can still need.
  */
-function limitCurvature(piece: BezierPiece): BezierPiece {
+function limitCurvature(piece: BezierPiece, radiusMeters: number): BezierPiece {
+  if (radiusMeters <= 0) {
+    return piece;
+  }
   let current = piece;
   for (let attempt = 0; attempt < maximumTangentShortenings; attempt += 1) {
-    if (maximumCurvature(current) <= 1 / minimumTurnRadiusMeters) {
+    if (maximumCurvature(current) <= 1 / radiusMeters) {
       return current;
     }
     current = {
