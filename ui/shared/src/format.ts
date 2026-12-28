@@ -12,14 +12,18 @@ export function formatMinutesOfDay(minutesSinceMidnight: number): string {
   return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}`;
 }
 
-/** Parses `HH:MM` into minutes since midnight, or returns `null` when the text is not a time. */
+/**
+ * Parses a time into minutes since midnight, or returns `null` when the text is not a time. The
+ * colon is optional, because a numeric keyboard has none: `9` and `0900` are both 09:00, and
+ * `930` is 09:30.
+ */
 export function parseMinutesOfDay(text: string): number | null {
-  const match = /^(\d{1,2}):(\d{2})$/.exec(text.trim());
+  const match = /^(\d{1,2})(?:[:.]?(\d{2}))?$/.exec(text.trim());
   if (match === null) {
     return null;
   }
   const hours = Number(match[1]);
-  const minutes = Number(match[2]);
+  const minutes = Number(match[2] ?? 0);
   if (hours > 23 || minutes > 59) {
     return null;
   }

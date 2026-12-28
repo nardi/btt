@@ -57,6 +57,9 @@
       return;
     }
     invalid = false;
+    // A typed `930` shows as `09:30`, also when it equals the saved time.
+    startText = formatMinutesOfDay(start);
+    endText = formatMinutesOfDay(end);
     onChange(dailyTimeWindow(start, end));
   }
 </script>
@@ -83,7 +86,7 @@
     onchange={commit}
   />
   {#if invalid}
-    <span class="error">Enter times as HH:MM</span>
+    <span class="error">Enter times such as 9, 930 or 21:30</span>
   {/if}
 </label>
 
