@@ -251,6 +251,24 @@ export const commands = {
 	 *  or when the trip cannot be stored.
 	 */
 	importTripFile: (contents: string) => typedError<Trip, CommandError>(__TAURI_INVOKE("import_trip_file", { contents })),
+	/**
+	 *  Saves a backup to a file that the traveller picks. Returns the path, or `None` when the
+	 *  traveller cancels.
+	 * 
+	 *  # Errors
+	 * 
+	 *  Returns an error when the database cannot be read or the file cannot be written.
+	 */
+	exportBackup: (settings: BackupSettings) => typedError<string | null, CommandError>(__TAURI_INVOKE("export_backup", { settings })),
+	/**
+	 *  Adds the trips and travellers of a backup that the database does not have.
+	 * 
+	 *  # Errors
+	 * 
+	 *  Returns an error when the text is not a backup, when a newer version of the app wrote it, or
+	 *  when an entry cannot be stored.
+	 */
+	restoreBackup: (contents: string) => typedError<RestoreSummary, CommandError>(__TAURI_INVOKE("restore_backup", { contents })),
 	/**  Returns what the app knows about its timetable, without any request. */
 	timetableStatus: () => __TAURI_INVOKE<TimetableStatus>("timetable_status"),
 	/**
@@ -349,6 +367,17 @@ export type AvailableTimetable = {
 	minimum_app_version: string,
 };
 
+/**
+ *  The settings that the interface stores. The backend only copies them into and out of a
+ *  backup.
+ */
+export type BackupSettings = {
+	/**  ISO code of the main currency. */
+	currency: string,
+	/**  The picked theme, or `None` when the app follows the theme of the system. */
+	theme: string | null,
+};
+
 /**  Kind of berth on a night train. */
 export type BerthType = 
 /**  A bunk in a shared compartment of four or six. */
@@ -389,50 +418,55 @@ export type ChosenJourney = {
 /**  Errors a command returns to the frontend. */
 export type CommandError = 
 /**  No trip with this ID exists. */
-({ TripNotFound: TripId }) & { DataLocation?: never; InvalidEdit?: never; PlaceSearch?: never; Sharing?: never; StartDateOutsideTimetable?: never; Storage?: never; Synchronization?: never; Timetable?: never; TripFileUnreadable?: never; TripNotOpen?: never } | 
+({ TripNotFound: TripId }) & { BackupUnreadable?: never; DataLocation?: never; InvalidEdit?: never; PlaceSearch?: never; Sharing?: never; StartDateOutsideTimetable?: never; Storage?: never; Synchronization?: never; Timetable?: never; TripFileUnreadable?: never; TripNotOpen?: never } | 
 /**  The frontend edited a trip it has not opened. */
-({ TripNotOpen: TripId }) & { DataLocation?: never; InvalidEdit?: never; PlaceSearch?: never; Sharing?: never; StartDateOutsideTimetable?: never; Storage?: never; Synchronization?: never; Timetable?: never; TripFileUnreadable?: never; TripNotFound?: never } | 
+({ TripNotOpen: TripId }) & { BackupUnreadable?: never; DataLocation?: never; InvalidEdit?: never; PlaceSearch?: never; Sharing?: never; StartDateOutsideTimetable?: never; Storage?: never; Synchronization?: never; Timetable?: never; TripFileUnreadable?: never; TripNotFound?: never } | 
 /**  The edit does not fit the trip. */
-({ InvalidEdit: TripEditError }) & { DataLocation?: never; PlaceSearch?: never; Sharing?: never; StartDateOutsideTimetable?: never; Storage?: never; Synchronization?: never; Timetable?: never; TripFileUnreadable?: never; TripNotFound?: never; TripNotOpen?: never } | 
+({ InvalidEdit: TripEditError }) & { BackupUnreadable?: never; DataLocation?: never; PlaceSearch?: never; Sharing?: never; StartDateOutsideTimetable?: never; Storage?: never; Synchronization?: never; Timetable?: never; TripFileUnreadable?: never; TripNotFound?: never; TripNotOpen?: never } | 
 /**  Reading or writing the database failed. */
 ({ Storage: {
 	/**  Description of the failure. */
 	message: string,
-} }) & { DataLocation?: never; InvalidEdit?: never; PlaceSearch?: never; Sharing?: never; StartDateOutsideTimetable?: never; Synchronization?: never; Timetable?: never; TripFileUnreadable?: never; TripNotFound?: never; TripNotOpen?: never } | 
+} }) & { BackupUnreadable?: never; DataLocation?: never; InvalidEdit?: never; PlaceSearch?: never; Sharing?: never; StartDateOutsideTimetable?: never; Synchronization?: never; Timetable?: never; TripFileUnreadable?: never; TripNotFound?: never; TripNotOpen?: never } | 
 /**  The place search service failed or could not be reached. */
 ({ PlaceSearch: {
 	/**  Description of the failure. */
 	message: string,
-} }) & { DataLocation?: never; InvalidEdit?: never; Sharing?: never; StartDateOutsideTimetable?: never; Storage?: never; Synchronization?: never; Timetable?: never; TripFileUnreadable?: never; TripNotFound?: never; TripNotOpen?: never } | 
+} }) & { BackupUnreadable?: never; DataLocation?: never; InvalidEdit?: never; Sharing?: never; StartDateOutsideTimetable?: never; Storage?: never; Synchronization?: never; Timetable?: never; TripFileUnreadable?: never; TripNotFound?: never; TripNotOpen?: never } | 
 /**  The trip has more journeys than a link can carry. */
 "TripTooLargeForLink" | 
 /**  Writing the link or the trip file failed. */
 ({ Sharing: {
 	/**  Description of the failure. */
 	message: string,
-} }) & { DataLocation?: never; InvalidEdit?: never; PlaceSearch?: never; StartDateOutsideTimetable?: never; Storage?: never; Synchronization?: never; Timetable?: never; TripFileUnreadable?: never; TripNotFound?: never; TripNotOpen?: never } | 
+} }) & { BackupUnreadable?: never; DataLocation?: never; InvalidEdit?: never; PlaceSearch?: never; StartDateOutsideTimetable?: never; Storage?: never; Synchronization?: never; Timetable?: never; TripFileUnreadable?: never; TripNotFound?: never; TripNotOpen?: never } | 
+/**  A backup file cannot be restored. */
+({ BackupUnreadable: {
+	/**  Description of the failure. */
+	message: string,
+} }) & { DataLocation?: never; InvalidEdit?: never; PlaceSearch?: never; Sharing?: never; StartDateOutsideTimetable?: never; Storage?: never; Synchronization?: never; Timetable?: never; TripFileUnreadable?: never; TripNotFound?: never; TripNotOpen?: never } | 
 /**  A trip file cannot be opened as a trip. */
 ({ TripFileUnreadable: {
 	/**  Description of the failure. */
 	message: string,
-} }) & { DataLocation?: never; InvalidEdit?: never; PlaceSearch?: never; Sharing?: never; StartDateOutsideTimetable?: never; Storage?: never; Synchronization?: never; Timetable?: never; TripNotFound?: never; TripNotOpen?: never } | 
+} }) & { BackupUnreadable?: never; DataLocation?: never; InvalidEdit?: never; PlaceSearch?: never; Sharing?: never; StartDateOutsideTimetable?: never; Storage?: never; Synchronization?: never; Timetable?: never; TripNotFound?: never; TripNotOpen?: never } | 
 /**  The start date of a trip lies outside the days the timetable covers. */
 ({ StartDateOutsideTimetable: {
 	/**  First day the timetable covers. */
 	first: string,
 	/**  Last day the timetable covers. */
 	last: string,
-} }) & { DataLocation?: never; InvalidEdit?: never; PlaceSearch?: never; Sharing?: never; Storage?: never; Synchronization?: never; Timetable?: never; TripFileUnreadable?: never; TripNotFound?: never; TripNotOpen?: never } | 
+} }) & { BackupUnreadable?: never; DataLocation?: never; InvalidEdit?: never; PlaceSearch?: never; Sharing?: never; Storage?: never; Synchronization?: never; Timetable?: never; TripFileUnreadable?: never; TripNotFound?: never; TripNotOpen?: never } | 
 /**  Downloading or installing a timetable failed. */
 ({ Timetable: {
 	/**  Description of the failure. */
 	message: string,
-} }) & { DataLocation?: never; InvalidEdit?: never; PlaceSearch?: never; Sharing?: never; StartDateOutsideTimetable?: never; Storage?: never; Synchronization?: never; TripFileUnreadable?: never; TripNotFound?: never; TripNotOpen?: never } | 
+} }) & { BackupUnreadable?: never; DataLocation?: never; InvalidEdit?: never; PlaceSearch?: never; Sharing?: never; StartDateOutsideTimetable?: never; Storage?: never; Synchronization?: never; TripFileUnreadable?: never; TripNotFound?: never; TripNotOpen?: never } | 
 /**  Saving the data location failed, or the new folder is not writable. */
 ({ DataLocation: {
 	/**  Description of the failure. */
 	message: string,
-} }) & { InvalidEdit?: never; PlaceSearch?: never; Sharing?: never; StartDateOutsideTimetable?: never; Storage?: never; Synchronization?: never; Timetable?: never; TripFileUnreadable?: never; TripNotFound?: never; TripNotOpen?: never } | 
+} }) & { BackupUnreadable?: never; InvalidEdit?: never; PlaceSearch?: never; Sharing?: never; StartDateOutsideTimetable?: never; Storage?: never; Synchronization?: never; Timetable?: never; TripFileUnreadable?: never; TripNotFound?: never; TripNotOpen?: never } | 
 /**  The user cannot edit the trip, because it was shared for viewing or a newer app saved it. */
 "ReadOnlyTrip" | 
 /**  The text is not a complete link to a shared trip or a pairing code. */
@@ -445,7 +479,7 @@ export type CommandError =
 ({ Synchronization: {
 	/**  Description of the failure. */
 	message: string,
-} }) & { DataLocation?: never; InvalidEdit?: never; PlaceSearch?: never; Sharing?: never; StartDateOutsideTimetable?: never; Storage?: never; Timetable?: never; TripFileUnreadable?: never; TripNotFound?: never; TripNotOpen?: never };
+} }) & { BackupUnreadable?: never; DataLocation?: never; InvalidEdit?: never; PlaceSearch?: never; Sharing?: never; StartDateOutsideTimetable?: never; Storage?: never; Timetable?: never; TripFileUnreadable?: never; TripNotFound?: never; TripNotOpen?: never };
 
 /**
  *  A time window that recurs on every travel day, such as 08:00 to 12:00.
@@ -1258,6 +1292,18 @@ export type QrText = {
 	address: string,
 	/**  The trip, which goes in a segment of alphanumeric characters. */
 	payload: string,
+};
+
+/**  What a restore changed. */
+export type RestoreSummary = {
+	/**  Number of trips that the restore added. */
+	added_trips: number,
+	/**  Number of trips of the backup that the device already had and that did not change. */
+	kept_trips: number,
+	/**  Number of traveller profiles that the restore added. */
+	added_travellers: number,
+	/**  The settings in the backup, for the interface to apply. */
+	settings: BackupSettings,
 };
 
 /**  One train of a run, as the price model reads it. */

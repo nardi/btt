@@ -1,5 +1,6 @@
 //! The BigTrainTrip desktop app: Tauri setup, commands and shared state.
 
+mod backup;
 mod booking_links;
 mod booking_page;
 mod commands;
@@ -73,6 +74,8 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             sharing::share_trip,
             sharing::export_trip_file,
             sharing::import_trip_file,
+            backup::export_backup,
+            backup::restore_backup,
             timetable_updates::timetable_status,
             timetable_updates::check_timetable,
             timetable_updates::operator_end_dates,

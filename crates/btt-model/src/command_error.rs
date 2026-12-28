@@ -41,6 +41,12 @@ pub enum CommandError {
         /// Description of the failure.
         message: String,
     },
+    /// A backup file cannot be restored.
+    #[error("the backup cannot be restored: {message}")]
+    BackupUnreadable {
+        /// Description of the failure.
+        message: String,
+    },
     /// A trip file cannot be opened as a trip.
     #[error("the trip file cannot be opened: {message}")]
     TripFileUnreadable {
