@@ -9,6 +9,7 @@ import type {
   DailyTimeWindow,
   EuroRange,
   GeoCoordinates,
+  IntermediateStop,
   Itinerary,
   Journey,
   LayoutLink,
@@ -126,6 +127,9 @@ const trainLabel: Parser<TrainLabel> = object<TrainLabel>({
 /** Leaves out the geometry of a train, which a snapshot does not carry. */
 const noCoordinates: Parser<GeoCoordinates[]> = () => [];
 
+/** Leaves out the stops of a train, which a snapshot does not carry. */
+const noStops: Parser<IntermediateStop[]> = () => [];
+
 /** Leaves out the layout links of a train, which a snapshot does not carry. */
 const noLayoutLinks: Parser<LayoutLink[]> = () => [];
 
@@ -140,6 +144,7 @@ const ride: Parser<TrainRide> = object<TrainRide>({
   train_label: trainLabel,
   offers_berths: boolean,
   intermediate_station_coordinates: noCoordinates,
+  intermediate_stops: noStops,
   path_coordinates: noCoordinates,
   layout_links: noLayoutLinks,
   track_length: noTrackLength,

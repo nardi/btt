@@ -388,6 +388,7 @@ class SnapshotReader {
       train_label,
       offers_berths,
       intermediate_station_coordinates: [],
+      intermediate_stops: [],
       path_coordinates: [],
       layout_links: [],
       track_length: null,

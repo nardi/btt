@@ -18,6 +18,7 @@ import type {
   Trip,
   TripPlace,
   TripPlaceId,
+  IntermediateStop,
 } from "./bindings";
 import { dateInZone, formatTimeInZone } from "./format";
 import { haversineMeters } from "./geo";
@@ -285,6 +286,21 @@ export function stationName(legPlan: LegPlan, stationIndex: number): string {
 export function stationTime(legPlan: LegPlan, stationIndex: number, moment: number): string {
   const timeZone = legPlan.station_table[stationIndex]?.time_zone ?? "UTC";
   return formatTimeInZone(moment, timeZone);
+}
+
+/** Returns a text that separates a ride from the other rides of a leg. */
+export function rideKey(ride: TrainRide): string {
+  return `${ride.departure_time} ${trainName(ride)}`;
+}
+
+/**
+ * Returns the local times of an intermediate stop: the arrival and the departure, or one time when
+ * they are the same.
+ */
+export function stopTimes(stop: IntermediateStop): string {
+  const arrival = formatTimeInZone(stop.arrival_time, stop.time_zone);
+  const departure = formatTimeInZone(stop.departure_time, stop.time_zone);
+  return arrival === departure ? arrival : `${arrival}–${departure}`;
 }
 
 /** A moment at a station, as the card of a journey shows it. */

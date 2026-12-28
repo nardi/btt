@@ -581,6 +581,18 @@ export type InstalledTimetable = {
 	running_out: boolean,
 };
 
+/**  A stop of a train between the boarding and the alighting station of a ride. */
+export type IntermediateStop = {
+	/**  Name of the station. */
+	name: string,
+	/**  IANA time zone of the station, for showing local train times. */
+	time_zone: string,
+	/**  Arrival of the train at the station. */
+	arrival_time: UnixTimeMinutes,
+	/**  Departure of the train from the station. */
+	departure_time: UnixTimeMinutes,
+};
+
 /**  How the planner treats trains the Interrail pass does not cover. */
 export type InterrailPassPolicy = 
 /**  Never board trains the pass does not cover. */
@@ -1631,6 +1643,11 @@ export type TrainRide = {
 	offers_berths: boolean,
 	/**  Stations the train stops at between boarding and alighting, in order. */
 	intermediate_station_coordinates: GeoCoordinates[],
+	/**
+	 *  The names and times of the same stops, in the same order. Empty in shared links and
+	 *  snapshots, which do not store them.
+	 */
+	intermediate_stops?: IntermediateStop[],
 	/**
 	 *  Every point of the line between boarding and alighting, in order: the stops and the
 	 *  stations the train most likely passes without stopping. Empty in plans stored

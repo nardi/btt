@@ -427,6 +427,7 @@ fn drop_unused_stations(plan: &mut LegPlan) {
 fn shared_journey(journey: &Journey) -> Journey {
     let shared_ride = |ride: &TrainRide| TrainRide {
         intermediate_station_coordinates: SmallVec::new(),
+        intermediate_stops: Vec::new(),
         path_coordinates: Vec::new(),
         layout_links: Vec::new(),
         track_length: None,

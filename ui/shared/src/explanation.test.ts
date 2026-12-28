@@ -44,6 +44,7 @@ function journey(number: string, departureMinute: number, costParts: JourneyCost
       train_label: { category: "ICE", number },
       offers_berths: false,
       intermediate_station_coordinates: [],
+      intermediate_stops: [],
     },
     later_rides: [],
     arrival_footpath: null,

@@ -411,6 +411,7 @@ class SnapshotReader {
       train_label: { category, number, operator, agency: "" },
       offers_berths,
       intermediate_station_coordinates: [],
+      intermediate_stops: [],
       path_coordinates: [],
       layout_links: [],
     };

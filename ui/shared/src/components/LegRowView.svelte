@@ -30,6 +30,8 @@
     stationName,
     stationTime,
     trainName,
+    rideKey,
+    stopTimes,
     transferSummary,
     transferWay,
   } from "../itinerary";
@@ -44,6 +46,7 @@
   import Spinner from "./Spinner.svelte";
   import TrainChip from "./TrainChip.svelte";
   import type { Snippet } from "svelte";
+  import { SvelteSet } from "svelte/reactivity";
 
   let {
     leg,
@@ -85,6 +88,16 @@
 
   /** Whether the rides and the settings of the leg are open. */
   let expanded = $state(false);
+
+  /** The rides whose list of stops is open, by `rideKey`. */
+  const openStopLists = new SvelteSet<string>();
+
+  /** Opens or closes the list of stops of a ride. */
+  function toggleStops(key: string) {
+    if (!openStopLists.delete(key)) {
+      openStopLists.add(key);
+    }
+  }
 
   /** Returns the delay of the item at a position in the list of rides, so the items enter in turn. */
   function riseDelay(position: number): number {
@@ -358,6 +371,25 @@
                 />
                 <span class="time numbers">{stationTime(plan, ride.alighting_station, ride.arrival_time)}</span>
                 <span class="station">{stationName(plan, ride.alighting_station)}</span>
+                {#if (ride.intermediate_stops ?? []).length > 0}
+                  {@const stops = ride.intermediate_stops ?? []}
+                  {@const key = rideKey(ride)}
+                  {@const open = openStopLists.has(key)}
+                  <button type="button" class="stops-toggle" aria-expanded={open} onclick={() => toggleStops(key)}>
+                    {stops.length === 1 ? "1 stop" : `${stops.length} stops`}
+                    <Icon name="chevron" turned={open} />
+                  </button>
+                  {#if open}
+                    <ol class="stops" transition:unfold>
+                      {#each stops as stop, stopIndex (stopIndex)}
+                        <li>
+                          <span class="numbers">{stopTimes(stop)}</span>
+                          <span>{stop.name}</span>
+                        </li>
+                      {/each}
+                    </ol>
+                  {/if}
+                {/if}
               </li>
             {/each}
             {#if journey.arrival_footpath !== null}
@@ -699,6 +731,37 @@
 
   .rides .station {
     font-size: inherit;
+  }
+
+  /* A button that reads as a line of text, so it does not compete with the trains. */
+  .stops-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+    padding: 0 var(--space-1);
+    border: none;
+    background: none;
+    color: var(--color-text-muted);
+    font-size: var(--text-small);
+  }
+
+  .stops {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin: var(--space-1) 0;
+    padding: 0 0 0 var(--space-3);
+    border-left: 2px solid var(--leg-colour);
+    color: var(--color-text-muted);
+    font-size: var(--text-small);
+    list-style: none;
+  }
+
+  /* The times have one column, so the names line up. */
+  .stops li {
+    display: grid;
+    grid-template-columns: 7.5em minmax(0, 1fr);
+    gap: var(--space-2);
   }
 
   .station-way {
