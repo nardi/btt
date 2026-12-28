@@ -65,6 +65,23 @@ pub fn start(
     Ok(())
 }
 
+/// Returns the trip list in a stored state as JSON, like the command `list_trips`. The function
+/// does not need `start`, so the page can show the trips while the backend still starts.
+///
+/// # Errors
+///
+/// Returns a message when the stored state cannot be read.
+// The glue code passes optional text by value, so the arguments cannot be references.
+#[allow(clippy::needless_pass_by_value)]
+#[wasm_bindgen]
+pub fn list_stored_trips(stored_state: Option<String>) -> Result<String, String> {
+    let trips = match stored_state {
+        Some(json) => storage::WebStorage::from_json(&json)?.list_trips(),
+        None => Vec::new(),
+    };
+    serde_json::to_string(&trips).map_err(|error| error.to_string())
+}
+
 /// Makes the planner use a timetable bundle, given as the bytes of the unpacked bundle file.
 ///
 /// # Errors

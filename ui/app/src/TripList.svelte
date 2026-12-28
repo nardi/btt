@@ -17,6 +17,7 @@
 
   let {
     trips,
+    openingTripId,
     synchronizationStatus,
     firstDate,
     lastDate,
@@ -25,7 +26,10 @@
     onDelete,
     onSettings,
   }: {
-    trips: TripSummary[];
+    /** The stored trips, or `null` while they load. */
+    trips: TripSummary[] | null;
+    /** The trip that the app is opening, or `null`. */
+    openingTripId: TripId | null;
     /** The connection to other devices, or `null` when the app does not have this feature. */
     synchronizationStatus: SynchronizationStatus | null;
     /** The first day the timetable covers as `YYYY-MM-DD`, or `null` when the app has none. */
@@ -103,7 +107,9 @@
     </button>
   </form>
 
-  {#if trips.length === 0}
+  {#if trips === null}
+    <p class="empty" role="status">Loading trips…</p>
+  {:else if trips.length === 0}
     <p class="empty">No trips yet.</p>
   {:else}
     <ul>
@@ -131,6 +137,9 @@
               </span>
               {#if connection !== null}
                 <span class="details">{describeAuthors(connection)}</span>
+              {/if}
+              {#if openingTripId === trip.trip_id}
+                <span class="details" role="status">Opening…</span>
               {/if}
             </span>
           </button>

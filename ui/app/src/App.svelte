@@ -58,7 +58,10 @@
   /** The features of this build, which are fewer in the web app. */
   const features = appFeatures();
 
-  let trips: TripSummary[] = $state([]);
+  /** The trip list, or `null` until the backend returned it. */
+  let trips: TripSummary[] | null = $state(null);
+  /** The trip that the app is opening, or `null`. */
+  let openingTripId: TripId | null = $state(null);
   let openSource: TauriTripSource | null = $state(null);
   let errorMessage: string | null = $state(null);
   let selectedPlaceId: number | null = $state(null);
@@ -189,7 +192,7 @@
     if (
       sourceBefore !== null &&
       sourceBefore === openSource &&
-      !trips.some((trip) => trip.trip_id === sourceBefore.trip.id)
+      !result.data.some((trip) => trip.trip_id === sourceBefore.trip.id)
     ) {
       await closeTrip();
       errorMessage = "The open trip was deleted.";
@@ -203,7 +206,7 @@
       return;
     }
     const known = tripsBeforeInvitation;
-    const arrived = known === null ? undefined : trips.find((trip) => !known.has(trip.trip_id));
+    const arrived = known === null ? undefined : trips?.find((trip) => !known.has(trip.trip_id));
     if (arrived !== undefined && openSource === null) {
       tripsBeforeInvitation = null;
       await openTrip(arrived.trip_id);
@@ -341,13 +344,22 @@
   }
 
   async function openTrip(tripId: TripId) {
-    const opened = await TauriTripSource.open(tripId);
-    if (opened instanceof TauriTripSource) {
-      openSource = opened;
-      screen = "planning";
-      errorMessage = null;
-    } else {
-      errorMessage = commandErrorMessage(opened);
+    // The web app can take some seconds to open a trip right after its start.
+    if (openingTripId !== null) {
+      return;
+    }
+    openingTripId = tripId;
+    try {
+      const opened = await TauriTripSource.open(tripId);
+      if (opened instanceof TauriTripSource) {
+        openSource = opened;
+        screen = "planning";
+        errorMessage = null;
+      } else {
+        errorMessage = commandErrorMessage(opened);
+      }
+    } finally {
+      openingTripId = null;
     }
   }
 
@@ -726,7 +738,7 @@
     {#if synchronizationStatus !== null}
       <HomeScreenNotice
         status={synchronizationStatus}
-        hasTrips={trips.length > 0}
+        hasTrips={trips !== null && trips.length > 0}
         deviceName={synchronizationStatus.device_name || deviceName}
         onEnterCode={openPairing}
       />
@@ -757,6 +769,7 @@
     {/if}
     <TripList
       {trips}
+      {openingTripId}
       {synchronizationStatus}
       firstDate={timetableStatus?.installed?.valid_from ?? null}
       lastDate={timetableStatus?.installed?.valid_until ?? null}
