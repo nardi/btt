@@ -90,6 +90,18 @@ fn the_bundled_model_loads() {
 }
 
 #[test]
+fn the_bundled_model_prices_the_acela_above_the_northeast_regional() {
+    let model = PriceModel::bundled().unwrap();
+    let kilometres = 361.0;
+    let regional = median(
+        &model,
+        &ride("amtrak", "Northeast Regional", "US", "US", kilometres),
+    );
+    let acela = median(&model, &ride("amtrak", "Acela", "US", "US", kilometres));
+    assert!(acela > 2.0 * regional, "{acela} and {regional}");
+}
+
+#[test]
 fn the_czech_prior_reproduces_the_basic_fare() {
     let model = prior_model();
     // A long-distance kind has no offset, and a ride without an operator has no operator
